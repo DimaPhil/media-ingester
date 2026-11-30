@@ -2,8 +2,11 @@ import { MediaError, type AdapterContext } from '@media-ingest/sdk';
 import type { Source, ResolvedSource } from '@media-ingest/contracts';
 import { safeName } from '../files.js';
 import { googleAccessToken } from '../google-auth.js';
-import { sourceUrl, checkedFetch, saveResponse } from './service-http.js';
+import { sourceUrl, checkedFetch, saveResponse, serviceJson } from './service-http.js';
 import { DownloadSource, type DownloadOptions, type DownloadTarget } from './download.js';
+
+// Drive answers 404 both for a missing file and for one not shared with the service account.
+const service = 'Google Drive';
 
 export function driveId(uri: string): string {
   const url = sourceUrl(uri);
@@ -30,13 +33,17 @@ export class GoogleDriveSource extends DownloadSource {
   }
   protected async resolveSource(source: Source, { signal }: AdapterContext) {
     const id = driveId(source.uri);
-    const token = await googleAccessToken(this.credentials);
+    const token = await googleAccessToken(this.credentials, { signal, use: 'source' });
     const response = await checkedFetch(
       `https://www.googleapis.com/drive/v3/files/${id}?fields=name,mimeType,size&supportsAllDrives=true`,
       { signal, headers: { Authorization: `Bearer ${token}` } },
+      service,
     );
-    const data = (await response.json()) as { name?: string; mimeType?: string };
-    if (!data.name) throw new Error('Drive file name is missing');
+    const data = await serviceJson<{ name?: string; mimeType?: string }>(response, service);
+    if (typeof data?.name !== 'string' || !data.name)
+      throw new MediaError('source_unavailable', 'Google Drive did not return a file name', true, {
+        reason: 'invalid_response',
+      });
     return {
       source,
       fileName: safeName(data.name),
@@ -49,11 +56,12 @@ export class GoogleDriveSource extends DownloadSource {
     { signal }: AdapterContext,
     target: DownloadTarget,
   ) {
-    const token = await googleAccessToken(this.credentials);
+    const token = await googleAccessToken(this.credentials, { signal, use: 'source' });
     const response = await checkedFetch(
       `https://www.googleapis.com/drive/v3/files/${driveId(source.uri)}?alt=media&supportsAllDrives=true`,
       { signal, headers: { Authorization: `Bearer ${token}` } },
+      service,
     );
-    return saveResponse(response, target, signal);
+    return saveResponse(response, target, signal, service);
   }
 }

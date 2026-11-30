@@ -8,9 +8,14 @@ import {
 } from '@media-ingest/sdk';
 import type { ResolvedSource, Source } from '@media-ingest/contracts';
 import type { NodeFiles } from '../files.js';
+import { mediaTooLarge } from '../source-errors.js';
+
+export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
 
 export interface DownloadOptions {
   files: NodeFiles;
+  /** Deadline for each of resolve and materialize (`MEDIA_DOWNLOAD_TIMEOUT_MS`). */
   timeoutMs?: number;
   maxDownloadBytes?: number;
 }
@@ -40,49 +45,74 @@ export abstract class DownloadSource<
     context: AdapterContext,
     target: DownloadTarget,
   ): Promise<string>;
-  private bounded(source: Source, context: AdapterContext): AdapterContext {
+
+  protected get deadlineMs(): number {
+    return this.options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
+  }
+
+  /** Runs one phase under the source deadline; missing it is `source_timeout`, not cancellation. */
+  private async bounded<T>(
+    source: Source,
+    context: AdapterContext,
+    run: (context: AdapterContext) => Promise<T>,
+  ): Promise<T> {
     if (source.kind !== this.kind)
       throw new MediaError('invalid_input', `Expected a ${this.kind} source`);
-    return {
-      ...context,
-      signal: AbortSignal.any([
-        context.signal,
-        AbortSignal.timeout(this.options.timeoutMs ?? 15 * 60_000),
-      ]),
-    };
+    const timeoutMs = this.deadlineMs;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    try {
+      return await run({ ...context, signal: AbortSignal.any([context.signal, deadline]) });
+    } catch (error) {
+      if (deadline.aborted && !context.signal.aborted)
+        throw new MediaError(
+          'source_timeout',
+          `Source did not finish within ${Math.round(timeoutMs / 1000)} s`,
+          true,
+          { timeoutMs },
+        );
+      throw error;
+    }
   }
   async resolve(source: Source, context: AdapterContext): Promise<ResolvedSource> {
-    return this.resolveSource(source, this.bounded(source, context));
+    return this.bounded(source, context, (bounded) => this.resolveSource(source, bounded));
   }
   async materialize(
     resolved: ResolvedSource,
     context: AdapterContext,
     options: MaterializeOptions = {},
   ) {
-    const attempt = this.bounded(resolved.source, context);
-    const directory = this.options.files.workspace(context);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const maxBytes = this.options.maxDownloadBytes ?? 1024 * 1024 * 1024;
-    const path = await this.download(resolved, attempt, {
-      directory,
-      path: join(directory, 'source-media'),
-      maxBytes,
-      audioOnly: options.audioOnly === true,
+    return this.bounded(resolved.source, context, async (attempt) => {
+      const directory = this.options.files.workspace(context);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const maxBytes = Math.min(
+        this.options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
+        options.maxBytes ?? Infinity,
+      );
+      const path = await this.download(resolved, attempt, {
+        directory,
+        path: join(directory, 'source-media'),
+        maxBytes,
+        audioOnly: options.audioOnly === true,
+      });
+      attempt.signal.throwIfAborted();
+      const sizeBytes = (await stat(path)).size;
+      if (sizeBytes > maxBytes) throw mediaTooLarge(maxBytes);
+      if (!sizeBytes)
+        throw new MediaError('invalid_media', 'Source delivered an empty file', false, {
+          reason: 'empty_file',
+        });
+      // A source may deliver another container than resolved, e.g. an audio-only stream.
+      const extension = extname(path);
+      const declared = extname(resolved.fileName ?? '');
+      const renamed = Boolean(resolved.fileName && extension && declared !== extension);
+      const artifact = await this.options.files.artifact(
+        path,
+        renamed
+          ? `${basename(resolved.fileName!, declared)}${extension}`
+          : resolved.fileName || basename(path),
+        renamed ? undefined : resolved.mimeType,
+      );
+      return { ...artifact, sizeBytes };
     });
-    attempt.signal.throwIfAborted();
-    const sizeBytes = (await stat(path)).size;
-    if (sizeBytes > maxBytes) throw new Error('Media exceeds configured download limit');
-    // A source may deliver another container than resolved, e.g. an audio-only stream.
-    const extension = extname(path);
-    const declared = extname(resolved.fileName ?? '');
-    const renamed = Boolean(resolved.fileName && extension && declared !== extension);
-    const artifact = await this.options.files.artifact(
-      path,
-      renamed
-        ? `${basename(resolved.fileName!, declared)}${extension}`
-        : resolved.fileName || basename(path),
-      renamed ? undefined : resolved.mimeType,
-    );
-    return { ...artifact, sizeBytes };
   }
 }

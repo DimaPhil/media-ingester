@@ -11,6 +11,7 @@ import {
   parseOpenAi,
 } from '../src/providers.js';
 import { chunkOutputTokens, toClipTime, translationOutputTokens } from '../src/providers/gemini.js';
+import { httpError, retryAfterMs } from '../src/providers/shared.js';
 import type { MediaRequest } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
 
@@ -488,7 +489,11 @@ describe('provider normalization', () => {
       'gemini-2.5-flash',
     );
     expect(provider.chunkDurationMs({ ...request, provider: 'google-speech' })).toBe(55000);
-    expect(provider.chunkDurationMs(request)).toBe(600000);
+    // gpt-4o transcription models stop at 2,000 output tokens, so their chunks are shorter.
+    expect(provider.chunkDurationMs(request)).toBe(180000);
+    expect(provider.chunkDurationMs({ ...request, model: 'gpt-4o-mini-transcribe' })).toBe(180000);
+    expect(provider.chunkDurationMs({ ...request, model: 'whisper-1' })).toBe(600000);
+    expect(provider.chunkDurationMs({ ...request, provider: 'google-gemini' })).toBe(600000);
   });
   it('sends OpenAI multipart, validates results and rejects missing credentials', async () => {
     const file = await artifact();
@@ -517,7 +522,7 @@ describe('provider normalization', () => {
     ).rejects.toThrow('429');
     await expect(
       new NodeProviders().process(file, { ...request, kind: 'understanding' }, context),
-    ).rejects.toThrow('Gemini');
+    ).rejects.toThrow('transcribes only');
   });
   it('cleans Gemini uploads after successful processing and malformed results', async () => {
     const file = await artifact();
@@ -933,5 +938,210 @@ describe('Gemini structured output and failures', () => {
     expect(
       new NodeProviders({ geminiApiKey: 'b', googleProject: 'p' }).alternatives(gemini),
     ).toEqual(['google-speech']);
+  });
+});
+
+describe('provider configuration, deadlines and bounds', () => {
+  const gemini = { ...request, provider: 'google-gemini' as const };
+  it('names the missing setting, including the translation route, before any work', () => {
+    const missing = (
+      options: ConstructorParameters<typeof NodeProviders>[0],
+      req: MediaRequest,
+    ) => {
+      try {
+        new NodeProviders(options).assertConfigured(req);
+        return undefined;
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'provider_not_configured', retryable: false });
+        return (error as MediaError).details?.setting;
+      }
+    };
+    expect(missing({}, request)).toBe('OPENAI_API_KEY');
+    expect(missing({}, gemini)).toBe('GEMINI_API_KEY');
+    expect(missing({}, { ...request, provider: 'google-speech' })).toBe('GOOGLE_PROJECT_ID');
+    const speech = { ...request, provider: 'google-speech' as const, targetLanguage: 'fr' };
+    expect(
+      missing({ googleProject: 'p' }, { ...speech, targetLanguage: undefined }),
+    ).toBeUndefined();
+    // Without a Gemini key, translation goes through OpenAI.
+    expect(missing({ googleProject: 'p' }, speech)).toBe('OPENAI_API_KEY');
+    expect(missing({ googleRecognizer: 'r', geminiApiKey: 'k' }, speech)).toBeUndefined();
+    expect(missing({ openaiApiKey: 'k' }, { ...request, targetLanguage: 'fr' })).toBeUndefined();
+    // An override without the check is assumed configured.
+    const override = { process: vi.fn() } as never;
+    expect(missing({ overrides: { openai: override } }, request)).toBeUndefined();
+  });
+  it('names GOOGLE_PROJECT_ID when Google Speech has no project at processing time', async () => {
+    await expect(
+      new NodeProviders().process(
+        await artifact(),
+        { ...request, provider: 'google-speech' },
+        context,
+      ),
+    ).rejects.toMatchObject({
+      code: 'provider_not_configured',
+      details: { setting: 'GOOGLE_PROJECT_ID' },
+    });
+  });
+  it('clamps OpenAI segments to the chunk and drops segments that start after it', async () => {
+    const value = {
+      text: 'a b c',
+      segments: [
+        { start: 0, end: 300, text: 'a' },
+        { start: 300, end: 600.02, text: 'b' },
+        { start: 600.4, end: 601, text: 'c' },
+      ],
+    };
+    expect(parseOpenAi(value, 600_000).segments).toEqual([
+      { startMs: 0, endMs: 300_000, text: 'a' },
+      { startMs: 300_000, endMs: 600_000, text: 'b' },
+    ]);
+    expect(parseOpenAi(value).segments).toHaveLength(3);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(value)));
+    const output = await new NodeProviders({ openaiApiKey: 'k' }).process(
+      { ...(await artifact()), durationMs: 600_000 },
+      { ...request, model: 'whisper-1' },
+      context,
+    );
+    expect(output.segments.at(-1)).toEqual({ startMs: 300_000, endMs: 600_000, text: 'b' });
+  });
+  it('streams the OpenAI file and fails a gpt-4o transcript that reached its output cap', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ text: 'cut', usage: { type: 'tokens', output_tokens: 2000 } }),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    const file = await artifact();
+    await expect(
+      new NodeProviders({ openaiApiKey: 'k' }).process(file, request, context),
+    ).rejects.toMatchObject({
+      code: 'provider_output_truncated',
+      retryable: false,
+      details: {
+        provider: 'openai',
+        model: 'gpt-4o-transcribe',
+        outputTokens: 2000,
+        maxOutputTokens: 2000,
+      },
+    });
+    const sent = (fetcher.mock.calls[0]![1].body as FormData).get('file') as File;
+    expect(sent.size).toBe('fake audio'.length);
+    expect(sent.name).toBe('audio.mp3');
+    fetcher.mockResolvedValue(
+      Response.json({ text: 'whole', usage: { type: 'tokens', output_tokens: 1999 } }),
+    );
+    expect(
+      (await new NodeProviders({ openaiApiKey: 'k' }).process(file, request, context)).text,
+    ).toBe('whole');
+    // Models without a documented cap are not checked.
+    fetcher.mockResolvedValue(Response.json({ text: 'long', usage: { output_tokens: 5000 } }));
+    expect(
+      (
+        await new NodeProviders({ openaiApiKey: 'k' }).process(
+          file,
+          { ...request, model: 'whisper-1' },
+          context,
+        )
+      ).text,
+    ).toBe('long');
+  });
+  it('gives each Gemini generation call its own deadline', async () => {
+    const slow = (body: string) => async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return geminiResponse(body);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(slow('{"text": broken'))
+        .mockImplementationOnce(slow(validTranscript)),
+    );
+    // Two 40 ms calls exceed one 60 ms budget, but each call fits its own.
+    const output = await new NodeProviders({ geminiApiKey: 'k', timeoutMs: 60 }).processRemote(
+      { uri: 'https://www.youtube.com/watch?v=abcdefghijk', durationMs: 10_000 },
+      { index: 0, startMs: 0, endMs: 10_000 },
+      gemini,
+      context,
+    );
+    expect(output.text).toContain('Клиент');
+  });
+  it('streams Gemini uploads from disk and releases unused response bodies', async () => {
+    const cancelled: string[] = [];
+    const tracked = (name: string, init?: ResponseInit) =>
+      new Response(
+        new ReadableStream({
+          cancel: () => {
+            cancelled.push(name);
+          },
+        }),
+        init,
+      );
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        tracked('start', {
+          headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/s' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ file: { name: 'files/abc', uri: 'gs://f', state: 'ACTIVE' } }),
+      )
+      .mockResolvedValueOnce(geminiResponse('{"text":"hi","detectedLanguage":"en","segments":[]}'))
+      .mockResolvedValueOnce(tracked('delete'));
+    vi.stubGlobal('fetch', fetcher);
+    const file = await artifact();
+    expect(
+      (await new NodeProviders({ geminiApiKey: 'k' }).process(file, gemini, context)).text,
+    ).toBe('hi');
+    const body = fetcher.mock.calls[1]![1].body;
+    expect(body).toBeInstanceOf(Blob);
+    expect(Buffer.isBuffer(body)).toBe(false);
+    expect((body as Blob).size).toBe('fake audio'.length);
+    expect(cancelled).toEqual(['start', 'delete']);
+  });
+  it('deletes a Gemini upload whose processing wait is cancelled', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/s' },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ file: { name: 'files/abc', state: 'PROCESSING' } }))
+      .mockResolvedValue(new Response(null));
+    vi.stubGlobal('fetch', fetcher);
+    const shutdown = new AbortController();
+    const pending = new NodeProviders({ geminiApiKey: 'k' }).process(await artifact(), gemini, {
+      ...context,
+      signal: shutdown.signal,
+    });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    shutdown.abort(new Error('shutdown'));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetcher.mock.calls.at(-1)![0]).toContain('/v1beta/files/abc');
+    expect(fetcher.mock.calls.at(-1)![1].method).toBe('DELETE');
+  });
+});
+
+describe('provider Retry-After hints', () => {
+  it('reads delta seconds and HTTP dates and ignores unusable values', () => {
+    const now = Date.parse('2026-11-29T00:00:00Z');
+    expect(retryAfterMs('120', now)).toBe(120_000);
+    expect(retryAfterMs(' 3 ', now)).toBe(3_000);
+    expect(retryAfterMs('Sun, 29 Nov 2026 00:00:30 GMT', now)).toBe(30_000);
+    expect(retryAfterMs('Sat, 28 Nov 2026 23:59:00 GMT', now)).toBeUndefined();
+    expect(retryAfterMs('0', now)).toBeUndefined();
+    expect(retryAfterMs('soon', now)).toBeUndefined();
+    expect(retryAfterMs(null, now)).toBeUndefined();
+  });
+  it('carries the hint on retryable HTTP failures only when present', () => {
+    expect(httpError('Gemini', 429, 5_000).details).toEqual({
+      provider: 'Gemini',
+      httpStatus: 429,
+      retryAfterMs: 5_000,
+    });
+    expect(httpError('Gemini', 503).details).toEqual({ provider: 'Gemini', httpStatus: 503 });
   });
 });

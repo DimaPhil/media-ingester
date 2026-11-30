@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { MediaError } from '@media-ingest/sdk';
 
+const failure = (code: string, message: string, retryable = true) =>
+  new MediaError(code, message, retryable, { provider: 'codex' });
+
 /** Owns app-server JSON-RPC framing, native-account verification and SDP negotiation. */
 export function startCodexAppServer(
   executable: string,
@@ -51,11 +54,17 @@ export function startCodexAppServer(
       stdio: ['pipe', 'pipe', 'pipe'],
     },
   );
-  server.on('error', () => fail(new Error('Codex app-server could not start')));
-  server.on('exit', () =>
-    fail(new Error('Codex app-server exited before transcription completed')),
+  server.on('error', () =>
+    fail(failure('subscription_unavailable', 'Codex app-server could not start', false)),
   );
-  server.stdin.on('error', () => fail(new Error('Codex app-server input closed')));
+  server.on('exit', () =>
+    fail(
+      failure('subscription_unavailable', 'Codex app-server exited before transcription completed'),
+    ),
+  );
+  server.stdin.on('error', () =>
+    fail(failure('subscription_unavailable', 'Codex app-server input closed')),
+  );
   server.stderr.on('data', (data: Buffer) => {
     try {
       countOutput(data.length);
@@ -78,12 +87,20 @@ export function startCodexAppServer(
         const line = pending.slice(0, newline);
         pending = pending.slice(newline + 1);
         if (!line.trim()) continue;
-        const msg = JSON.parse(line);
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          throw failure(
+            'subscription_invalid_output',
+            'Codex app-server sent an unreadable message',
+          );
+        }
         if (msg.method && msg.id !== undefined) {
           send({ id: msg.id, error: { code: -32601, message: 'Tools disabled' } });
           continue;
         }
-        if (msg.error) throw new Error('Codex app-server request failed');
+        if (msg.error) throw failure('subscription_failed', 'Codex app-server request failed');
         if (msg.id === 0) {
           send({ method: 'initialized', params: {} });
           send({ method: 'account/read', id: 1, params: { refreshToken: false } });
@@ -108,7 +125,7 @@ export function startCodexAppServer(
         }
         if (msg.id === 2) {
           if (typeof msg.result?.thread?.id !== 'string')
-            throw new Error('Codex app-server returned no thread');
+            throw failure('subscription_invalid_output', 'Codex app-server returned no thread');
           send({
             method: 'thread/realtime/start',
             id: 3,
@@ -125,7 +142,7 @@ export function startCodexAppServer(
         }
         if (msg.method?.includes('/realtime/')) {
           if (msg.method.endsWith('/error') || msg.method.endsWith('/closed'))
-            throw new Error('Codex realtime session terminated');
+            throw failure('subscription_unavailable', 'Codex realtime session terminated');
           if (msg.params?.sdp) void acceptAnswer(msg.params.sdp).catch(fail);
         }
       }

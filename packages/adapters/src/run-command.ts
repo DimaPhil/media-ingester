@@ -1,20 +1,26 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { commandError } from './command-error.js';
 
 const execute = promisify(execFile);
 
+/** Runs a binary; failures become a `CommandError` that never carries arguments or output text. */
 export async function runCommand(
   binary: string,
   args: string[],
   signal: AbortSignal,
   timeout = 15 * 60 * 1000,
 ): Promise<string> {
-  const result = await execute(binary, args, {
-    signal,
-    timeout,
-    maxBuffer: 4 * 1024 * 1024,
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  return result.stdout;
+  try {
+    const result = await execute(binary, args, {
+      signal,
+      timeout,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    return result.stdout;
+  } catch (error) {
+    throw commandError(binary, error, signal);
+  }
 }

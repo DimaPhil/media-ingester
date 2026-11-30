@@ -89,7 +89,10 @@ export function createDispatcher(options: OperationDependencies) {
         const context = sourceContext(ownerId);
         try {
           const resolved = await options.sources.resolve(source, context);
-          const artifact = await options.sources.materialize(resolved, context);
+          // Stop the transfer at the inline cap instead of fetching the server download limit.
+          const artifact = await options.sources.materialize(resolved, context, {
+            maxBytes: MAX_INLINE_MEDIA_BYTES,
+          });
           const bytes = await options.files.readArtifact(
             artifact,
             MAX_INLINE_MEDIA_BYTES,

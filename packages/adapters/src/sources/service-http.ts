@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { MediaError } from '@media-ingest/sdk';
 import { saveStream } from '../safe-fetch.js';
+import { sourceHttpError, sourceNetworkError } from '../source-errors.js';
 import type { DownloadTarget } from './download.js';
 
 export function sourceUrl(uri: string): URL {
@@ -11,18 +12,47 @@ export function sourceUrl(uri: string): URL {
   }
 }
 
-export async function checkedFetch(url: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(url, { ...init, redirect: 'error' });
-  if (!response.ok) throw new Error(`Source service returned HTTP ${response.status}`);
+/** Fetches from a fixed service endpoint; `service` names it in service-written messages. */
+export async function checkedFetch(
+  url: string,
+  init: RequestInit & { signal: AbortSignal },
+  service = 'Source service',
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, redirect: 'error' });
+  } catch (error) {
+    throw sourceNetworkError(error, init.signal, service);
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw sourceHttpError(response.status, service);
+  }
   return response;
+}
+
+/** Parses a service's JSON answer; a malformed body is a source failure, not a code bug. */
+export async function serviceJson<T>(response: Response, service: string): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    throw new MediaError('source_unavailable', `${service} returned malformed JSON`, true, {
+      reason: 'invalid_response',
+    });
+  }
 }
 
 export async function saveResponse(
   response: Response,
   { path, maxBytes }: DownloadTarget,
   signal: AbortSignal,
+  service = 'Source service',
 ) {
-  if (!response.body) throw new Error('Source service returned an empty body');
+  if (!response.body)
+    throw new MediaError('source_unavailable', `${service} returned an empty body`, true, {
+      reason: 'empty_body',
+    });
   const reader = response.body.getReader();
   async function* chunks() {
     try {

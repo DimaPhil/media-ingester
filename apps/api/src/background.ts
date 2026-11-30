@@ -2,7 +2,7 @@
  * Runs a background task one pass at a time. A trigger during a pass schedules exactly one more
  * pass, so a completion that lands mid-pass is never missed and concurrent triggers coalesce.
  */
-export function coalescedTask(task: () => Promise<unknown>, onError: () => void) {
+export function coalescedTask(task: () => Promise<unknown>, onError: (error: unknown) => void) {
   let running: Promise<void> | undefined;
   let again = false;
   const run = async () => {
@@ -10,8 +10,8 @@ export function coalescedTask(task: () => Promise<unknown>, onError: () => void)
       again = false;
       try {
         await task();
-      } catch {
-        onError();
+      } catch (error) {
+        onError(error);
       }
     } while (again);
     running = undefined;
@@ -47,7 +47,8 @@ export interface MaintenanceOptions {
   pruneAuth: () => Promise<unknown>;
   /** Period of the fallback pass that runs every task. */
   intervalMs: number;
-  onError: (task: 'uploads' | 'jobs' | 'auth') => void;
+  /** Receives the failed task and its error; log it with `operationalErrorLog`. */
+  onError: (task: 'uploads' | 'jobs' | 'auth', error: unknown) => void;
 }
 
 /**
@@ -56,9 +57,9 @@ export interface MaintenanceOptions {
  * also runs at startup and on one rare shared timer, so a scale-to-zero database is not kept awake.
  */
 export function startMaintenance(options: MaintenanceOptions) {
-  const uploads = coalescedTask(options.cleanUploads, () => options.onError('uploads'));
-  const jobs = coalescedTask(options.expireJobs, () => options.onError('jobs'));
-  const auth = coalescedTask(options.pruneAuth, () => options.onError('auth'));
+  const uploads = coalescedTask(options.cleanUploads, (error) => options.onError('uploads', error));
+  const jobs = coalescedTask(options.expireJobs, (error) => options.onError('jobs', error));
+  const auth = coalescedTask(options.pruneAuth, (error) => options.onError('auth', error));
   const runAll = () => {
     uploads.trigger();
     jobs.trigger();

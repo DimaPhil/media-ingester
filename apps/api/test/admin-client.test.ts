@@ -200,6 +200,27 @@ describe('admin workspace', () => {
     await vi.waitFor(() => expect(element('history-rows').children).toHaveLength(1));
   });
 
+  it('polls every 4 s while jobs are active, every 30 s when idle and never while hidden', async () => {
+    const listCalls = () =>
+      fetcher.mock.calls.filter(([path]) => String(path).startsWith('/v1/jobs')).length;
+    await signIn();
+    const afterLogin = listCalls();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(listCalls()).toBe(afterLogin + 3);
+    jobs = [];
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(listCalls()).toBe(afterLogin + 6);
+    // The first 4 s tick at least 30 s after the last refresh polls again.
+    await vi.advanceTimersByTimeAsync(28_000);
+    expect(listCalls()).toBe(afterLogin + 6);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(listCalls()).toBe(afterLogin + 9);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(listCalls()).toBe(afterLogin + 9);
+    hidden.mockRestore();
+  });
+
   it('preserves keyboard focus on unchanged actions during polling and renders again after login', async () => {
     jobs[0]!.status = 'failed';
     await signIn();

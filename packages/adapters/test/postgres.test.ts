@@ -6,7 +6,12 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JobRecord, Lease } from '@media-ingest/sdk';
 import { LeaseLostError } from '@media-ingest/sdk';
-import { applyMigrations, PostgresAuthStore, PostgresJobRepository } from '../src/postgres.js';
+import {
+  applyMigrations,
+  LATEST_MIGRATION_VERSION,
+  PostgresAuthStore,
+  PostgresJobRepository,
+} from '../src/postgres.js';
 import { NodeFiles } from '../src/files.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
 import { PostgresJobRetention } from '../src/job-retention.js';
@@ -416,7 +421,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       expect(await outcome!).toBeInstanceOf(LeaseLostError);
       const expired = await workers.get(pending.ownerId, pending.id);
       expect(expired?.leaseExpiresAt).toBe(4100);
-      expect(expired?.plan).toBeNull();
+      const [stored] = await sql<{ plan: unknown }[]>`
+        SELECT data->'plan' AS plan FROM media_v1.jobs WHERE id=${pending.id}`;
+      expect(stored!.plan).toBeNull();
       const fresh = (await workers.claim(now, 100))!;
       expect(fresh.token).not.toBe(lease.token);
       await workers.fail(
@@ -427,6 +434,139 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       );
     },
   );
+
+  it('reports the latest applied migration version', async () => {
+    const [row] = await sql<{ version: number }[]>`SELECT max(version) AS version
+      FROM media_v1.migrations`;
+    expect(row!.version).toBe(LATEST_MIGRATION_VERSION);
+  });
+
+  it('renews leases in the column only and reads jobs without worker-only fields', async () => {
+    let now = 10_000;
+    const workers = new PostgresJobRepository(sql, () => now);
+    const pending = await workers.enqueue(job());
+    const lease = (await workers.claim(now, 100))!;
+    expect(lease.job.id).toBe(pending.id);
+    const stored = async () => {
+      const [row] = await sql<{ data: JobRecord; lease: string }[]>`
+        SELECT data, lease_expires_at AS lease FROM media_v1.jobs WHERE id=${pending.id}`;
+      return { data: row!.data, lease: Number(row!.lease) };
+    };
+    const before = await stored();
+    now = 10_050;
+    await workers.heartbeat(pending.id, lease.token, now, 100);
+    const renewed = await stored();
+    // The document, including updatedAt and its lease copy, is untouched; reads use the column.
+    expect(renewed.data).toEqual(before.data);
+    expect(renewed.lease).toBe(10_150);
+    expect((await workers.get(pending.ownerId, pending.id))?.leaseExpiresAt).toBe(10_150);
+    // A later fenced write keeps the renewed lease instead of the stale document copy.
+    now = 10_120;
+    await workers.savePlan(pending.id, lease.token, [{ index: 0, startMs: 0, endMs: 1 }], 'f', now);
+    expect((await stored()).lease).toBe(10_150);
+    const output = { text: 'saved', segments: [], timeRanges: [], detectedLanguage: null };
+    await workers.saveChunk(pending.id, lease.token, 0, output, now);
+    await workers.saveFinalization(
+      pending.id,
+      lease.token,
+      { translation: { sourceHash: 'h', pieces: ['one'] } },
+      now,
+    );
+    expect((await stored()).data.finalization).toEqual({
+      translation: { sourceHash: 'h', pieces: ['one'] },
+    });
+    for (const read of [
+      await workers.get(pending.ownerId, pending.id),
+      ...(await workers.list(pending.ownerId, { limit: 5 })),
+    ]) {
+      expect(read).not.toHaveProperty('chunks');
+      expect(read).not.toHaveProperty('plan');
+      expect(read).not.toHaveProperty('finalization');
+      expect(read).toMatchObject({ id: pending.id, completedChunks: 1, totalChunks: 1 });
+    }
+    await expect(
+      workers.saveFinalization(pending.id, randomUUID(), {}, now),
+    ).rejects.toBeInstanceOf(LeaseLostError);
+    await workers.fail(
+      pending.id,
+      lease.token,
+      { code: 'test', message: 'test', retryable: true },
+      now,
+    );
+  });
+
+  it('counts interrupted attempts until progress is saved or the job is retried', async () => {
+    let now = 20_000;
+    const workers = new PostgresJobRepository(sql, () => now);
+    const pending = await workers.enqueue(job());
+    const first = (await workers.claim(now, 100))!;
+    expect(first.job.interruptedAttempts).toBeUndefined();
+    now += 200;
+    const second = (await workers.claim(now, 100))!;
+    expect(second.job).toMatchObject({ id: pending.id, attempt: 2, interruptedAttempts: 1 });
+    now += 200;
+    const third = (await workers.claim(now, 100))!;
+    expect(third.job.interruptedAttempts).toBe(2);
+    await workers.savePlan(pending.id, third.token, [{ index: 0, startMs: 0, endMs: 1 }], 'f', now);
+    now += 200;
+    const fourth = (await workers.claim(now, 100))!;
+    expect(fourth.job.interruptedAttempts).toBe(1);
+    await workers.fail(
+      pending.id,
+      fourth.token,
+      { code: 'attempts_exhausted', message: 'interrupted', retryable: false },
+      now,
+    );
+    expect(await workers.retry(pending.ownerId, pending.id, now)).toMatchObject({
+      status: 'queued',
+      interruptedAttempts: 0,
+    });
+    const fifth = (await workers.claim(now, 100))!;
+    expect(fifth.job.interruptedAttempts).toBe(0);
+    await workers.fail(
+      pending.id,
+      fifth.token,
+      { code: 'test', message: 't', retryable: true },
+      now,
+    );
+  });
+
+  it('expires a job completed from a retained result once that result is archived', async () => {
+    const retention = new PostgresJobRetention(sql, {
+      preserveExpiredInput: async () => {},
+    });
+    const original = job();
+    await repository.enqueue(original);
+    const lease = (await repository.claim(0, 60_000))!;
+    expect(lease.job.id).toBe(original.id);
+    const output = { text: 'cached words', segments: [], timeRanges: [], detectedLanguage: null };
+    await repository.savePlan(
+      original.id,
+      lease.token,
+      [{ index: 0, startMs: 0, endMs: 1 }],
+      'c',
+      0,
+    );
+    await repository.saveChunk(original.id, lease.token, 0, output, 0);
+    await repository.complete(
+      original.id,
+      lease.token,
+      { ...output, kind: 'transcription', provider: 'openai', model: 'fixture' },
+      0,
+    );
+    const [archived] = await repository.findResults(original.ownerId, { fingerprint: 'c' }, 1);
+    const cached = { ...job(), ownerId: original.ownerId };
+    await repository.enqueue(cached);
+    const cacheLease = (await repository.claim(0, 60_000))!;
+    expect(cacheLease.job.id).toBe(cached.id);
+    await repository.completeFromCache(cached.id, cacheLease.token, archived!, 0);
+    await sql`DELETE FROM media_v1.jobs WHERE id=${original.id}`;
+    await sql`UPDATE media_v1.jobs SET expires_at=clock_timestamp()-interval '1 second'
+      WHERE id=${cached.id}`;
+    expect(await retention.drain()).toBe(1);
+    expect(await repository.get(cached.ownerId, cached.id)).toBeNull();
+    expect(await repository.getResult(original.ownerId, original.id)).not.toBeNull();
+  });
 
   it('retains completed chunks through failure, retry and finalization', async () => {
     const pending = await repository.enqueue(job());

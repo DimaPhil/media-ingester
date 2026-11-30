@@ -53,6 +53,26 @@ describe('wire contract', () => {
     expect(contractDocument()).toHaveLength(operationIds.length);
     expect(JSON.stringify(spec)).not.toContain('local_file');
   });
+  it('keeps path parameters out of request bodies and rejects empty uploads structurally', () => {
+    const spec = openApiDocument() as { paths: Record<string, any> };
+    const retry = spec.paths['/v1/jobs/{id}/retry'].post;
+    expect(retry.parameters).toEqual([
+      expect.objectContaining({ name: 'id', in: 'path', required: true }),
+    ]);
+    expect(retry).not.toHaveProperty('requestBody');
+    const submit = spec.paths['/v1/jobs'].post.requestBody.content['application/json'].schema;
+    expect(submit.required).toEqual(['request']);
+    expect(Object.keys(submit.properties).sort()).toEqual(['idempotencyKey', 'request']);
+    const upload = spec.paths['/v1/uploads'].post.requestBody.content['application/json'].schema;
+    expect(upload.properties.data.minLength).toBe(4);
+    expect(operations.upload.input.safeParse({ fileName: 'a.wav', data: '' }).success).toBe(false);
+    expect(operations.upload.input.safeParse({ fileName: 'a.wav', data: 'YQ==' }).success).toBe(
+      true,
+    );
+    expect(
+      operations.upload.output.safeParse({ source: { kind: 'upload', uri: 'a' }, size: 0 }),
+    ).toMatchObject({ success: false });
+  });
   it('rejects local paths and inconsistent understanding requests at the remote boundary', () => {
     const request = {
       kind: 'transcription',

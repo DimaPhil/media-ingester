@@ -22,13 +22,31 @@ describe('source network policies', () => {
     'fe80::1',
     '2001:db8::1',
     '2002:7f00:1::',
+    '2::1',
+    '64:ff9b::7f00:1',
+    '3fff::1',
+    '192.0.0.8',
+    '192.0.2.1',
+    '198.18.0.1',
+    '198.19.255.255',
+    '198.51.100.7',
+    '203.0.113.9',
+    '240.0.0.1',
+    '255.255.255.255',
     'garbage',
   ])('blocks private/reserved %s', (address) => {
     expect(isPublicAddress(address)).toBe(false);
   });
-  it.each(['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111'])('permits public %s', (address) =>
-    expect(isPublicAddress(address)).toBe(true),
-  );
+  // Neighbors of reserved /24s are public, e.g. WordPress.com media at 192.0.7x.x.
+  it.each([
+    '1.1.1.1',
+    '8.8.8.8',
+    '192.0.78.9',
+    '198.51.1.1',
+    '203.0.1.1',
+    '2606:4700:4700::1111',
+    '[2a00:1450::1]',
+  ])('permits public %s', (address) => expect(isPublicAddress(address)).toBe(true));
   it('rejects unsupported URLs, credentials and private destinations before connection', async () => {
     await expect(publicUrl('not-a-url')).rejects.toMatchObject({ code: 'invalid_input' });
     await expect(publicUrl('file:///etc/passwd')).rejects.toThrow();
@@ -58,7 +76,23 @@ describe('source network policies', () => {
           5,
           new AbortController().signal,
         ),
-      ).rejects.toThrow('limit');
+      ).rejects.toMatchObject({ code: 'media_too_large', details: { maxBytes: 5 } });
+      const dropped = new Readable({
+        read() {
+          this.destroy(Object.assign(new Error('socket'), { code: 'ECONNRESET' }));
+        },
+      });
+      await expect(
+        saveStream(dropped, join(root, 'reset'), 5, new AbortController().signal),
+      ).rejects.toMatchObject({ code: 'source_unavailable', retryable: true });
+      await expect(
+        saveStream(
+          Readable.from(['x']),
+          join(root, 'missing', 'file'),
+          5,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

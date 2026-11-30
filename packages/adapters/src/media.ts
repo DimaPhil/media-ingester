@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { mkdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, rm } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import type {
   AdapterContext,
   Artifact,
@@ -9,9 +9,11 @@ import type {
   MediaAdapter,
   MediaChunkKind,
 } from '@media-ingest/sdk';
+import { MediaError } from '@media-ingest/sdk';
 import { NodeFiles } from './files.js';
 import { runCommand } from './run-command.js';
 import { mediaInputPolicy, photoFrameMs, photoInput } from './media-input.js';
+import { probeMedia } from './probe.js';
 
 export { runCommand } from './run-command.js';
 export class NodeMedia implements MediaAdapter {
@@ -33,33 +35,13 @@ export class NodeMedia implements MediaAdapter {
       )
     )
       return { durationMs: photoFrameMs, hasAudio: false, hasVideo: true };
-    const text = await runCommand(
-      this.options.ffprobePath ?? 'ffprobe',
-      [
-        '-v',
-        'error',
-        ...mediaInputPolicy,
-        '-show_streams',
-        '-show_format',
-        '-print_format',
-        'json',
-        artifact.uri,
-      ],
-      context.signal,
-      this.options.timeoutMs ?? 60_000,
-    );
-    const data = JSON.parse(text) as {
-      format?: { duration?: string };
-      streams?: Array<{ codec_type?: string }>;
-    };
-    const durationMs = Math.round(Number(data.format?.duration) * 1000);
-    if (!Number.isFinite(durationMs) || durationMs <= 0)
-      throw new Error('Media duration must be finite and positive');
-    return {
-      durationMs,
-      hasAudio: data.streams?.some((s) => s.codec_type === 'audio') ?? false,
-      hasVideo: data.streams?.some((s) => s.codec_type === 'video') ?? false,
-    };
+    const { durationMs, hasAudio, hasVideo } = await probeMedia(artifact.uri, {
+      signal: context.signal,
+      ffprobePath: this.options.ffprobePath,
+      ffmpegPath: this.options.ffmpegPath,
+      timeoutMs: this.options.timeoutMs,
+    });
+    return { durationMs, hasAudio, hasVideo };
   }
   async chunk(
     artifact: Artifact,
@@ -75,7 +57,7 @@ export class NodeMedia implements MediaAdapter {
       !Number.isFinite(chunk.endMs) ||
       chunk.endMs <= chunk.startMs
     )
-      throw new Error('Invalid media chunk');
+      throw new MediaError('invalid_chunk', 'Invalid media chunk');
     const directory = this.options.files.workspace(context);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const pcm = kind === 'audio_pcm';
@@ -87,12 +69,21 @@ export class NodeMedia implements MediaAdapter {
       this.options.timeoutMs,
     );
     if (photo && (audio || chunk.startMs !== 0 || chunk.endMs !== photoFrameMs))
-      throw new Error('Photo requires a single visual chunk');
+      throw new MediaError('invalid_media', 'Photo requires a single visual chunk');
     const fileName = `chunk-${chunk.index}.${pcm ? 'wav' : audio ? 'mp3' : 'mp4'}`;
     const destination = join(directory, fileName);
     const codecs = audio
       ? ['-vn', '-ac', '1', '-ar', '16000', ...(pcm ? ['-c:a', 'pcm_s16le'] : ['-b:a', '64k'])]
-      : ['-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac'];
+      : [
+          // Explicit maps skip cover art (attached_pic), which libx264 cannot encode into MP4.
+          ...(photo ? [] : ['-map', '0:V:0?', '-map', '0:a:0?']),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-c:a',
+          'aac',
+        ];
     await runCommand(
       this.options.ffmpegPath ?? 'ffmpeg',
       [
@@ -186,10 +177,31 @@ export class NodeMedia implements MediaAdapter {
     }
     if (samples) levels.push(squares ? 10 * Math.log10(squares / samples / full) : -Infinity);
     const code = await exited;
-    if (code !== 0) throw new Error('Audio level analysis failed');
+    if (code !== 0)
+      throw new MediaError('invalid_media', 'Audio level analysis failed', false, {
+        tool: 'ffmpeg',
+        exitCode: code,
+      });
     return { frameMs, levels };
   }
+  /** Removes a chunk this adapter wrote; anything outside the attempt workspace is left alone. */
+  async release(artifact: Artifact, context: AdapterContext): Promise<void> {
+    const directory = resolve(this.options.files.workspace(context));
+    const target = resolve(artifact.uri);
+    if (dirname(target) !== directory || !/^chunk-\d+\.[a-z0-9]+$/.test(basename(target))) return;
+    await rm(target, { force: true });
+  }
+  /**
+   * Removes this attempt's workspace and those of earlier attempts of the same job: a later
+   * attempt only runs once the earlier lease is gone, so a crashed attempt's files are leftovers.
+   */
   async cleanup(context: AdapterContext): Promise<void> {
-    await rm(this.options.files.workspace(context), { recursive: true, force: true });
+    const workspace = this.options.files.workspace(context);
+    await rm(workspace, { recursive: true, force: true });
+    const job = dirname(workspace);
+    const earlier = (await readdir(job).catch(() => [] as string[])).filter(
+      (name) => /^\d{1,9}$/.test(name) && Number(name) < context.attempt,
+    );
+    for (const name of earlier) await rm(join(job, name), { recursive: true, force: true });
   }
 }

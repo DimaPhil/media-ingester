@@ -55,6 +55,8 @@ describe('HTTP client', () => {
       headers: { authorization: 'Bearer test-secret', 'x-media-contract': contractHash },
       body: JSON.stringify({ request }),
     });
+    // The job ID travels only in the path.
+    expect(fetcher.mock.calls[3]![1]).toMatchObject({ method: 'POST', body: '{}' });
   });
   it('blocks writes on drift without submitting', async () => {
     const { client, fetcher } = mockClient([Response.json({ ...info, contractHash: 'different' })]);
@@ -96,6 +98,45 @@ describe('HTTP client', () => {
     await expect(client.call('info', {})).rejects.toMatchObject({ code: 'invalid_response' });
     fetcher.mockRejectedValueOnce(new Error('test-secret'));
     await expect(client.call('info', {})).rejects.toMatchObject({ code: 'network_error' });
+  });
+  it('reports a timeout separately from a network failure', async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise((_resolve, reject) =>
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)),
+        ),
+    );
+    const client = new MediaClient({
+      baseUrl: 'https://example.com',
+      token: 'test-secret',
+      fetch: fetcher,
+      timeoutMs: 5,
+    });
+    const failure = client.call('info', {});
+    await expect(failure).rejects.toMatchObject({ code: 'timeout' });
+    await expect(failure).rejects.toThrow('timed out');
+    for (const timeoutMs of [0, -1, 1.5, Number.NaN])
+      expect(
+        () => new MediaClient({ baseUrl: 'https://example.com', token: 't', timeoutMs }),
+      ).toThrow('timeout');
+  });
+  it('extends the deadline with the request body size', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const { client } = mockClient([
+        Response.json(info),
+        Response.json({ source: { kind: 'upload', uri: 'clip' }, size: 300_000 }),
+      ]);
+      const data = Buffer.alloc(300_000).toString('base64');
+      await client.call('upload', { fileName: 'a.wav', data });
+      const body = JSON.stringify({ fileName: 'a.wav', data });
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([
+        120_000,
+        120_000 + Math.ceil(body.length / 100),
+      ]);
+    } finally {
+      timeout.mockRestore();
+    }
   });
   it('allows localhost and HTTPS but rejects credential-bearing or insecure remote URLs', () => {
     expect(validateBaseUrl('http://127.0.0.1:4000/')).toBe('http://127.0.0.1:4000');

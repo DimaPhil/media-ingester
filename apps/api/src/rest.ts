@@ -10,6 +10,10 @@ export function createRestRoutes(dispatch: OperationDispatcher) {
   });
   for (const id of operationIds) {
     const operation = operations[id];
+    // Input carried entirely by the path (retry) needs no request body.
+    const pathOnly = Object.keys(operation.input.shape).every((key) =>
+      operation.path.includes(':' + key),
+    );
     app.on(operation.method, operation.path, async (c) => {
       const identity = c.get('identity');
       const suppliedHash = c.req.header('x-media-contract');
@@ -21,16 +25,22 @@ export function createRestRoutes(dispatch: OperationDispatcher) {
       let data: Record<string, unknown>;
       if (operation.method === 'GET') data = { ...c.req.query(), ...c.req.param() };
       else {
-        if (!c.req.header('content-type')?.startsWith('application/json'))
-          return c.json(
+        const unsupported = () =>
+          c.json(
             { error: { code: 'invalid_content_type', message: 'Expected application/json' } },
             415,
           );
-        try {
-          data = await c.req.json();
-        } catch {
-          return c.json({ error: { code: 'invalid_json', message: 'Invalid JSON' } }, 400);
-        }
+        const json = c.req.header('content-type')?.startsWith('application/json');
+        if (!json && !pathOnly) return unsupported();
+        const text = await c.req.text();
+        if (pathOnly && !text.trim()) data = {};
+        else if (!json) return unsupported();
+        else
+          try {
+            data = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            return c.json({ error: { code: 'invalid_json', message: 'Invalid JSON' } }, 400);
+          }
         if (!data || typeof data !== 'object' || Array.isArray(data))
           return c.json({ error: { code: 'invalid_input', message: 'Expected object' } }, 400);
         for (const [key, value] of Object.entries(c.req.param())) {

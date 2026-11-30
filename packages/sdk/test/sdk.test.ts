@@ -91,6 +91,28 @@ describe('SDK execution', () => {
     expect(result.result.text).toBeTruthy();
     await expect(sdk.getResult('bob', first.id)).rejects.toThrow('Result not found');
   });
+  it('releases each chunk artifact after its provider call, including a failed one', async () => {
+    const base = fixture();
+    const release = vi.fn(async () => {
+      throw new Error('already gone');
+    });
+    const media = { ...base.media, release };
+    base.provider.process
+      .mockImplementationOnce(async () => structuredClone(output))
+      .mockImplementationOnce(async () => {
+        throw new MediaError('provider_rejected', 'Provider rejected the media');
+      });
+    const sdk = new MediaSdk({ ...base, media });
+    const job = await sdk.submit('alice', request);
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).status).toBe('failed');
+    // A failing release never masks the job outcome.
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({ uri: 'chunk' }),
+      expect.objectContaining({ jobId: job.id }),
+    );
+  });
   it('reuses an equivalent retained result by content fingerprint until forced', async () => {
     const { sdk, provider, sources } = fixture();
     const first = await sdk.submit('alice', { ...request, prompt: 'names' });
@@ -291,29 +313,23 @@ describe('SDK execution', () => {
     ]);
   });
 
-  it('records the causal provider failure after a lower-index sibling rejects on cancellation', async () => {
+  it('lets in-flight siblings finish and checkpoint after a chunk fails, starting no new chunk', async () => {
     const cause = new MediaError('provider_rejected', 'Provider rejected the media', false);
     const onProcessingError = vi.fn();
     const base = fixture();
-    let started!: () => void;
-    const firstStarted = new Promise<void>((resolve) => {
-      started = resolve;
+    base.media.inspect.mockResolvedValue({ durationMs: 3000, hasAudio: true, hasVideo: true });
+    let failed!: () => void;
+    const secondFailed = new Promise<void>((resolve) => {
+      failed = resolve;
     });
     const process = vi
       .fn<SdkOptions['provider']['process']>()
-      .mockImplementationOnce(
-        (_artifact, _request, { signal }) =>
-          new Promise((_resolve, reject) => {
-            signal.addEventListener(
-              'abort',
-              () => reject(new DOMException('Canceled sibling', 'AbortError')),
-              { once: true },
-            );
-            started();
-          }),
-      )
       .mockImplementationOnce(async () => {
-        await firstStarted;
+        await secondFailed;
+        return structuredClone(output);
+      })
+      .mockImplementationOnce(async () => {
+        setTimeout(failed, 0);
         throw cause;
       });
     const sdk = new MediaSdk({
@@ -330,7 +346,8 @@ describe('SDK execution', () => {
       cause,
       expect.objectContaining({ code: 'provider_rejected' }),
     );
-    expect((await sdk.get('alice', job.id)).error).toEqual({
+    const view = await sdk.get('alice', job.id);
+    expect(view.error).toEqual({
       code: 'provider_rejected',
       message: 'Provider rejected the media',
       retryable: false,
@@ -344,8 +361,44 @@ describe('SDK execution', () => {
         chunkEndMs: 2000,
       },
     });
+    // The running sibling was saved; the third chunk never started.
+    expect(view.completedChunks).toBe(1);
+    expect(process).toHaveBeenCalledTimes(2);
     expect(base.media.cleanup).toHaveBeenCalledOnce();
   });
+
+  it('records the first checkpoint failure after draining canceled siblings', async () => {
+    const base = fixture({ chunkConcurrency: 2 });
+    const process = vi
+      .fn<SdkOptions['provider']['process']>()
+      .mockImplementationOnce(
+        (_artifact, _request, { signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new DOMException('Canceled sibling', 'AbortError')),
+              { once: true },
+            );
+          }),
+      )
+      .mockImplementationOnce(async () => structuredClone(output));
+    const repository = new MemoryJobRepository();
+    vi.spyOn(repository, 'saveChunk').mockRejectedValue(
+      new MediaError('invalid_chunk', 'Chunk does not belong to the saved plan'),
+    );
+    const sdk = new MediaSdk({
+      repository,
+      sources: base.sources,
+      media: base.media,
+      provider: { ...base.provider, process },
+      chunkConcurrency: 2,
+    });
+    const job = await sdk.submit('alice', request);
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).error).toMatchObject({ code: 'invalid_chunk' });
+    expect(base.media.cleanup).toHaveBeenCalledOnce();
+  });
+
   it('pins model, processes ordered chunks, offsets timestamps and strips internal persistence data', async () => {
     const { sdk, provider, media } = fixture();
     const job = await sdk.submit('alice', request);

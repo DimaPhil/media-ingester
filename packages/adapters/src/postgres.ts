@@ -10,12 +10,14 @@ import type {
   ListHistory,
   HistoryPage,
 } from '@media-ingest/contracts';
-import { LeaseLostError, MediaError, makeProcessedMedia } from '@media-ingest/sdk';
+import { jobSnapshot, LeaseLostError, MediaError, makeProcessedMedia } from '@media-ingest/sdk';
 import type {
   Chunk,
   ChunkOutput,
+  Finalization,
   JobRecord,
   JobRepository,
+  JobSnapshot,
   Lease,
   ListJobs,
   ResultLookup,
@@ -23,13 +25,22 @@ import type {
 } from '@media-ingest/sdk';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
-export { applyMigrations } from './migrations.js';
+export { applyMigrations, LATEST_MIGRATION_VERSION } from './migrations.js';
 export { PostgresAuthStore } from './postgres-auth-store.js';
 
 type Db = Sql | TransactionSql;
 type JobRow = { data: JobRecord };
 function data(rows: JobRow[]): JobRecord | null {
   return rows[0]?.data ?? null;
+}
+
+/**
+ * Reads return the job without worker-only fields. Heartbeats renew only the lease column, so
+ * the column is the current lease expiry.
+ */
+function snapshotColumn(sql: Db) {
+  return sql`(data - 'chunks' - 'plan' - 'finalization')
+    || jsonb_build_object('leaseExpiresAt', lease_expires_at) AS data`;
 }
 
 // clock_timestamp() advances while waiting for locks. PostgreSQL now() is fixed at BEGIN.
@@ -93,36 +104,33 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
-  async get(ownerId: string, id: string): Promise<JobRecord | null> {
-    return data(
-      await this.sql<
-        JobRow[]
-      >`SELECT data FROM media_v1.jobs WHERE owner_id=${ownerId} AND id=${id}`,
-    );
+  async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
+    const [row] = await this.sql<{ data: JobSnapshot }[]>`SELECT ${snapshotColumn(this.sql)}
+      FROM media_v1.jobs WHERE owner_id=${ownerId} AND id=${id}`;
+    return row?.data ?? null;
   }
 
-  async list(ownerId: string, input: ListJobs): Promise<JobRecord[]> {
+  async list(ownerId: string, input: ListJobs): Promise<JobSnapshot[]> {
     const limit = Math.max(1, Math.min(100, Math.floor(input.limit)));
-    const rows = input.status
-      ? await this.sql<
-          JobRow[]
-        >`SELECT data FROM media_v1.jobs WHERE owner_id=${ownerId} AND status=${input.status}
-          ORDER BY created_at DESC, id DESC LIMIT ${limit}`
-      : await this.sql<JobRow[]>`SELECT data FROM media_v1.jobs WHERE owner_id=${ownerId}
-          ORDER BY created_at DESC, id DESC LIMIT ${limit}`;
+    const status = input.status ? this.sql`AND status=${input.status}` : this.sql``;
+    const rows = await this.sql<{ data: JobSnapshot }[]>`SELECT ${snapshotColumn(this.sql)}
+      FROM media_v1.jobs WHERE owner_id=${ownerId} ${status}
+      ORDER BY created_at DESC, id DESC LIMIT ${limit}`;
     return rows.map((row) => row.data);
   }
 
   async claim(_now: number, leaseMs: number): Promise<Lease | null> {
     return this.sql.begin(async (transaction) => {
-      const job = data(
-        await transaction<JobRow[]>`SELECT data FROM media_v1.jobs
+      const [row] = await transaction<{ data: JobRecord; status: JobRecord['status'] }[]>`
+        SELECT data, status FROM media_v1.jobs
         WHERE status='queued' OR (status='running' AND lease_expires_at <= ${clockExpression(transaction, this.clock)})
-        ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`,
-      );
-      if (!job) return null;
+        ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`;
+      if (!row) return null;
+      const job = row.data;
       const now = await readClock(transaction, this.clock);
       const token = randomUUID();
+      // Reclaiming a running job means its previous attempt ended without a terminal write.
+      if (row.status === 'running') job.interruptedAttempts = (job.interruptedAttempts ?? 0) + 1;
       Object.assign(job, {
         status: 'running',
         stage: 'resolving',
@@ -210,11 +218,13 @@ export class PostgresJobRepository implements JobRepository {
     update: (job: JobRecord, now: number, transaction: TransactionSql) => void | Promise<void>,
   ): Promise<void> {
     await this.sql.begin(async (transaction) => {
-      const job = data(
-        await transaction<JobRow[]>`SELECT data FROM media_v1.jobs
-        WHERE id=${id} AND status='running' AND lease_token=${token} FOR UPDATE`,
-      );
-      if (!job) throw new LeaseLostError();
+      const [row] = await transaction<(JobRow & { lease_expires_at: string | null })[]>`
+        SELECT data, lease_expires_at FROM media_v1.jobs
+        WHERE id=${id} AND status='running' AND lease_token=${token} FOR UPDATE`;
+      if (!row) throw new LeaseLostError();
+      const job = row.data;
+      // Heartbeats renew only the column; carry its value into the rewritten document.
+      job.leaseExpiresAt = row.lease_expires_at === null ? null : Number(row.lease_expires_at);
       const now = await readClock(transaction, this.clock);
       if (job.leaseExpiresAt === null || job.leaseExpiresAt <= now) throw new LeaseLostError();
       await update(job, now, transaction);
@@ -223,9 +233,17 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
+  /** Renews only the lease column; the document, with its chunk outputs, is not rewritten. */
   async heartbeat(id: string, token: string, _now: number, leaseMs: number): Promise<void> {
-    await this.fenced(id, token, (job, now) => {
-      job.leaseExpiresAt = now + leaseMs;
+    await this.sql.begin(async (transaction) => {
+      const [row] = await transaction<{ lease_expires_at: string }[]>`
+        SELECT lease_expires_at FROM media_v1.jobs
+        WHERE id=${id} AND status='running' AND lease_token=${token} FOR UPDATE`;
+      if (!row) throw new LeaseLostError();
+      // Read the clock after the row lock: a renewal delayed past expiry must fail.
+      const now = await readClock(transaction, this.clock);
+      if (Number(row.lease_expires_at) <= now) throw new LeaseLostError();
+      await transaction`UPDATE media_v1.jobs SET lease_expires_at=${now + leaseMs} WHERE id=${id}`;
     });
   }
 
@@ -249,6 +267,7 @@ export class PostgresJobRepository implements JobRepository {
       if (job.plan !== null && !isDeepStrictEqual(job.plan, plan)) {
         throw new MediaError('plan_changed', 'Chunk plan changed since the previous attempt');
       }
+      if (job.plan === null) job.interruptedAttempts = 0;
       job.plan = plan;
       job.sourceFingerprint = sourceFingerprint;
       job.totalChunks = plan.length;
@@ -266,8 +285,21 @@ export class PostgresJobRepository implements JobRepository {
     await this.fenced(id, token, (job) => {
       if (!job.plan?.some((chunk) => chunk.index === index))
         throw new MediaError('invalid_chunk', 'Chunk is absent from the saved plan');
+      if (!job.chunks[String(index)]) job.interruptedAttempts = 0;
       job.chunks[String(index)] = output;
       job.completedChunks = Object.keys(job.chunks).length;
+    });
+  }
+
+  async saveFinalization(
+    id: string,
+    token: string,
+    finalization: Finalization,
+    _now: number,
+  ): Promise<void> {
+    await this.fenced(id, token, (job) => {
+      job.finalization = finalization;
+      job.interruptedAttempts = 0;
     });
   }
 
@@ -311,7 +343,7 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
-  async retry(ownerId: string, id: string, now: number): Promise<JobRecord> {
+  async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
     return this.sql.begin(async (transaction) => {
       const job = data(
         await transaction<
@@ -326,12 +358,13 @@ export class PostgresJobRepository implements JobRepository {
         stage: 'queued',
         error: null,
         result: null,
+        interruptedAttempts: 0,
         leaseToken: null,
         leaseExpiresAt: null,
         updatedAt: new Date(now).toISOString(),
       });
       await writeJob(transaction, job);
-      return job;
+      return jobSnapshot(job);
     });
   }
 }

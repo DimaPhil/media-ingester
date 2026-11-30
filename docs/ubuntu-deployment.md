@@ -16,8 +16,13 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 
 - `MEDIA_WORKER_IDLE_POLL_MS` (default `1800000`, 30 minutes; 1000 to 86400000): fallback claim that recovers jobs whose lease expired without a process restart and jobs queued by another process. A job interrupted by a restart or deploy resumes about a minute after startup, once its lease expires. Values below five minutes keep a Neon compute awake.
 - `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry and auth pruning.
+- `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
+- `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
+- `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
-An open, visible `/admin` page refreshes every 4 seconds and keeps the compute awake while it is shown; close it or switch tabs when finished. Docker's `/healthz` check does not query the database.
+At startup the server removes attempt workspaces whose lease no process holds and this host's stale subscription credential locks. Run one API process per credential home. The image pins yt-dlp; rebuild deliberately to upgrade it.
+
+An open, visible `/admin` page refreshes every 4 seconds while jobs are running or queued and about every 30 seconds otherwise, and stops while hidden; a visible tab still keeps the compute awake, so close it or switch tabs when finished. Docker's `/healthz` check does not query the database.
 
 ## Check the routes
 
@@ -85,4 +90,6 @@ Each failed attempt writes one JSON line to the container log, without content, 
 docker compose logs api --since 24h | grep '"event":"job_failed"'
 ```
 
-A line carries `jobId`, `code`, `retryable`, `errorName`, the service's own message for known errors, and details such as `stage`, `attempt`, `provider`, `model`, `chunkIndex`, `chunkStartMs`, `chunkEndMs`, `finishReason`, `promptTokens`, `outputTokens`, `httpStatus`, `parseErrorPosition` and `calls`. The same code and details appear in the job's `error` for API, MCP and CLI callers.
+Worker, maintenance and request failures log `worker_failed`, `maintenance_failed` and `request_failed` lines with `errorName`, an optional `errorCode`, and `code`, `message` and `retryable` for the service's own errors.
+
+A line carries `jobId`, `code`, `retryable`, `errorName`, an optional system or driver `errorCode` such as `ECONNRESET` or `ENOSPC`, the service's own message for known errors, and details such as `stage`, `attempt`, `provider`, `model`, `chunkIndex`, `chunkStartMs`, `chunkEndMs`, `finishReason`, `promptTokens`, `outputTokens`, `httpStatus`, `parseErrorPosition` and `calls`. The same code and details appear in the job's `error` for API, MCP and CLI callers.

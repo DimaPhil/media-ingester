@@ -53,4 +53,36 @@ describe('deployment configuration', () => {
       loadConfig({ ...env, YT_DLP_SITES_JSON: '[{"id":"example","hosts":["example.com"]}]' }),
     ).toThrow('YT_DLP_SITES_JSON');
   });
+  it('parses the Google service account as a JSON object without echoing a malformed key', () => {
+    const key = { type: 'service_account', private_key: 'private-key-material' };
+    expect(
+      loadConfig({ ...env, GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify(key) })
+        .GOOGLE_SERVICE_ACCOUNT_JSON,
+    ).toEqual(key);
+    expect(loadConfig(env).GOOGLE_SERVICE_ACCOUNT_JSON).toBeUndefined();
+    for (const value of [
+      '{"private_key":"private-key-material"',
+      '["private-key-material"]',
+      '1',
+    ]) {
+      const load = () => loadConfig({ ...env, GOOGLE_SERVICE_ACCOUNT_JSON: value });
+      expect(load).toThrow('Invalid server configuration: GOOGLE_SERVICE_ACCOUNT_JSON');
+      expect(load).not.toThrow('private-key-material');
+    }
+  });
+  it('defaults download and provider deadlines to 15 and 10 minutes and bounds overrides', () => {
+    const config = loadConfig(env);
+    expect(config.MEDIA_DOWNLOAD_TIMEOUT_MS).toBe(15 * 60_000);
+    expect(config.MEDIA_PROVIDER_TIMEOUT_MS).toBe(10 * 60_000);
+    const custom = loadConfig({
+      ...env,
+      MEDIA_DOWNLOAD_TIMEOUT_MS: String(2 * 60 * 60_000),
+      MEDIA_PROVIDER_TIMEOUT_MS: String(20 * 60_000),
+    });
+    expect(custom.MEDIA_DOWNLOAD_TIMEOUT_MS).toBe(2 * 60 * 60_000);
+    expect(custom.MEDIA_PROVIDER_TIMEOUT_MS).toBe(20 * 60_000);
+    for (const name of ['MEDIA_DOWNLOAD_TIMEOUT_MS', 'MEDIA_PROVIDER_TIMEOUT_MS'])
+      for (const value of ['0', '1000', 'soon'])
+        expect(() => loadConfig({ ...env, [name]: value })).toThrow(name);
+  });
 });

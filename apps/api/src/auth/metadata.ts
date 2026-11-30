@@ -1,25 +1,11 @@
 import { resolve4 } from 'node:dns/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
+import { isPublicAddress } from '@media-ingest/adapters';
 
+/** Client metadata is fetched over IPv4 only, with the shared special-purpose address policy. */
 export function isPublicIpv4(address: string): boolean {
-  if (isIP(address) !== 4) return false;
-  const octets = address.split('.').map(Number);
-  const a = octets[0]!;
-  const b = octets[1]!;
-  const c = octets[2]!;
-  return !(
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) ||
-    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
-    (a === 203 && b === 0 && c === 113)
-  );
+  return isIP(address) === 4 && isPublicAddress(address);
 }
 
 export function metadataUrl(clientId: string): URL {

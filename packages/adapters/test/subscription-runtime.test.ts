@@ -1,9 +1,19 @@
-import { mkdtemp, rm, realpath, mkdir, writeFile, symlink, stat, readFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  rm,
+  realpath,
+  mkdir,
+  writeFile,
+  symlink,
+  stat,
+  readFile,
+  utimes,
+} from 'node:fs/promises';
 import { tmpdir, homedir, hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-const race = vi.hoisted(() => ({ releaseOnInspect: false }));
+const race = vi.hoisted(() => ({ releaseOnInspect: false, failRemove: false }));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return {
@@ -15,6 +25,11 @@ vi.mock('node:fs/promises', async (original) => {
       }
       return fs.lstat(...args);
     },
+    rm: async (...args: Parameters<typeof fs.rm>) => {
+      if (race.failRemove && String(args[0]).endsWith('.media-subscription.lock'))
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return fs.rm(...args);
+    },
   };
 });
 import {
@@ -23,7 +38,10 @@ import {
   withCredentialLock,
   acquireCredentialLock,
   validateCredentialHome,
+  removeStaleCredentialLocks,
+  withSubscriptionDeadline,
 } from '../src/subscription-runtime.js';
+import { MediaError } from '@media-ingest/sdk';
 it('excludes API keys, custom providers, proxies, and inherited hooks from CLI environment', () => {
   const env = subscriptionEnvironment('codex', '/credentials', '/workspace');
   expect(env.CODEX_HOME).toBe('/credentials');
@@ -219,7 +237,7 @@ it.each([
     { cwd: tmpdir(), env: {}, signal: new AbortController().signal, timeoutMs: 3000 },
   );
   const error: unknown = await running.catch((reason) => reason);
-  expect(error).toMatchObject({ code });
+  expect(error).toMatchObject({ code, details: { exitCode: 1 } });
   expect(String(error)).not.toContain('PRIVATE_FIXTURE');
 });
 it('bounds subprocess output and execution time without reflecting sensitive diagnostics', async () => {
@@ -255,6 +273,137 @@ it('serializes owners of a credential store and releases ownership on failure', 
     ).rejects.toThrow('expected');
     expect(await withCredentialLock(home, signal, async () => 'released')).toBe('released');
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+async function lockedHome(owner?: Record<string, unknown>) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'credential-test-')));
+  const lock = join(home, '.media-subscription.lock');
+  await mkdir(lock);
+  if (owner) await writeFile(join(lock, 'owner.json'), JSON.stringify(owner));
+  return { home, lock };
+}
+it('treats a lock with this host and PID but another process instance as stale', async () => {
+  // After a container restart the server often gets the same host name and PID again.
+  const { home, lock } = await lockedHome({ pid: process.pid, host: hostname(), instance: 'old' });
+  try {
+    await expect(
+      withCredentialLock(home, new AbortController().signal, async () => 'unsafe'),
+    ).rejects.toMatchObject({ code: 'subscription_lock_stale', retryable: false });
+    expect((await stat(lock)).isDirectory()).toBe(true);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+it('records a process instance and waits for a live holder in this process', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'credential-test-')));
+  try {
+    const release = await acquireCredentialLock(home, new AbortController().signal);
+    const owner = JSON.parse(
+      await readFile(join(home, '.media-subscription.lock', 'owner.json'), 'utf8'),
+    );
+    expect(owner).toMatchObject({ pid: process.pid, host: hostname() });
+    expect(owner.instance).toMatch(/^[0-9a-f-]{36}$/);
+    // The holder is this live process: startup cleanup and waiters leave it alone.
+    expect(await removeStaleCredentialLocks([home])).toEqual([]);
+    const waiting = acquireCredentialLock(home, AbortSignal.timeout(150));
+    await expect(waiting).rejects.toMatchObject({
+      code: 'subscription_lock_timeout',
+      retryable: true,
+    });
+    await release();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+it('removes only provably stale locks at startup', async () => {
+  const restarted = await lockedHome({ pid: process.pid, host: hostname(), instance: 'old' });
+  const crashed = await lockedHome({ pid: 2147483647, host: hostname() });
+  const otherHost = await lockedHome({ pid: 2147483647, host: 'another-host' });
+  const live = await lockedHome({ pid: process.ppid, host: hostname() });
+  const fresh = await lockedHome();
+  const unowned = await lockedHome();
+  await utimes(unowned.lock, new Date(0), new Date(0));
+  const homes = [restarted, crashed, otherHost, live, fresh, unowned].map((entry) => entry.home);
+  try {
+    expect(
+      await removeStaleCredentialLocks([...homes, undefined, 'relative', restarted.home]),
+    ).toEqual([restarted.home, crashed.home, unowned.home]);
+    for (const { lock } of [restarted, crashed, unowned])
+      await expect(stat(lock)).rejects.toThrow();
+    for (const { lock } of [otherHost, live, fresh])
+      expect((await stat(lock)).isDirectory()).toBe(true);
+    // The cleared homes accept a new holder.
+    expect(
+      await withCredentialLock(restarted.home, new AbortController().signal, async () => 1),
+    ).toBe(1);
+  } finally {
+    await Promise.all(homes.map((home) => rm(home, { recursive: true, force: true })));
+  }
+});
+it('reports a lock wait cut short by the operation deadline as a lock timeout', async () => {
+  const { home } = await lockedHome({ pid: process.ppid, host: hostname() });
+  try {
+    await expect(
+      withSubscriptionDeadline(new AbortController().signal, 150, (signal) =>
+        withCredentialLock(home, signal, async () => 'unreachable'),
+      ),
+    ).rejects.toMatchObject({ code: 'subscription_lock_timeout', retryable: true });
+    // Cancellation while waiting stays a cancellation.
+    const controller = new AbortController();
+    const waiting = withSubscriptionDeadline(controller.signal, 10_000, (signal) =>
+      withCredentialLock(home, signal, async () => 'unreachable'),
+    );
+    await delay(30);
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+it('converts a missed operation deadline into subscription_timeout once', async () => {
+  const hang = (signal: AbortSignal) =>
+    new Promise<never>((_resolve, reject) =>
+      signal.addEventListener('abort', () =>
+        reject(
+          new MediaError('subscription_aborted', 'Subscription operation was cancelled', true),
+        ),
+      ),
+    );
+  await expect(
+    withSubscriptionDeadline(new AbortController().signal, 20, hang),
+  ).rejects.toMatchObject({
+    code: 'subscription_timeout',
+    retryable: true,
+    details: { timeoutMs: 20 },
+  });
+  // A specific failure that happens to race the deadline keeps its code.
+  await expect(
+    withSubscriptionDeadline(new AbortController().signal, 20, async (signal) => {
+      await new Promise((resolve) => signal.addEventListener('abort', resolve));
+      throw new MediaError('subscription_invalid_output', 'bad', true);
+    }),
+  ).rejects.toMatchObject({ code: 'subscription_invalid_output' });
+  expect(await withSubscriptionDeadline(new AbortController().signal, 1000, async () => 'ok')).toBe(
+    'ok',
+  );
+});
+it('never raises an unhandled rejection when an early release fails', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'credential-test-')));
+  const unhandled = vi.fn();
+  process.on('unhandledRejection', unhandled);
+  try {
+    const release = await acquireCredentialLock(home, new AbortController().signal);
+    race.failRemove = true;
+    void release();
+    await delay(20);
+    // The final awaited release still observes the failure.
+    await expect(release()).rejects.toThrow('EIO');
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    race.failRemove = false;
+    process.off('unhandledRejection', unhandled);
     await rm(home, { recursive: true, force: true });
   }
 });

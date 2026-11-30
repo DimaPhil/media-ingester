@@ -101,15 +101,9 @@ describe('whole-media synthesis', () => {
     expect(job.error?.code).toBe('invalid_provider_output');
   });
 
-  it('reduces inputs over the budget span by span, each level shrinking', async () => {
-    const parts: SynthesisPart[] = Array.from({ length: 5 }, (_, index) => ({
-      startMs: index * 1000,
-      endMs: (index + 1) * 1000,
-      text: 'x'.repeat(40),
-      timeRanges: [],
-    }));
-    const calls: SynthesisInput[] = [];
-    const provider: ProviderAdapter = {
+  /** Records every synthesis call and answers each span with a short summary. */
+  function recordingProvider(calls: SynthesisInput[]): ProviderAdapter {
+    return {
       resolveModel: () => 'm',
       chunkDurationMs: () => 1000,
       process: async () => ({ text: '', segments: [], timeRanges: [], detectedLanguage: null }),
@@ -121,16 +115,77 @@ describe('whole-media synthesis', () => {
         };
       },
     };
-    const whole = await synthesizeWhole(provider, parts, 5000, understanding, context, 100);
+  }
+  const inputSize = (input: SynthesisInput) =>
+    input.parts.reduce(
+      (total, part) => total + part.text.length + JSON.stringify(part.timeRanges).length,
+      0,
+    );
+  const parts = (count: number, chars: number): SynthesisPart[] =>
+    Array.from({ length: count }, (_, index) => ({
+      startMs: index * 1000,
+      endMs: (index + 1) * 1000,
+      text: 'x'.repeat(chars),
+      timeRanges: [],
+    }));
+
+  it('reduces inputs over the budget span by span, keeping every call within the budget', async () => {
+    const calls: SynthesisInput[] = [];
+    const whole = await synthesizeWhole(
+      recordingProvider(calls),
+      parts(5, 40),
+      5000,
+      understanding,
+      context,
+      100,
+    );
     expect(whole?.text).toBe('final');
     expect(
       calls.map((input) => [input.final, input.startMs, input.endMs, input.parts.length]),
     ).toEqual([
       [false, 0, 2000, 2],
-      [false, 2000, 5000, 3],
+      [false, 2000, 4000, 2],
+      [false, 0, 4000, 2],
       [true, 0, 5000, 2],
     ]);
-    expect(calls[2]!.parts[1]!.text).toBe('span 2000-5000');
+    // The trailing part waits for a later level instead of overfilling a group.
+    expect(calls[3]!.parts.map((part) => part.text)).toEqual(['span 0-4000', 'x'.repeat(40)]);
+    for (const input of calls) expect(inputSize(input)).toBeLessThanOrEqual(100);
+  });
+
+  it('carries a trailing singleton to the next level so the final call stays within budget', async () => {
+    const calls: SynthesisInput[] = [];
+    await synthesizeWhole(
+      recordingProvider(calls),
+      parts(3, 45),
+      3000,
+      understanding,
+      context,
+      100,
+    );
+    expect(calls.map((input) => [input.final, input.parts.length])).toEqual([
+      [false, 2],
+      [true, 2],
+    ]);
+    for (const input of calls) expect(inputSize(input)).toBeLessThanOrEqual(100);
+  });
+
+  it('pairs parts that each fill most of the budget so every level still shrinks', async () => {
+    const calls: SynthesisInput[] = [];
+    const whole = await synthesizeWhole(
+      recordingProvider(calls),
+      parts(4, 80),
+      4000,
+      understanding,
+      context,
+      100,
+    );
+    expect(whole?.text).toBe('final');
+    expect(calls.map((input) => [input.final, input.parts.length])).toEqual([
+      [false, 2],
+      [false, 2],
+      [true, 2],
+    ]);
   });
 
   it('reports missing chunks and rejects empty synthesized text', async () => {
@@ -194,6 +249,7 @@ describe('remote media', () => {
 
   it('processes remote media without download, inspection or local chunks, overlapping boundaries', async () => {
     const { sdk, repository, sources, media, processRemote } = remoteFixture(true);
+    const savePlan = vi.spyOn(repository, 'savePlan');
     const job = await sdk.submit('alice', youtube);
     await sdk.runNext();
     const done = await sdk.get('alice', job.id);
@@ -201,10 +257,10 @@ describe('remote media', () => {
     expect(sources.materialize).not.toHaveBeenCalled();
     expect(media.inspect).not.toHaveBeenCalled();
     expect(media.chunk).not.toHaveBeenCalled();
-    const record = await repository.get('alice', job.id);
-    expect(record?.sourceFingerprint).toBe('remote:youtube:youtube:abcdefghijk');
-    expect(record?.plan?.[0]).toMatchObject({ startMs: 0, endMs: 1_000, keepEndMs: 875 });
-    expect(processRemote.mock.calls.map((call) => call[1])).toEqual(record?.plan);
+    const [, , plan, fingerprint] = savePlan.mock.calls[0]!;
+    expect(fingerprint).toBe('remote:youtube:youtube:abcdefghijk');
+    expect(plan[0]).toMatchObject({ startMs: 0, endMs: 1_000, keepEndMs: 875 });
+    expect(processRemote.mock.calls.map((call) => call[1])).toEqual(plan);
     expect(processRemote.mock.calls[0]![0]).toEqual({
       uri: 'https://site/abcdefghijk',
       durationMs: 2_500,

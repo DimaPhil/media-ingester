@@ -41,6 +41,11 @@ let renderedHistory = '';
 let renderedFailures = '';
 let nextBefore: string | null = null;
 let polling: ReturnType<typeof setInterval> | undefined;
+/** Poll every 4 s while jobs run or wait, otherwise every 30 s; never while the tab is hidden. */
+const ACTIVE_POLL_MS = 4000;
+const IDLE_POLL_MS = 30_000;
+let activeJobs = false;
+let lastRefresh = 0;
 let requests = new AbortController();
 
 function notice(message: string, error = false) {
@@ -329,6 +334,8 @@ async function refresh(resetHistory = false) {
       call('list', { status: 'failed', limit: 10 }),
     ]);
     renderActive(running.items, queued.items);
+    activeJobs = running.items.length + queued.items.length > 0;
+    lastRefresh = Date.now();
     renderFailed(failed.items);
     if (!historyPending && (!historyExpanded || resetHistory)) {
       historyPending = true;
@@ -528,8 +535,9 @@ byId('login-form').addEventListener('submit', (event) => {
       await refresh(true);
       if (currentSession === session && token) {
         polling = setInterval(() => {
-          if (!document.hidden) void refresh();
-        }, 4000);
+          if (!document.hidden && (activeJobs || Date.now() - lastRefresh >= IDLE_POLL_MS))
+            void refresh();
+        }, ACTIVE_POLL_MS);
       }
     })
     .catch(report)

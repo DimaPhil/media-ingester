@@ -20,14 +20,24 @@ export function openApiDocument() {
     const input = jsonSchema(op.input);
     const properties = (input.properties ?? {}) as Record<string, unknown>;
     const required = (input.required ?? []) as string[];
+    const inPath = (name: string) => op.path.includes(':' + name);
     const parameters = Object.entries(properties)
-      .filter(([name]) => op.method === 'GET' || op.path.includes(':' + name))
+      .filter(([name]) => op.method === 'GET' || inPath(name))
       .map(([name, schema]) => ({
         name,
-        in: op.path.includes(':' + name) ? 'path' : 'query',
-        required: op.path.includes(':' + name) || required.includes(name),
+        in: inPath(name) ? 'path' : 'query',
+        required: inPath(name) || required.includes(name),
         schema,
       }));
+    // Path parameters travel only in the path; a body that would be empty is omitted.
+    const bodyProperties = Object.fromEntries(
+      Object.entries(properties).filter(([name]) => !inPath(name)),
+    );
+    const body = {
+      ...input,
+      properties: bodyProperties,
+      required: required.filter((name) => !inPath(name)),
+    };
     paths[path] = {
       ...(paths[path] as object),
       [op.method.toLowerCase()]: {
@@ -35,8 +45,8 @@ export function openApiDocument() {
         description: op.description,
         security: [{ bearer: [] }],
         parameters,
-        ...(op.method === 'POST'
-          ? { requestBody: { required: true, content: { 'application/json': { schema: input } } } }
+        ...(op.method === 'POST' && Object.keys(bodyProperties).length
+          ? { requestBody: { required: true, content: { 'application/json': { schema: body } } } }
           : {}),
         responses: {
           '200': {

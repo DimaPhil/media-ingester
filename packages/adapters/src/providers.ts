@@ -26,15 +26,18 @@ export type {
 } from './reasoning/reasoner.js';
 export { parseChunk, parseModelJson } from './providers/shared.js';
 export { parseOpenAi } from './providers/openai.js';
+/** Startup cleanup of credential locks left by this host's stopped processes. */
+export { removeStaleCredentialLocks } from './subscription-runtime.js';
 
-/** Registry members implement format selection and translation as well as chunk processing. */
 /** Optional capabilities; an override without them keeps the default download-and-concatenate path. */
 type OptionalCapability =
   | 'sourceMedia'
   | 'synthesize'
   | 'remoteMedia'
   | 'processRemote'
-  | 'alternatives';
+  | 'alternatives'
+  | 'assertConfigured';
+/** Registry members implement format selection and translation as well as chunk processing. */
 export type NodeProviderAdapter = Required<Omit<ProviderAdapter, OptionalCapability>> &
   Pick<ProviderAdapter, OptionalCapability>;
 
@@ -141,6 +144,11 @@ export class NodeProviders implements NodeProviderAdapter {
         this.configured.has(id) &&
         BUILTIN_PROVIDER_CAPABILITIES[id][request.kind],
     );
+  }
+
+  /** Delegates to the selected provider; an override without the check is assumed configured. */
+  assertConfigured(request: MediaRequest): void {
+    this.providers[request.provider].assertConfigured?.(request);
   }
 
   resolveModel(request: MediaRequest) {

@@ -4,6 +4,8 @@ import type { Source, ResolvedSource } from '@media-ingest/contracts';
 import { type AdapterContext, MediaError } from '@media-ingest/sdk';
 import { publicUrl } from '../safe-fetch.js';
 import { runCommand } from '../run-command.js';
+import { CommandError } from '../command-error.js';
+import { mediaTooLarge, sourceHttpError } from '../source-errors.js';
 import { safeName } from '../files.js';
 import type { YtDlpSourceRegistry, YtDlpSiteAuth } from '../source-registry.js';
 import { DownloadSource, type DownloadOptions, type DownloadTarget } from './download.js';
@@ -13,6 +15,82 @@ export interface YtDlpOptions extends DownloadOptions {
   ytDlpAllowedHosts?: string[];
   ytDlpAuth?: Record<string, YtDlpSiteAuth>;
 }
+/** yt-dlp metadata lookups are short; the download keeps the whole source deadline. */
+const RESOLVE_TIMEOUT_MS = 60_000;
+
+// yt-dlp skips a file over --max-filesize with this notice, usually still exiting 0.
+const oversized = /larger than max-filesize/i;
+
+/** yt-dlp `ERROR:` lines mapped to a stable outcome. The first match wins. */
+const ytDlpFailures: ReadonlyArray<[RegExp, string, string, string]> = [
+  [
+    /sign in|log ?in|cookies|members[- ]only|is private|private video|confirm your age|not a bot|premium/i,
+    'source_auth_required',
+    'auth_required',
+    'The site requires sign-in, cookies or access the server does not have',
+  ],
+  [
+    /no video (formats|could be found)|no media found|unsupported url/i,
+    'invalid_source',
+    'no_media',
+    'The site has no downloadable media at this URL',
+  ],
+  [
+    /video unavailable|has been removed|no longer available|does not exist|been deleted|not made this video available/i,
+    'source_not_found',
+    'unavailable',
+    'The site reports the media as unavailable',
+  ],
+];
+
+/**
+ * Classifies a failed yt-dlp run from its exit and error lines. The output itself is never
+ * copied into the error: it can contain the URL, titles or cookie paths.
+ */
+export function ytDlpError(error: unknown, maxBytes?: number): unknown {
+  if (!(error instanceof CommandError)) return error;
+  const { exitCode } = error;
+  if (maxBytes !== undefined && oversized.test(`${error.stdout}\n${error.stderr}`))
+    return mediaTooLarge(maxBytes);
+  if (error.missing)
+    return new MediaError('source_not_configured', 'yt-dlp is not installed on the server', false, {
+      tool: 'yt-dlp',
+    });
+  if (error.timedOut)
+    return new MediaError('source_timeout', 'yt-dlp did not finish in time', true, {
+      tool: 'yt-dlp',
+    });
+  const lines = error.stderr
+    .split('\n')
+    .filter((line) => line.startsWith('ERROR:'))
+    .join('\n');
+  for (const [pattern, code, reason, message] of ytDlpFailures)
+    if (pattern.test(lines))
+      return new MediaError(code, message, false, { tool: 'yt-dlp', exitCode, reason });
+  const status = Number(/HTTP Error (\d{3})/.exec(lines)?.[1]);
+  // Without a sign-in message, a 403 from a site's media servers is usually an expired signed
+  // format URL or throttling, which a later run gets past.
+  if (status === 403)
+    return new MediaError('source_unavailable', 'The site refused the media request', true, {
+      httpStatus: status,
+      tool: 'yt-dlp',
+      exitCode,
+    });
+  if (status) {
+    const classified = sourceHttpError(status, 'The site');
+    return new MediaError(classified.code, classified.message, classified.retryable, {
+      ...classified.details,
+      tool: 'yt-dlp',
+      exitCode,
+    });
+  }
+  return new MediaError('source_unavailable', 'yt-dlp could not fetch the media', true, {
+    tool: 'yt-dlp',
+    exitCode,
+    reason: lines ? 'site_error' : 'no_error_line',
+  });
+}
+
 export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
   constructor(
     options: YtDlpOptions,
@@ -63,9 +141,22 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         uri,
       ],
       signal,
-      this.options.timeoutMs ?? 60_000,
-    );
-    const data = JSON.parse(raw) as {
+      Math.min(RESOLVE_TIMEOUT_MS, this.deadlineMs),
+    ).catch((error: unknown) => {
+      throw ytDlpError(error);
+    });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = undefined;
+    }
+    if (!parsed || typeof parsed !== 'object')
+      throw new MediaError('source_unavailable', 'yt-dlp returned unreadable metadata', true, {
+        tool: 'yt-dlp',
+        reason: 'invalid_output',
+      });
+    const data = parsed as {
       id?: string;
       title?: string;
       ext?: string;
@@ -111,7 +202,7 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
     { directory, maxBytes, audioOnly }: DownloadTarget,
   ) {
     const { uri, args } = await this.socialSource(source);
-    await runCommand(
+    const output = await runCommand(
       this.options.ytDlpPath ?? 'yt-dlp',
       [
         '--ignore-config',
@@ -131,12 +222,26 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         uri,
       ],
       signal,
-      this.options.timeoutMs,
-    );
+      this.deadlineMs,
+    ).catch((error: unknown) => {
+      throw ytDlpError(error, maxBytes);
+    });
     const entries = (await readdir(directory)).filter(
       (name) => name.startsWith('download-') && !name.endsWith('.ytdl'),
     );
-    if (entries.length !== 1) throw new Error('yt-dlp did not produce exactly one media file');
+    if (entries.length !== 1) {
+      if (oversized.test(output)) throw mediaTooLarge(maxBytes);
+      throw new MediaError(
+        'source_unavailable',
+        'yt-dlp did not produce exactly one media file',
+        true,
+        {
+          tool: 'yt-dlp',
+          files: entries.length,
+          reason: 'no_output',
+        },
+      );
+    }
     return join(directory, entries[0]!);
   }
 }

@@ -1,6 +1,6 @@
 import { CommanderError, type Command } from 'commander';
 import { MediaClientError } from '@media-ingest/client';
-import type { NextStep } from '@media-ingest/contracts';
+import { operationIds, type NextStep } from '@media-ingest/contracts';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 
@@ -78,12 +78,24 @@ function usage(error: CommanderError, program: Command, argv: string[]): ErrorEn
   };
 }
 
+/** Schema help for the invoked command; only catalog operation IDs have a schema of their own. */
+function inputHelp(command?: string): string[] {
+  if (command && operationIds.includes(command as never)) return [`media schema ${command}`];
+  if (command === 'transcribe' || command === 'understand')
+    return [`media ${command} --help`, 'media schema submit  # the request it queues'];
+  return [command ? `media ${command} --help` : 'media schema'];
+}
+
 const clientHelp: Record<string, (operation?: string) => string[]> = {
   contract_mismatch: () => [
     'media info  # compare the server version with media --version, then install the matching CLI',
   ],
   network_error: () => ['media info  # check MEDIA_API_URL, network and server availability'],
-  invalid_input: (operation) => [`media schema ${operation ?? '<operation>'}`],
+  timeout: () => [
+    'media list  # the server may have accepted the request; check before resending',
+    'MEDIA_API_TIMEOUT_MS=600000 media <command>  # allow more time on a slow connection',
+  ],
+  invalid_input: inputHelp,
   not_found: () => ['media list  # find the job ID'],
 };
 

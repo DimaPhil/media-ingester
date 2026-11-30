@@ -212,8 +212,10 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(result.result?.segments.map((segment) => segment.startMs)).toEqual([0, 1000]);
     const listed = (await cliJson(['list'])) as { items: JobView[] };
     expect(listed.items.map((item) => item.id)).toEqual([queued.id]);
-    const durable = await new PostgresJobRepository(sql).get('owner', queued.id);
-    expect(Object.keys(durable!.chunks)).toEqual(['0', '1']);
+    // Views omit chunk outputs; the durable row still holds both checkpoints.
+    const [durable] = await sql<{ chunks: Record<string, unknown> }[]>`
+      SELECT data->'chunks' AS chunks FROM media_v1.jobs WHERE id=${queued.id}`;
+    expect(Object.keys(durable!.chunks).sort()).toEqual(['0', '1']);
     const archive = (await cliJson(['result', queued.id])) as {
       mediaId: string;
       result: { text: string };

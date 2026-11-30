@@ -6,18 +6,19 @@ import {
   mkdtemp,
   open,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { AdapterContext, Artifact } from '@media-ingest/sdk';
 import { MediaError } from '@media-ingest/sdk';
 import { MAX_INLINE_MEDIA_BYTES, type Source } from '@media-ingest/contracts';
-
-export { MAX_INLINE_MEDIA_BYTES as MAX_UPLOAD_BYTES } from '@media-ingest/contracts';
 
 export function safeName(value: string): string {
   return (
@@ -247,4 +248,75 @@ export class NodeFiles {
       ...(mimeType ? { mimeType } : {}),
     };
   }
+}
+
+export interface WorkspaceAttempt {
+  ownerId: string;
+  jobId: string;
+  attempt: number;
+}
+
+/** `mkdtemp` prefixes of the subscription adapters' private temporary workspaces. */
+export const subscriptionWorkspacePrefixes = [
+  'media-codex-audio-',
+  'media-understanding-',
+  'media-synthesis-',
+  'media-translation-',
+] as const;
+
+async function directories(path: string): Promise<string[]> {
+  try {
+    return (await readdir(path, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
+}
+
+/**
+ * Removes workspaces a crashed or killed process left behind. Call at startup before workers
+ * start. An attempt directory under `<workRoot>/jobs` is kept while `isLive` says another process
+ * still holds that attempt's lease (processes may share the volume). Subscription temporary
+ * workspaces are process-local and bounded by the subscription deadline, so those older than
+ * `tmpMinAgeMs` are removed. Symbolic links are never followed. Returns how many were removed.
+ */
+export async function removeStaleWorkspaces(options: {
+  workRoot: string;
+  isLive(attempt: WorkspaceAttempt): boolean | Promise<boolean>;
+  tmpRoot?: string;
+  tmpMinAgeMs?: number;
+  now?: number;
+}): Promise<{ attempts: number; temporary: number }> {
+  const removed = { attempts: 0, temporary: 0 };
+  const jobs = join(resolve(options.workRoot), 'jobs');
+  const id = /^[a-zA-Z0-9_-]{1,100}$/;
+  for (const ownerId of await directories(jobs)) {
+    if (!id.test(ownerId)) continue;
+    for (const jobId of await directories(join(jobs, ownerId))) {
+      if (!id.test(jobId)) continue;
+      const job = join(jobs, ownerId, jobId);
+      for (const name of await directories(job)) {
+        const attempt = Number(name);
+        if (!/^\d{1,9}$/.test(name) || (await options.isLive({ ownerId, jobId, attempt })))
+          continue;
+        await rm(join(job, name), { recursive: true, force: true });
+        removed.attempts++;
+      }
+      // An empty job directory is left by the sweep or by a finished attempt's cleanup.
+      await rmdir(job).catch(() => undefined);
+    }
+  }
+  const tmp = options.tmpRoot ?? tmpdir();
+  const cutoff = (options.now ?? Date.now()) - (options.tmpMinAgeMs ?? 6 * 60 * 60_000);
+  for (const name of await directories(tmp)) {
+    if (!subscriptionWorkspacePrefixes.some((prefix) => name.startsWith(prefix))) continue;
+    const path = join(tmp, name);
+    const info = await lstat(path).catch(() => null);
+    if (!info?.isDirectory() || info.mtimeMs > cutoff) continue;
+    await rm(path, { recursive: true, force: true });
+    removed.temporary++;
+  }
+  return removed;
 }

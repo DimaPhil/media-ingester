@@ -34,8 +34,13 @@ export interface MediaClientOptions {
   baseUrl: string;
   token: string;
   fetch?: typeof fetch;
+  /** Deadline for a request without a large body; request bodies extend it (default 120 s). */
   timeoutMs?: number;
 }
+
+export const DEFAULT_TIMEOUT_MS = 120_000;
+/** Slowest sustained upload rate a request body is given time for: 100 kB/s. */
+const MIN_BODY_BYTES_PER_MS = 100;
 
 const httpErrorMessages: Partial<Record<number, string>> = {
   401: 'Authentication failed; check MEDIA_API_TOKEN.',
@@ -98,7 +103,10 @@ export class MediaClient {
       throw new MediaClientError('A nonempty API token is required');
     this.token = options.token;
     this.fetcher = options.fetch ?? globalThis.fetch;
-    this.timeoutMs = options.timeoutMs ?? 120_000;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+      throw new MediaClientError('The request timeout must be a positive number of milliseconds');
+    this.timeoutMs = timeoutMs;
   }
 
   async call<K extends OperationId>(id: K, input: Input<K>): Promise<Output<K>> {
@@ -132,9 +140,15 @@ export class MediaClient {
       return encodeURIComponent(String(data[name]));
     });
     const url = new URL(this.baseUrl + path);
+    const fields = Object.entries(data).filter(
+      ([key, value]) => !pathNames.has(key) && value !== undefined,
+    );
     if (operation.method === 'GET')
-      for (const [key, value] of Object.entries(data))
-        if (!pathNames.has(key) && value !== undefined) url.searchParams.set(key, String(value));
+      for (const [key, value] of fields) url.searchParams.set(key, String(value));
+    // Path parameters travel only in the path, as the OpenAPI document describes.
+    const body =
+      operation.method !== 'GET' ? JSON.stringify(Object.fromEntries(fields)) : undefined;
+    const timeoutMs = this.timeoutMs + Math.ceil((body?.length ?? 0) / MIN_BODY_BYTES_PER_MS);
     let response: Response;
     try {
       response = await this.fetcher(url, {
@@ -145,11 +159,17 @@ export class MediaClient {
           'content-type': 'application/json',
           'x-media-contract': this.contractHash,
         },
-        ...(operation.method !== 'GET' ? { body: JSON.stringify(input) } : {}),
+        ...(body !== undefined ? { body } : {}),
         redirect: 'error',
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError')
+        throw new MediaClientError(
+          `API request timed out after ${Math.round(timeoutMs / 1000)} s; the server may still complete it. Raise MEDIA_API_TIMEOUT_MS on a slow connection.`,
+          undefined,
+          'timeout',
+        );
       throw new MediaClientError(
         'API request failed. Check the API URL, network, and server availability.',
         undefined,

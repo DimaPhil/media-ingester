@@ -13,6 +13,11 @@ const pauseCeilingDbfs = -45;
 const pauseDropDb = 12;
 /** Each side of an unpaused boundary is extracted twice, so a word on the cut is complete once. */
 const maxOverlapPadMs = 2000;
+/**
+ * Shortest last chunk. A tail shorter than one video frame extracts to a file without streams;
+ * boundaries move so the last chunk is at least this long without any chunk exceeding the limit.
+ */
+const minTailMs = 1000;
 /** Transcript tokens compared on each side of an overlapped boundary. */
 const stitchWindowTokens = 24;
 /** Shortest common run trusted as the same speech in both chunks. */
@@ -39,15 +44,21 @@ export function planChunks(
     chunkDurationMs <= 0
   )
     throw new MediaError('invalid_media', 'Media and chunk durations must be finite and positive');
+  const tailMs = Math.min(minTailMs, Math.floor(chunkDurationMs / 2));
   if (!loudness || durationMs <= chunkDurationMs) {
     const count = Math.ceil(durationMs / chunkDurationMs);
     if (count > maxChunks)
       throw new MediaError('media_too_large', `Media exceeds the ${maxChunks} chunk limit`);
-    return Array.from({ length: count }, (_, index) => ({
+    const chunks = Array.from({ length: count }, (_, index) => ({
       index,
       startMs: index * chunkDurationMs,
       endMs: Math.min(durationMs, (index + 1) * chunkDurationMs),
     }));
+    const [previous, last] = chunks.slice(-2);
+    // Split the last two chunks evenly instead of leaving a sliver: both stay within the limit.
+    if (last && previous && last.endMs - last.startMs < tailMs)
+      previous.endMs = last.startMs = Math.round((previous.startMs + durationMs) / 2);
+    return chunks;
   }
   if (!Number.isFinite(loudness.frameMs) || loudness.frameMs <= 0)
     throw new MediaError('invalid_media', 'Loudness frames must have a positive duration');
@@ -63,7 +74,12 @@ export function planChunks(
     chunks.push(chunk);
     if (durationMs - startMs <= chunkDurationMs) return chunks;
     const limitMs = startMs + chunkDurationMs;
-    const cut = findPause(loudness, limitMs - chunkDurationMs * pauseSearchFraction, limitMs);
+    // A pause too close to the end would leave a sliver; past it, neighbors overlap instead.
+    const cut = findPause(
+      loudness,
+      limitMs - chunkDurationMs * pauseSearchFraction,
+      Math.min(limitMs, durationMs - tailMs),
+    );
     if (cut !== null) {
       chunk.endMs = cut;
       startMs = keepStartMs = cut;

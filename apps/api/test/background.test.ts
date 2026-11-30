@@ -35,10 +35,11 @@ describe('background tasks', () => {
     release();
     await runner.settled();
     expect(task).toHaveBeenCalledTimes(2);
-    task.mockRejectedValueOnce(new Error('disk'));
+    const failure = new Error('disk');
+    task.mockRejectedValueOnce(failure);
     runner.trigger();
     await runner.settled();
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
   });
 
   it('repeats a bounded batch until it is no longer full', async () => {
@@ -87,7 +88,11 @@ describe('background tasks', () => {
     cleanUploads.mockRejectedValueOnce(new Error('disk'));
     await vi.advanceTimersByTimeAsync(HOUR);
     await settle();
-    expect(onError.mock.calls.map(([task]) => task).sort()).toEqual(['auth', 'jobs', 'uploads']);
+    expect(onError.mock.calls.map(([task, error]) => `${task}:${error.message}`).sort()).toEqual([
+      'auth:db',
+      'jobs:db',
+      'uploads:disk',
+    ]);
     await maintenance.stop();
     await vi.advanceTimersByTimeAsync(10 * HOUR);
     expect(expireJobs).toHaveBeenCalledTimes(3);

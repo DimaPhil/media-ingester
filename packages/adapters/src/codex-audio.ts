@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { streamAudio } from './codex-realtime.js';
 import { mediaInputPolicy } from './media-input.js';
+import { probeMedia } from './probe.js';
 export { CodexTranscript } from './codex-realtime.js';
 import {
   MediaError,
@@ -29,11 +30,9 @@ export async function transcribeCodexAudio(
   context: AdapterContext,
   options: CodexAudioOptions,
 ): Promise<ChunkOutput> {
-  context = {
-    ...context,
-    signal: AbortSignal.any([context.signal, AbortSignal.timeout(options.timeoutMs ?? 120_000)]),
-  };
-  if (!isAbsolute(artifact.uri) || !isAbsolute(options.codexHome))
+  // The caller owns the operation deadline (`CodexProvider.process` or the understanding
+  // workspace) and passes it in `context.signal`; a timeout reason becomes subscription_timeout.
+  if (!options.codexHome || !isAbsolute(artifact.uri) || !isAbsolute(options.codexHome))
     throw new MediaError(
       'subscription_configuration',
       'Codex audio requires absolute local media and dedicated credential home paths',
@@ -42,25 +41,31 @@ export async function transcribeCodexAudio(
   try {
     const env = subscriptionEnvironment('codex', options.codexHome, workspace);
     const codex = options.codexPath ?? 'codex';
-    const probe = await runSubscriptionProcess(
-      options.ffprobePath ?? 'ffprobe',
-      [
-        '-v',
-        'error',
-        ...mediaInputPolicy,
-        '-show_entries',
-        'format=duration',
-        '-of',
-        'json',
-        artifact.uri,
-      ],
-      { cwd: workspace, env, signal: context.signal, timeoutMs: 10_000 },
-    );
-    const durationMs = Math.ceil(Number(JSON.parse(probe.stdout).format?.duration) * 1000);
+    // The canonical clip length excludes encoder padding; probe only when the caller has none.
+    const durationMs =
+      artifact.durationMs ??
+      (
+        await probeMedia(artifact.uri, {
+          signal: context.signal,
+          ffprobePath: options.ffprobePath,
+          ffmpegPath: options.ffmpegPath,
+          run: async (binary, args) =>
+            (
+              await runSubscriptionProcess(binary, args, {
+                cwd: workspace,
+                env,
+                signal: context.signal,
+                timeoutMs: 10_000,
+              })
+            ).stdout,
+        })
+      ).durationMs;
     if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 60_000)
       throw new MediaError(
         'invalid_media',
         'Codex audio requires a clip between 1 and 60000 milliseconds',
+        false,
+        { durationMs },
       );
     // A cumulative digital peak of negative infinity means every decoded sample is exactly zero.
     // Quiet speech, including a single nonzero PCM sample, must still go through ASR.
@@ -102,7 +107,8 @@ export async function transcribeCodexAudio(
           'Experimental audio requires codex-cli 0.163.0',
         );
       const output = await streamAudio(artifact, context, options, workspace, env, durationMs, {
-        connected: () => void release(),
+        // The finally below awaits the same memoized removal and reports its failure.
+        connected: () => void release().catch(() => undefined),
       });
       return {
         ...output,

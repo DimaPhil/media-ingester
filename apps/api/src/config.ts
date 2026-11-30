@@ -43,13 +43,29 @@ const schema = z.object({
     .int()
     .positive()
     .default(1024 * 1024 * 1024),
+  // Deadline for resolving and downloading one source; raise it with MEDIA_MAX_DOWNLOAD_BYTES on
+  // slow hosts.
+  MEDIA_DOWNLOAD_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(60_000)
+    .max(24 * 60 * 60_000)
+    .default(15 * 60_000),
+  // Deadline for each API provider call: the upload, the processing wait and each generation.
+  MEDIA_PROVIDER_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(60_000)
+    .max(2 * 60 * 60_000)
+    .default(10 * 60_000),
   OPENAI_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   MEDIA_GEMINI_YOUTUBE_URLS: z
     .enum(['true', 'false'])
     .default('true')
     .transform((value) => value === 'true'),
-  GOOGLE_SERVICE_ACCOUNT_JSON: z.string().optional(),
+  // Parsed here so a malformed key fails as a named setting, never with a fragment of the secret.
+  GOOGLE_SERVICE_ACCOUNT_JSON: json.pipe(z.record(z.string(), z.unknown())).optional(),
   GOOGLE_PROJECT_ID: z.string().optional(),
   GOOGLE_SPEECH_RECOGNIZER: z.string().optional(),
   MEDIA_OPENAI_MODEL: z.string().optional(),

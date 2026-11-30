@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeFiles } from '../src/files.js';
 import { NodeSources, YouTubeSource } from '../src/sources.js';
 import { YtDlpSourceRegistry } from '../src/source-registry.js';
+import { CommandError } from '../src/command-error.js';
+import { DownloadSource } from '../src/sources/download.js';
+import { sourceHttpError } from '../src/source-errors.js';
 
 const mocks = vi.hoisted(() => ({
   run: vi.fn(),
@@ -267,7 +270,12 @@ describe('source adapters', () => {
     expect(resolved.fileName).toBe('clip.mp4');
     expect((await sources.materialize(resolved, context)).fingerprint).toHaveLength(64);
     expect(fetcher.mock.calls[0]![1].redirect).toBe('error');
-    expect(resolved.metadata).toEqual({ chatId: '-100123', message: 10, mediaId: '10:0' });
+    expect(resolved.metadata).toEqual({
+      chatId: '-100123',
+      message: 10,
+      itemId: '10:0',
+      mediaId: '-100123:10:0',
+    });
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       'http://127.0.0.1:8080/resolve?value=%40channel',
       'http://127.0.0.1:8080/chats/-100123/messages/10/media?include_album=false',
@@ -282,11 +290,50 @@ describe('source adapters', () => {
       .mockResolvedValueOnce(Response.json({ data: { peer: { id: '-100123' } } }))
       .mockResolvedValueOnce(Response.json({ data: [] }));
     await expect(sources.resolve(source, context)).rejects.toThrow('exactly one');
-    await expect(new NodeSources({ files }).resolve(source, context)).rejects.toThrow(
-      'TELEGRAM_PROXY_URL',
-    );
+    await expect(new NodeSources({ files }).resolve(source, context)).rejects.toMatchObject({
+      code: 'source_not_configured',
+      retryable: false,
+      details: { setting: 'TELEGRAM_PROXY_URL' },
+    });
+    await expect(
+      new NodeSources({ files, telegramBaseUrl: 'ftp://proxy' }).resolve(source, context),
+    ).rejects.toMatchObject({ code: 'source_not_configured' });
     fetcher.mockResolvedValueOnce(new Response(null, { status: 500 }));
-    await expect(sources.resolve(source, context)).rejects.toThrow('500');
+    await expect(sources.resolve(source, context)).rejects.toMatchObject({
+      code: 'source_unavailable',
+      retryable: true,
+      details: { httpStatus: 500 },
+    });
+    fetcher.mockResolvedValueOnce(Response.json({ data: { peer: {} } }));
+    await expect(sources.resolve(source, context)).rejects.toMatchObject({
+      code: 'source_not_found',
+    });
+    fetcher
+      .mockResolvedValueOnce(Response.json({ data: { peer: { id: '-100123' } } }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(sources.resolve(source, context)).rejects.toMatchObject({
+      code: 'source_not_found',
+      details: { httpStatus: 404 },
+    });
+    fetcher.mockResolvedValueOnce(new Response('not json'));
+    await expect(sources.resolve(source, context)).rejects.toMatchObject({
+      code: 'source_unavailable',
+      details: { reason: 'invalid_response' },
+    });
+    fetcher.mockRejectedValueOnce(
+      new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) }),
+    );
+    await expect(sources.resolve(source, context)).rejects.toMatchObject({
+      code: 'source_unavailable',
+      retryable: true,
+      details: { errorCode: 'ECONNRESET' },
+    });
+    await expect(
+      sources.materialize(
+        { ...resolved, metadata: { ...resolved.metadata, itemId: '9:0' } },
+        context,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_source' });
   });
   it.each([
     ['voice', null, 'audio/ogg'],
@@ -314,7 +361,7 @@ describe('source adapters', () => {
       );
       expect(resolved).toMatchObject({
         mimeType,
-        metadata: { chatId: '123456', message: 42, mediaId: '42:0' },
+        metadata: { chatId: '123456', message: 42, itemId: '42:0', mediaId: '123456:42:0' },
       });
       expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
         'https://proxy.test/chats/123456/messages/42/media?include_album=false',
@@ -335,8 +382,29 @@ describe('source adapters', () => {
       fetcher.mockResolvedValueOnce(Response.json({ data }));
       await expect(
         sources.resolve({ kind: 'telegram', uri: 'https://t.me/c/123/42' }, context),
-      ).rejects.toThrow('exactly one supported');
+      ).rejects.toMatchObject({ code: 'invalid_source', retryable: false });
     }
+  });
+  it('qualifies Telegram media IDs by chat so equal message numbers never share a result', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files, telegramBaseUrl: 'https://proxy.test' });
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const ids: unknown[] = [];
+    for (const chat of ['111', '222']) {
+      fetcher.mockResolvedValueOnce(
+        Response.json({ data: [{ message_id: '42', media_id: '42:0', kind: 'voice' }] }),
+      );
+      const resolved = await sources.resolve(
+        { kind: 'telegram', uri: `tg://chat/${chat}/42` },
+        context,
+      );
+      ids.push(resolved.metadata.mediaId);
+      expect(resolved.metadata.itemId).toBe('42:0');
+    }
+    // A result saved before this change under the bare item ID cannot match either lookup.
+    expect(ids).toEqual(['111:42:0', '222:42:0']);
+    expect(ids).not.toContain('42:0');
   });
   it('routes both phases to the selected source override while preserving other defaults', async () => {
     const { files, context } = await setup();
@@ -358,5 +426,212 @@ describe('source adapters', () => {
     await expect(
       sources.resolve({ kind: 'google_drive', uri: 'invalid' }, context),
     ).rejects.toThrow('absolute');
+  });
+});
+
+function ytDlpFailure(
+  stderr: string,
+  exitCode: number | null = 1,
+  extra: Partial<CommandError> = {},
+) {
+  return new CommandError(
+    'yt-dlp',
+    exitCode,
+    null,
+    extra.timedOut ?? false,
+    extra.missing ?? false,
+    {
+      stderr,
+    },
+  );
+}
+
+describe('source failure classification', () => {
+  const youtube = { kind: 'youtube', uri: 'https://youtube.com/watch?v=private-id' } as const;
+  it.each([
+    [
+      "ERROR: [youtube] private-id: Sign in to confirm you're not a bot. Use --cookies",
+      { code: 'source_auth_required', retryable: false, details: { reason: 'auth_required' } },
+    ],
+    [
+      'ERROR: [youtube] private-id: Video unavailable. This video has been removed by the uploader',
+      { code: 'source_not_found', retryable: false },
+    ],
+    [
+      'ERROR: [twitter] 1: No video could be found in this tweet',
+      { code: 'invalid_source', retryable: false, details: { reason: 'no_media' } },
+    ],
+    [
+      'WARNING: retrying\nERROR: Unable to download webpage: HTTP Error 429: Too Many Requests',
+      { code: 'source_unavailable', retryable: true, details: { httpStatus: 429 } },
+    ],
+    [
+      'ERROR: Unable to download webpage: HTTP Error 403: Forbidden',
+      { code: 'source_unavailable', retryable: true, details: { httpStatus: 403, tool: 'yt-dlp' } },
+    ],
+    [
+      'ERROR: Unable to download webpage: HTTP Error 401: Unauthorized',
+      { code: 'source_auth_required', retryable: false, details: { httpStatus: 401 } },
+    ],
+    [
+      'ERROR: [youtube] private-id: Unable to extract player response',
+      { code: 'source_unavailable', retryable: true, details: { reason: 'site_error' } },
+    ],
+    ['', { code: 'source_unavailable', details: { reason: 'no_error_line', exitCode: 1 } }],
+  ])('classifies yt-dlp output %#', async (stderr, expected) => {
+    const { files, context } = await setup();
+    mocks.run.mockRejectedValueOnce(ytDlpFailure(stderr));
+    const failure = new NodeSources({ files }).resolve(youtube, context);
+    await expect(failure).rejects.toMatchObject(expected);
+    // The service writes the message; yt-dlp output and the URL never reach it.
+    const error = await failure.catch((caught: Error) => caught);
+    expect(JSON.stringify({ ...error, message: error.message })).not.toMatch(/private-id|ERROR/);
+  });
+  it('maps missing, timed-out, unreadable and oversized yt-dlp runs', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files, maxDownloadBytes: 10 });
+    mocks.run.mockRejectedValueOnce(ytDlpFailure('', null, { missing: true }));
+    await expect(sources.resolve(youtube, context)).rejects.toMatchObject({
+      code: 'source_not_configured',
+    });
+    mocks.run.mockRejectedValueOnce(ytDlpFailure('', null, { timedOut: true }));
+    await expect(sources.resolve(youtube, context)).rejects.toMatchObject({
+      code: 'source_timeout',
+      retryable: true,
+    });
+    mocks.run.mockResolvedValueOnce('not json');
+    await expect(sources.resolve(youtube, context)).rejects.toMatchObject({
+      code: 'source_unavailable',
+      details: { reason: 'invalid_output' },
+    });
+    const resolved = { source: youtube, fileName: 'v.mp4', metadata: {} };
+    mocks.run.mockResolvedValueOnce(
+      '[download] File is larger than max-filesize (2000 bytes > 10 bytes). Aborting.',
+    );
+    await expect(sources.materialize(resolved, context)).rejects.toMatchObject({
+      code: 'media_too_large',
+      details: { maxBytes: 10 },
+    });
+    expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
+      expect.arrayContaining(['--max-filesize', '10']),
+    );
+    mocks.run.mockRejectedValueOnce(
+      ytDlpFailure('ERROR: File is larger than max-filesize (2000 bytes > 10 bytes)'),
+    );
+    await expect(sources.materialize(resolved, { ...context, attempt: 3 })).rejects.toMatchObject({
+      code: 'media_too_large',
+      details: { maxBytes: 10 },
+    });
+    mocks.run.mockResolvedValueOnce('');
+    await expect(
+      sources.materialize(resolved, { ...context, attempt: 2 }, { maxBytes: 4 }),
+    ).rejects.toMatchObject({ code: 'source_unavailable', details: { reason: 'no_output' } });
+    // A caller's smaller limit reaches the downloader.
+    expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
+      expect.arrayContaining(['--max-filesize', '4']),
+    );
+    // Resolve keeps its short metadata timeout under a longer source deadline.
+    mocks.run.mockResolvedValueOnce('{}');
+    await new NodeSources({ files, timeoutMs: 30 * 60_000 }).resolve(youtube, context);
+    expect(mocks.run.mock.calls.at(-1)![3]).toBe(60_000);
+  });
+  it('turns a missed source deadline into a retryable source_timeout, not cancellation', async () => {
+    const { files, context } = await setup();
+    class StalledSource extends DownloadSource {
+      readonly kind = 'http';
+      protected resolveSource(): never {
+        throw new Error('unused');
+      }
+      protected download(_resolved: unknown, { signal }: { signal: AbortSignal }) {
+        return new Promise<string>((_resolve, reject) =>
+          signal.aborted
+            ? reject(signal.reason)
+            : signal.addEventListener('abort', () => reject(signal.reason)),
+        );
+      }
+    }
+    const resolved = {
+      source: { kind: 'http', uri: 'https://example.com/a' },
+      metadata: {},
+    } as const;
+    await expect(
+      new StalledSource({ files, timeoutMs: 20 }).materialize(resolved, context),
+    ).rejects.toMatchObject({
+      code: 'source_timeout',
+      retryable: true,
+      details: { timeoutMs: 20 },
+    });
+    const controller = new AbortController();
+    const cancelled = new StalledSource({ files, timeoutMs: 60_000 }).materialize(resolved, {
+      ...context,
+      signal: controller.signal,
+    });
+    controller.abort(new Error('shutdown'));
+    await expect(cancelled).rejects.toThrow('shutdown');
+  });
+  it('lets the GET decide when HEAD is refused, and caps HTTP downloads by the caller limit', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    const source = {
+      kind: 'http',
+      uri: 'https://bucket.example/a.mp3?X-Signature=secret',
+    } as const;
+    mocks.safe
+      .mockRejectedValueOnce(sourceHttpError(403))
+      .mockResolvedValueOnce(Readable.from(['presigned bytes']));
+    const resolved = await sources.resolve(source, context);
+    expect(resolved).toEqual({ source, fileName: 'a.mp3', metadata: {} });
+    expect((await sources.materialize(resolved, context)).sizeBytes).toBe(15);
+    mocks.safe.mockRejectedValueOnce(new Error('dns failure'));
+    await expect(sources.resolve(source, context)).rejects.toThrow('dns failure');
+    mocks.safe.mockResolvedValueOnce(Readable.from(['0123456789']));
+    await expect(
+      sources.materialize(resolved, { ...context, attempt: 2 }, { maxBytes: 4 }),
+    ).rejects.toMatchObject({ code: 'media_too_large', details: { maxBytes: 4 } });
+    mocks.safe.mockResolvedValueOnce(Readable.from([]));
+    await expect(sources.materialize(resolved, { ...context, attempt: 3 })).rejects.toMatchObject({
+      code: 'invalid_media',
+      details: { reason: 'empty_file' },
+    });
+  });
+  it('classifies Google Drive and local file failures', async () => {
+    const { files, context } = await setup();
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const sources = new NodeSources({ files });
+    const drive = {
+      kind: 'google_drive',
+      uri: 'https://drive.google.com/file/d/abc/view',
+    } as const;
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(sources.resolve(drive, context)).rejects.toMatchObject({
+      code: 'source_not_found',
+      message: 'Google Drive returned HTTP 404',
+    });
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(sources.resolve(drive, context)).rejects.toMatchObject({
+      code: 'source_auth_required',
+    });
+    mocks.token.mockResolvedValueOnce(null);
+    await expect(sources.resolve(drive, context)).rejects.toMatchObject({
+      code: 'source_not_configured',
+      details: { setting: 'GOOGLE_SERVICE_ACCOUNT_JSON' },
+    });
+    await expect(
+      sources.resolve({ kind: 'local_file', uri: join(tmpdir(), 'missing-media-file') }, context),
+    ).rejects.toMatchObject({ code: 'source_not_found' });
+    await expect(
+      sources.resolve({ kind: 'local_file', uri: tmpdir() }, context),
+    ).rejects.toMatchObject({ code: 'invalid_source' });
+    const big = join(tmpdir(), `local-${process.pid}.bin`);
+    await writeFile(big, '0123456789');
+    try {
+      const resolved = await sources.resolve({ kind: 'local_file', uri: big }, context);
+      await expect(sources.materialize(resolved, context, { maxBytes: 4 })).rejects.toMatchObject({
+        code: 'media_too_large',
+      });
+    } finally {
+      await rm(big, { force: true });
+    }
   });
 });

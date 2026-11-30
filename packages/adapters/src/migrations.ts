@@ -1,6 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import type { Sql } from 'postgres';
 
+const MIGRATIONS = [
+  [1, '001_initial.sql'],
+  [2, '002_upload_retention.sql'],
+  [3, '003_processed_media.sql'],
+  [4, '004_result_reuse.sql'],
+] as const;
+
+/** Schema version this code requires; the server should refuse to start on an older one. */
+export const LATEST_MIGRATION_VERSION: number = MIGRATIONS.at(-1)![0];
+
 /** Migrations are explicit: API startup must not silently change a production schema. */
 export async function applyMigrations(sql: Sql): Promise<void> {
   await sql.begin(async (transaction) => {
@@ -9,12 +19,7 @@ export async function applyMigrations(sql: Sql): Promise<void> {
     await transaction`CREATE TABLE IF NOT EXISTS media_v1.migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
     const rows = await transaction<{ version: number }[]>`SELECT version FROM media_v1.migrations`;
     const applied = new Set(rows.map((row) => row.version));
-    for (const [version, file] of [
-      [1, '001_initial.sql'],
-      [2, '002_upload_retention.sql'],
-      [3, '003_processed_media.sql'],
-      [4, '004_result_reuse.sql'],
-    ] as const) {
+    for (const [version, file] of MIGRATIONS) {
       if (applied.has(version)) continue;
       const migration = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
       await transaction.unsafe(migration);

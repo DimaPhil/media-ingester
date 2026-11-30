@@ -1,4 +1,5 @@
-import { readFile, stat } from 'node:fs/promises';
+import { openAsBlob } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ErrorDetails, MediaRequest, ResolvedSource } from '@media-ingest/contracts';
@@ -14,7 +15,7 @@ import {
   type SynthesisInput,
   type SynthesisOutput,
 } from '@media-ingest/sdk';
-import { ApiProvider } from './api-provider.js';
+import { ApiProvider, type ApiTranslation, type ProviderCall } from './api-provider.js';
 import {
   checked,
   conform,
@@ -51,26 +52,30 @@ export class GeminiProvider extends ApiProvider {
   static readonly capabilities = {
     transcription: true,
     understanding: true,
-    nativeVideo: true,
   } as const;
 
-  static translator(options: GeminiOptions) {
+  static translator(options: GeminiOptions): ApiTranslation {
     const model =
       options.translationModel ?? options.transcriptionModel ?? defaultTranscriptionModel;
-    return async (prompt: string, signal: AbortSignal) => {
-      const apiKey = key(options.apiKey, 'GEMINI_API_KEY');
-      const output = await generateJson(
-        () =>
-          generateGemini(model, apiKey, [{ text: prompt }], signal, {
-            schema: schemas.translation,
-            maxOutputTokens: translationOutputTokens(prompt),
+    return {
+      missingSetting: () => (options.apiKey ? undefined : 'GEMINI_API_KEY'),
+      translate: async (prompt, call) => {
+        const apiKey = key(options.apiKey, 'GEMINI_API_KEY');
+        const output = await generateJson(
+          () =>
+            call((signal) =>
+              generateGemini(model, apiKey, [{ text: prompt }], signal, {
+                schema: schemas.translation,
+                maxOutputTokens: translationOutputTokens(prompt),
+              }),
+            ),
+          (value, details) => ({
+            value: conform(value, (raw) => translationSchema.parse(raw), provider, details),
+            retry: false,
           }),
-        (value, details) => ({
-          value: conform(value, (raw) => translationSchema.parse(raw), provider, details),
-          retry: false,
-        }),
-      );
-      return output.translatedText;
+        );
+        return output.translatedText;
+      },
     };
   }
 
@@ -79,6 +84,15 @@ export class GeminiProvider extends ApiProvider {
     translator = GeminiProvider.translator(options),
   ) {
     super('google-gemini', options.timeoutMs, translator);
+  }
+
+  protected missingSetting(): string | undefined {
+    return this.options.apiKey ? undefined : 'GEMINI_API_KEY';
+  }
+
+  /** One deadline per provider call: the upload, and each generation request. */
+  private calls(context: AdapterContext): ProviderCall {
+    return (run) => this.withDeadline(context, run);
   }
 
   protected defaultModel(request: MediaRequest): string {
@@ -128,8 +142,9 @@ export class GeminiProvider extends ApiProvider {
     const model = this.resolveModel(request);
     const apiKey = key(this.options.apiKey, 'GEMINI_API_KEY');
     const clip = { startMs: chunk.startMs, endMs: chunk.endMs };
-    return this.withDeadline(context, (signal) =>
-      withinClip(clip, () =>
+    const call = this.calls(context);
+    return withinClip(clip, () =>
+      call((signal) =>
         generateGemini(
           model,
           apiKey,
@@ -158,9 +173,10 @@ export class GeminiProvider extends ApiProvider {
   ): Promise<SynthesisOutput> {
     const model = this.resolveModel(request);
     const apiKey = key(this.options.apiKey, 'GEMINI_API_KEY');
-    return this.withDeadline(context, (signal) =>
-      generateJson(
-        () =>
+    const call = this.calls(context);
+    return generateJson(
+      () =>
+        call((signal) =>
           generateGemini(
             model,
             apiKey,
@@ -169,11 +185,11 @@ export class GeminiProvider extends ApiProvider {
             // The whole-media answer has no size bound to derive; the model's own limit applies.
             { schema: schemas.synthesis },
           ),
-        (value, details) => ({
-          value: conform(value, parseSynthesis, provider, details),
-          retry: false,
-        }),
-      ),
+        ),
+      (value, details) => ({
+        value: conform(value, parseSynthesis, provider, details),
+        retry: false,
+      }),
     );
   }
 
@@ -184,9 +200,7 @@ export class GeminiProvider extends ApiProvider {
   ): Promise<ChunkOutput> {
     const model = this.resolveModel(request);
     const apiKey = key(this.options.apiKey, 'GEMINI_API_KEY');
-    return this.withDeadline(context, (signal) =>
-      this.processUpload(artifact, request, model, apiKey, signal),
-    );
+    return this.processUpload(artifact, request, model, apiKey, this.calls(context));
   }
 
   private async processUpload(
@@ -194,61 +208,17 @@ export class GeminiProvider extends ApiProvider {
     request: MediaRequest,
     model: string,
     apiKey: string,
-    signal: AbortSignal,
+    call: ProviderCall,
   ): Promise<ChunkOutput> {
     const size = (await stat(artifact.uri)).size;
     if (size > 1024 * 1024 * 1024)
       throw new MediaError('media_too_large', 'Gemini chunk exceeds 1 GiB', false, { provider });
     const mimeType =
       artifact.mimeType ?? (request.kind === 'understanding' ? 'video/mp4' : 'audio/mpeg');
-    const start = await checked(
-      `${geminiRoot}/upload/v1beta/files`,
-      {
-        method: 'POST',
-        signal,
-        headers: {
-          'x-goog-api-key': apiKey,
-          'x-goog-upload-protocol': 'resumable',
-          'x-goog-upload-command': 'start',
-          'x-goog-upload-header-content-length': String(size),
-          'x-goog-upload-header-content-type': mimeType,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ file: { display_name: artifact.fileName } }),
-      },
-      provider,
-    );
-    const uploadUrl = start.headers.get('x-goog-upload-url');
-    if (!uploadUrl || URL.parse(uploadUrl)?.origin !== geminiRoot)
-      throw invalidOutput(provider, 'invalid upload URL');
-    const upload = await checked(
-      uploadUrl,
-      {
-        method: 'POST',
-        signal,
-        headers: {
-          'x-goog-upload-offset': '0',
-          'x-goog-upload-command': 'upload, finalize',
-          'content-type': mimeType,
-        },
-        body: await readFile(artifact.uri),
-      },
-      provider,
-    );
-    let file = ((await readJson(upload, provider, signal)) as { file?: GeminiFile } | null)?.file;
-    if (!file?.name || !/^files\/[\w-]+$/.test(file.name))
-      throw invalidOutput(provider, 'invalid file upload response');
-    const name = file.name;
+    const uploaded = await call((signal) => upload(artifact, mimeType, size, apiKey, signal));
+    const name = uploaded.name;
     try {
-      while (file.state === 'PROCESSING') {
-        await delay(1000, undefined, { signal });
-        const response = await checked(
-          `${geminiRoot}/v1beta/${name}`,
-          { signal, headers: { 'x-goog-api-key': apiKey } },
-          provider,
-        );
-        file = ((await readJson(response, provider, signal)) ?? {}) as GeminiFile;
-      }
+      const file = await call((signal) => processed(uploaded, apiKey, signal));
       if (file.state !== 'ACTIVE' || !file.uri) {
         const state = /^[A-Z_]{1,40}$/.test(file.state ?? '') ? file.state! : 'UNKNOWN';
         throw new MediaError(
@@ -261,15 +231,17 @@ export class GeminiProvider extends ApiProvider {
       const fileUri = file.uri;
       const clip = { startMs: 0, endMs: artifact.durationMs };
       return await withinClip(clip, () =>
-        generateGemini(
-          model,
-          apiKey,
-          [
-            { text: instructions(request, clip) },
-            { file_data: { mime_type: mimeType, file_uri: fileUri } },
-          ],
-          signal,
-          chunkOutput(request, artifact.durationMs),
+        call((signal) =>
+          generateGemini(
+            model,
+            apiKey,
+            [
+              { text: instructions(request, clip) },
+              { file_data: { mime_type: mimeType, file_uri: fileUri } },
+            ],
+            signal,
+            chunkOutput(request, artifact.durationMs),
+          ),
         ),
       );
     } finally {
@@ -279,9 +251,86 @@ export class GeminiProvider extends ApiProvider {
         redirect: 'error',
         headers: { 'x-goog-api-key': apiKey },
         signal: AbortSignal.timeout(10_000),
-      }).catch(() => undefined);
+      })
+        .then((response) => response.body?.cancel())
+        .catch(() => undefined);
     }
   }
+}
+
+/**
+ * Uploads a chunk with the resumable protocol. The body streams from disk with its known length,
+ * so memory does not grow with the chunk size.
+ */
+async function upload(
+  artifact: Artifact,
+  mimeType: string,
+  size: number,
+  apiKey: string,
+  signal: AbortSignal,
+): Promise<GeminiFile> {
+  const start = await checked(
+    `${geminiRoot}/upload/v1beta/files`,
+    {
+      method: 'POST',
+      signal,
+      headers: {
+        'x-goog-api-key': apiKey,
+        'x-goog-upload-protocol': 'resumable',
+        'x-goog-upload-command': 'start',
+        'x-goog-upload-header-content-length': String(size),
+        'x-goog-upload-header-content-type': mimeType,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ file: { display_name: artifact.fileName } }),
+    },
+    provider,
+  );
+  const uploadUrl = start.headers.get('x-goog-upload-url');
+  // Only a header is needed; release the body and its connection now.
+  await start.body?.cancel().catch(() => undefined);
+  if (!uploadUrl || URL.parse(uploadUrl)?.origin !== geminiRoot)
+    throw invalidOutput(provider, 'invalid upload URL');
+  const body = await openAsBlob(artifact.uri);
+  if (body.size !== size) throw invalidOutput(provider, 'chunk changed during upload');
+  const uploaded = await checked(
+    uploadUrl,
+    {
+      method: 'POST',
+      signal,
+      headers: {
+        'x-goog-upload-offset': '0',
+        'x-goog-upload-command': 'upload, finalize',
+        'content-type': mimeType,
+      },
+      body,
+    },
+    provider,
+  );
+  const file = ((await readJson(uploaded, provider, signal)) as { file?: GeminiFile } | null)?.file;
+  if (!file?.name || !/^files\/[\w-]+$/.test(file.name))
+    throw invalidOutput(provider, 'invalid file upload response');
+  return file;
+}
+
+/** Polls an uploaded file until Gemini has finished processing it. */
+async function processed(
+  uploaded: GeminiFile,
+  apiKey: string,
+  signal: AbortSignal,
+): Promise<GeminiFile> {
+  const name = uploaded.name;
+  let file = uploaded;
+  while (file.state === 'PROCESSING') {
+    await delay(1000, undefined, { signal });
+    const response = await checked(
+      `${geminiRoot}/v1beta/${name}`,
+      { signal, headers: { 'x-goog-api-key': apiKey } },
+      provider,
+    );
+    file = { ...((await readJson(response, provider, signal)) as object), name } as GeminiFile;
+  }
+  return file;
 }
 
 /** Calls per chunk, synthesis or translation, shared by unusable output and drifting timestamps. */

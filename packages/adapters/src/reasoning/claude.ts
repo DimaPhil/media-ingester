@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { MediaError } from '@media-ingest/sdk';
 import {
+  cliExitError,
   runSubscriptionProcess,
   type SubscriptionProcessOptions,
 } from '../subscription-runtime.js';
@@ -10,8 +11,11 @@ import type {
   SubscriptionUnderstandingOptions,
 } from './reasoner.js';
 
+const details = { provider: 'claude-code' };
+
 export class ClaudeReasoner implements SubscriptionReasoner {
   readonly provider = 'claude-code';
+  readonly homeSetting = 'MEDIA_CLAUDE_HOME';
   credentialHome(options: SubscriptionUnderstandingOptions) {
     return options.claudeHome;
   }
@@ -89,6 +93,7 @@ export class ClaudeReasoner implements SubscriptionReasoner {
       ],
       {
         ...processOptions,
+        returnFailure: true,
         input:
           JSON.stringify({
             type: 'user',
@@ -98,19 +103,89 @@ export class ClaudeReasoner implements SubscriptionReasoner {
           }) + '\n',
       },
     );
-    const events = result.stdout
-      .split('\n')
-      .filter((line) => line.trim())
-      .map(
-        (line) =>
-          JSON.parse(line) as { type?: string; is_error?: boolean; structured_output?: unknown },
-      );
-    const final = events.reverse().find((event) => event.type === 'result');
-    if (!final || final.is_error || !final.structured_output)
+    const final = resultEvent(result.stdout);
+    if (!final) {
+      if (result.exitCode !== 0) throw cliExitError(result.exitCode, result.stderr + result.stdout);
       throw new MediaError(
         'subscription_invalid_output',
-        'Claude did not return successful structured output',
+        'Claude returned no result event',
+        true,
+        details,
+      );
+    }
+    if (final.is_error) throw claudeFailure(final, result.exitCode);
+    if (!final.structured_output)
+      throw new MediaError(
+        'subscription_invalid_output',
+        'Claude did not return structured output',
+        true,
+        { ...details, exitCode: result.exitCode },
       );
     return final.structured_output;
   }
+}
+
+interface ClaudeResult {
+  type?: string;
+  subtype?: string;
+  is_error?: boolean;
+  api_error_status?: number | null;
+  result?: unknown;
+  structured_output?: unknown;
+}
+
+/** The last `result` event of a stream-json transcript; lines that are not JSON are skipped. */
+function resultEvent(stdout: string): ClaudeResult | undefined {
+  let final: ClaudeResult | undefined;
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const event = JSON.parse(line) as ClaudeResult;
+      if (event?.type === 'result') final = event;
+    } catch {
+      /* A partial or diagnostic line carries no result. */
+    }
+  }
+  return final;
+}
+
+/**
+ * Classifies a failed Claude result by its subtype and API status. Only enumerated values enter
+ * the details; the result text can hold private content and is never kept.
+ */
+function claudeFailure(final: ClaudeResult, exitCode: number | null): MediaError {
+  const subtype =
+    typeof final.subtype === 'string' && /^[a-z_]{1,64}$/.test(final.subtype)
+      ? final.subtype
+      : 'unknown';
+  const status = Number.isSafeInteger(final.api_error_status) ? final.api_error_status! : undefined;
+  const context = {
+    ...details,
+    subtype,
+    exitCode,
+    ...(status === undefined ? {} : { httpStatus: status }),
+  };
+  if (subtype === 'error_max_structured_output_retries')
+    return new MediaError(
+      'subscription_invalid_output',
+      'Claude could not produce output matching the schema',
+      true,
+      context,
+    );
+  if (status === 401 || status === 403)
+    return new MediaError(
+      'subscription_auth_required',
+      'Native Claude subscription login is required',
+      false,
+      context,
+    );
+  if (status === 429)
+    return new MediaError('subscription_rate_limited', 'Claude usage limit reached', true, context);
+  if (status !== undefined && status >= 400 && status < 500 && status !== 408)
+    return new MediaError('subscription_failed', 'Claude rejected the request', false, context);
+  // Without a status, the CLI's error text selects login or usage-limit codes; it is not kept.
+  const byText = cliExitError(exitCode, typeof final.result === 'string' ? final.result : '');
+  if (byText.code !== 'subscription_failed')
+    return new MediaError(byText.code, byText.message, byText.retryable, context);
+  return new MediaError('subscription_failed', 'Claude reported an error', true, context);
 }

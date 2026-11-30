@@ -8,27 +8,57 @@ import {
   NodeMedia,
   NodeSources,
   NodeProviders,
+  LATEST_MIGRATION_VERSION,
+  removeStaleCredentialLocks,
+  removeStaleWorkspaces,
 } from '@media-ingest/adapters';
 import { createApplication } from './application.js';
 import { drainAll, startMaintenance } from './background.js';
 import { loadConfig } from './config.js';
 import { createUploadStorage } from './upload-storage.js';
-import { jobFailureLog } from './logging.js';
+import { jobFailureLog, operationalErrorLog } from './logging.js';
 
 const config = loadConfig();
 const sql = postgres(config.DATABASE_URL, { max: 10 });
 // Migrations are an explicit deployment step, never a side effect of a request or startup.
 await sql`SELECT id FROM media_v1.jobs LIMIT 0`;
-const [migration] = await sql`SELECT version FROM media_v1.migrations WHERE version = 3`;
-if (!migration) throw new Error('Apply migration 003 before starting the API');
-const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON
-  ? (JSON.parse(config.GOOGLE_SERVICE_ACCOUNT_JSON) as Record<string, unknown>)
-  : undefined;
+const [migration] = await sql<{ version: number | null }[]>`
+  SELECT max(version) AS version FROM media_v1.migrations`;
+if ((migration?.version ?? 0) < LATEST_MIGRATION_VERSION)
+  throw new Error(`Apply migrations through ${LATEST_MIGRATION_VERSION} before starting the API`);
+const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON;
 const { files, retention } = createUploadStorage(sql, config.MEDIA_WORK_ROOT);
+const repository = new PostgresJobRepository(sql, undefined, retention);
+// Leftovers from an earlier process: attempt workspaces whose lease no process holds, and this
+// host's provably stale credential locks. Another live process keeps its own workspaces.
+const swept = await removeStaleWorkspaces({
+  workRoot: config.MEDIA_WORK_ROOT,
+  isLive: async ({ ownerId, jobId, attempt }) => {
+    const job = await repository.get(ownerId, jobId);
+    return (
+      job?.status === 'running' && job.attempt === attempt && (job.leaseExpiresAt ?? 0) > Date.now()
+    );
+  },
+});
+if (swept.attempts || swept.temporary)
+  console.log(JSON.stringify({ level: 'info', event: 'workspaces_swept', ...swept }));
+const clearedLocks = await removeStaleCredentialLocks([
+  config.MEDIA_CODEX_HOME,
+  config.MEDIA_CLAUDE_HOME,
+]);
+if (clearedLocks.length)
+  console.log(
+    JSON.stringify({
+      level: 'info',
+      event: 'credential_locks_cleared',
+      count: clearedLocks.length,
+    }),
+  );
 const media = new NodeMedia({ files });
 const sources = new NodeSources({
   files,
   maxDownloadBytes: config.MEDIA_MAX_DOWNLOAD_BYTES,
+  timeoutMs: config.MEDIA_DOWNLOAD_TIMEOUT_MS,
   googleCredentials: credentials,
   telegramBaseUrl: config.TELEGRAM_PROXY_URL,
   telegramToken: config.TELEGRAM_PROXY_TOKEN,
@@ -41,6 +71,7 @@ const sources = new NodeSources({
   ytDlpSites: config.YT_DLP_SITES_JSON,
 });
 const provider = new NodeProviders({
+  timeoutMs: config.MEDIA_PROVIDER_TIMEOUT_MS,
   openaiApiKey: config.OPENAI_API_KEY,
   geminiApiKey: config.GEMINI_API_KEY,
   geminiYoutubeUrls: config.MEDIA_GEMINI_YOUTUBE_URLS,
@@ -67,12 +98,12 @@ const provider = new NodeProviders({
   },
 });
 const sdk = new MediaSdk({
-  repository: new PostgresJobRepository(sql, undefined, retention),
+  repository,
   sources,
   media,
   provider,
   chunkConcurrency: config.MEDIA_CHUNK_CONCURRENCY,
-  onCleanupError: () => console.error('Workspace cleanup failed'),
+  onCleanupError: (error) => console.error(operationalErrorLog('workspace_cleanup_failed', error)),
   onProcessingError: (jobId, error, failure) => console.error(jobFailureLog(jobId, error, failure)),
 });
 const authStore = new PostgresAuthStore(sql);
@@ -86,8 +117,7 @@ const application = createApplication({
   authStore,
   publicUrl: config.MEDIA_PUBLIC_URL,
   ownerToken: config.MEDIA_OWNER_TOKEN,
-  logger: (error) =>
-    console.error('Request failed', error instanceof Error ? error.name : 'UnknownError'),
+  logger: (error) => console.error(operationalErrorLog('request_failed', error)),
 });
 const jobRetention = new PostgresJobRetention(sql, retention);
 const maintenance = startMaintenance({
@@ -95,14 +125,8 @@ const maintenance = startMaintenance({
   expireJobs: drainAll(() => jobRetention.drain(), JOB_EXPIRY_BATCH),
   pruneAuth: () => authStore.prune(),
   intervalMs: config.MEDIA_MAINTENANCE_INTERVAL_MS,
-  onError: (task) =>
-    console.error(
-      {
-        uploads: 'Completed upload cleanup failed; will retry',
-        jobs: 'Expired job cleanup failed; will retry',
-        auth: 'Auth expiry cleanup failed',
-      }[task],
-    ),
+  onError: (task, error) =>
+    console.error(operationalErrorLog('maintenance_failed', error, { task })),
 });
 const abort = new AbortController();
 // Idle workers issue no queries until a submission/retry wakes them or the fallback poll fires,
@@ -112,7 +136,7 @@ const workers = sdk.runWorkers({
   idlePollMs: config.MEDIA_WORKER_IDLE_POLL_MS,
   signal: abort.signal,
   onIdle: () => maintenance.workersIdle(),
-  onError: () => console.error('Worker failed; durable job remains recoverable'),
+  onError: (error) => console.error(operationalErrorLog('worker_failed', error)),
 });
 const server = serve(
   { fetch: application.app.fetch, hostname: config.MEDIA_HOST, port: config.MEDIA_PORT },

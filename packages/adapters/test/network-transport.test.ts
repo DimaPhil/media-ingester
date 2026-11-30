@@ -61,20 +61,42 @@ describe('pinned HTTP transport', () => {
         signal: new AbortController().signal,
         maxRedirects: 1,
       }),
-    ).rejects.toThrow('redirects');
+    ).rejects.toMatchObject({ code: 'source_unavailable', retryable: false });
     respond(response(404));
     await expect(
       safeRequest('https://public.example', { signal: new AbortController().signal }),
-    ).rejects.toThrow('404');
+    ).rejects.toMatchObject({ code: 'source_not_found', details: { httpStatus: 404 } });
+    respond(response(403), response(429), response(503), response(400));
+    for (const [code, retryable] of [
+      ['source_auth_required', false],
+      ['source_unavailable', true],
+      ['source_unavailable', true],
+      ['source_unavailable', false],
+    ] as const)
+      await expect(
+        safeRequest('https://public.example', { signal: new AbortController().signal }),
+      ).rejects.toMatchObject({ code, retryable });
+    mocks.lookup.mockRejectedValueOnce(
+      Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' }),
+    );
+    await expect(publicUrl('https://missing.example')).rejects.toMatchObject({
+      code: 'source_not_found',
+      details: { errorCode: 'ENOTFOUND' },
+    });
     mocks.lookup.mockResolvedValueOnce([]);
     await expect(publicUrl('https://empty.example')).rejects.toThrow();
     mocks.request.mockImplementationOnce(() => {
       const emitter = new EventEmitter() as EventEmitter & { end: () => void };
-      emitter.end = () => emitter.emit('error', new Error('connection failed'));
+      emitter.end = () =>
+        emitter.emit('error', Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
       return emitter;
     });
-    await expect(
-      safeRequest('http://public.example', { signal: new AbortController().signal }),
-    ).rejects.toThrow('connection failed');
+    const refused = safeRequest('http://public.example', { signal: new AbortController().signal });
+    await expect(refused).rejects.toThrow('Source connection failed');
+    await expect(refused).rejects.toMatchObject({
+      code: 'source_unavailable',
+      retryable: true,
+      details: { errorCode: 'ECONNREFUSED' },
+    });
   });
 });
