@@ -35,6 +35,16 @@ export interface ChunkOutput {
   detectedLanguage: string | null;
   provenance?: MediaResult['provenance'];
 }
+/**
+ * Work after the last chunk, saved so a retry does not repeat it. Chunk outputs never change once
+ * saved, so these stay valid for the job; translation also records the text it translated.
+ */
+export interface Finalization {
+  /** Whole-media synthesis output for multi-chunk understanding. */
+  synthesis?: SynthesisOutput;
+  /** Translated pieces of the final text, in order, for the text and split identified by `sourceHash`. */
+  translation?: { sourceHash: string; pieces: string[] };
+}
 export interface JobRecord extends JobView {
   ownerId: string;
   idempotencyKey?: string;
@@ -42,9 +52,17 @@ export interface JobRecord extends JobView {
   plan: Chunk[] | null;
   sourceFingerprint: string | null;
   chunks: Record<string, ChunkOutput>;
+  finalization?: Finalization;
+  /**
+   * Consecutive attempts that ended without a terminal write or new progress, such as a worker
+   * crash. Claiming an expired running job increments it; saving progress or a retry resets it.
+   */
+  interruptedAttempts?: number;
   leaseToken: string | null;
   leaseExpiresAt: number | null;
 }
+/** A job as reads return it: without chunk outputs, plan or finalization, which only workers need. */
+export type JobSnapshot = Omit<JobRecord, 'chunks' | 'plan' | 'finalization'>;
 export interface Lease {
   job: JobRecord;
   token: string;
@@ -58,11 +76,13 @@ export type ResultLookup = { mediaId: string } | { fingerprint: string };
 /** Every mutation below must be atomic. Fenced writes reject expired or replaced tokens. */
 export interface JobRepository {
   enqueue(job: JobRecord): Promise<JobRecord>;
-  get(ownerId: string, id: string): Promise<JobRecord | null>;
-  list(ownerId: string, input: ListJobs): Promise<JobRecord[]>;
+  /** Reads omit chunk outputs, plan and finalization; leases return the full record. */
+  get(ownerId: string, id: string): Promise<JobSnapshot | null>;
+  list(ownerId: string, input: ListJobs): Promise<JobSnapshot[]>;
   history?(ownerId: string, input: ListHistory): Promise<HistoryPage>;
   getResult?(ownerId: string, id: string): Promise<ProcessedMedia | null>;
   claim(now: number, leaseMs: number): Promise<Lease | null>;
+  /** Extends the lease only; it changes no other job field, including `updatedAt`. */
   heartbeat(id: string, token: string, now: number, leaseMs: number): Promise<void>;
   /**
    * Fenced write of the running stage. Workers call it only at stage transitions. Claiming sets
@@ -70,7 +90,10 @@ export interface JobRepository {
    * it, views derive the stage from status and chunk counts.
    */
   saveStage?(id: string, token: string, stage: RunningStage, now: number): Promise<void>;
-  /** Saving a plan also moves the job to the `processing` stage. */
+  /**
+   * Saving a plan also moves the job to the `processing` stage. The first plan, each new chunk
+   * and each finalization write count as progress and reset `interruptedAttempts`.
+   */
   savePlan(
     id: string,
     token: string,
@@ -85,6 +108,13 @@ export interface JobRepository {
     output: ChunkOutput,
     now: number,
   ): Promise<void>;
+  /** Fenced replacement of the job's finalization. Optional: without it, retries repeat that work. */
+  saveFinalization?(
+    id: string,
+    token: string,
+    finalization: Finalization,
+    now: number,
+  ): Promise<void>;
   complete(
     id: string,
     token: string,
@@ -97,7 +127,7 @@ export interface JobRepository {
   /** Fenced completion with a retained result. Adds no history record. */
   completeFromCache?(id: string, token: string, cached: ProcessedMedia, now: number): Promise<void>;
   fail(id: string, token: string, error: JobError, now: number): Promise<void>;
-  retry(ownerId: string, id: string, now: number): Promise<JobRecord>;
+  retry(ownerId: string, id: string, now: number): Promise<JobSnapshot>;
 }
 export interface AdapterContext {
   ownerId: string;
@@ -118,6 +148,11 @@ export interface Artifact {
 export interface MaterializeOptions {
   /** The provider needs only the audio stream; sources may fetch less data. */
   audioOnly?: boolean;
+  /**
+   * Caller's byte limit. Sources stop at the smaller of this and their configured limit and fail
+   * with `media_too_large`.
+   */
+  maxBytes?: number;
 }
 export interface SourceAdapter {
   resolve(source: Source, context: AdapterContext): Promise<ResolvedSource>;
@@ -145,6 +180,12 @@ export interface MediaAdapter {
   ): Promise<Artifact>;
   /** Measures audio power so chunk boundaries can fall in pauses instead of inside words. */
   loudness?(artifact: Artifact, context: AdapterContext): Promise<LoudnessProfile>;
+  /** Deletes one chunk artifact early so a long job does not hold every chunk on disk. */
+  release?(artifact: Artifact, context: AdapterContext): Promise<void>;
+  /**
+   * Deletes this attempt's workspace and those of the job's earlier attempts. The worker calls it
+   * when an attempt starts, since holding the lease proves earlier attempts ended, and when it ends.
+   */
   cleanup(context: AdapterContext): Promise<void>;
 }
 export interface ProviderAdapter {
@@ -182,6 +223,12 @@ export interface ProviderAdapter {
    * failure is provider-specific. Never executed automatically.
    */
   alternatives?(request: MediaRequest): MediaRequest['provider'][];
+  /**
+   * Throws `MediaError('provider_not_configured', …, false, { setting })` when the provider, or
+   * its translation route when `request.targetLanguage` is set, lacks configuration. `submit`
+   * calls it before accepting a job.
+   */
+  assertConfigured?(request: MediaRequest): void;
 }
 export interface RemoteMedia {
   /** Canonical address the provider fetches. */
@@ -217,6 +264,13 @@ export interface SdkOptions {
   leaseMs?: number;
   heartbeatMs?: number;
   maxChunks?: number;
+  /**
+   * Calls per chunk, translation piece or synthesis call when a provider fails transiently
+   * (HTTP 408/429/5xx, network failure, deadline). Default 3; 1 disables in-worker retries.
+   */
+  providerAttempts?: number;
+  /** First delay before an in-worker retry; it doubles per retry up to one minute. Default 1000. */
+  retryDelayMs?: number;
   clock?: () => number;
   onCleanupError?: (error: unknown) => void;
   /** Receives the raw error and the recorded public failure, including worker context. */

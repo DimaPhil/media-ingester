@@ -11,7 +11,7 @@ import { MemoryJobRepository } from './memory-repository.js';
 import { JobWorker } from './worker.js';
 import { jobView } from './job-view.js';
 import { runWorkerLoops, WorkSignal, type WorkerLoopOptions } from './workers.js';
-import type { JobRecord, JobRepository, ListJobs, SdkOptions } from './ports.js';
+import type { JobRecord, JobRepository, JobSnapshot, ListJobs, SdkOptions } from './ports.js';
 
 export { planChunks, aggregate, stitchOverlap, NO_PAUSES } from './chunks.js';
 
@@ -40,6 +40,8 @@ export class MediaSdk {
       ...parsed,
       model: this.options.provider.resolveModel(parsed),
     });
+    // Fail before accepting work that would download the source and then fail on configuration.
+    this.options.provider.assertConfigured?.(request);
     const requestHash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const timestamp = new Date(this.now()).toISOString();
     const job: JobRecord = {
@@ -88,7 +90,7 @@ export class MediaSdk {
   }
 
   /** Public view with derived stage and suggested next calls; alternatives come from the provider. */
-  private view(job: JobRecord): JobView {
+  private view(job: JobSnapshot): JobView {
     return jobView(job, this.options.provider.alternatives?.(job.request) ?? []);
   }
 

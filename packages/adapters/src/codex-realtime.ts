@@ -10,8 +10,34 @@ import {
 import type { CodexAudioOptions } from './codex-audio.js';
 import { startCodexAppServer } from './codex-app-server.js';
 import { mediaInputPolicy } from './media-input.js';
+import { deadlineExpired } from './subscription-runtime.js';
 
 const maxOutputBytes = 4 * 1024 * 1024;
+/** Audio flushes voice detection after the stream; then the transcript must stay quiet this long. */
+const trailingMs = 5000;
+const quietMs = 3000;
+/**
+ * How long after the stream ends a speech turn may still be waiting for its final text. Late
+ * finals arrived 6–9 s after the stream under concurrent sessions; a turn that never finalizes
+ * fails retryable instead of saving a chunk without its words.
+ */
+const finalizationMs = 60_000;
+/**
+ * Nothing links a `turn.created` to its transcript item, and Codex may open turns that never
+ * produce input text (an assistant turn or a voice-detection false start). Once some text is
+ * final, an unmatched turn therefore only delays completion by this grace, which still covers
+ * the observed late finals; a session with turns but no text at all keeps the longer wait.
+ */
+const partialGraceMs = 15_000;
+/** A WebRTC `disconnected` state can recover; give it this long before failing. */
+const disconnectGraceMs = 5000;
+
+const realtimeError = (
+  code: string,
+  message: string,
+  retryable = true,
+  details?: Record<string, number>,
+) => new MediaError(code, message, retryable, { provider: 'codex', ...details });
 
 /** Only finalized input transcription events are authoritative; assistant deltas are ignored. */
 export class CodexTranscript {
@@ -34,13 +60,23 @@ export class CodexTranscript {
       startMs! < 0 ||
       endMs! < startMs!
     )
-      throw new Error('Codex returned invalid or out-of-bounds transcript timestamps');
+      throw realtimeError(
+        'subscription_invalid_output',
+        'Codex returned invalid or out-of-bounds transcript timestamps',
+      );
     const next = { startMs: startMs!, endMs: endMs!, text: item.text };
     const prior = this.items.get(item.id);
     if (prior && JSON.stringify(prior) !== JSON.stringify(next))
-      throw new Error('Codex returned conflicting transcript item');
+      throw realtimeError(
+        'subscription_invalid_output',
+        'Codex returned conflicting transcript item',
+      );
     this.items.set(item.id, next);
     return !prior;
+  }
+  /** Distinct transcript items that have final text. */
+  get finalized(): number {
+    return this.items.size;
   }
   /**
    * Without any detected speech turn an empty transcript means the clip has no speech, such as
@@ -56,7 +92,11 @@ export class CodexTranscript {
       .trim();
     if (!text && !speechDetected)
       return { text: '', segments: [], timeRanges: [], detectedLanguage: null };
-    if (!text) throw new Error('Codex returned an empty audio transcript');
+    if (!text)
+      throw realtimeError(
+        'subscription_invalid_output',
+        'Codex returned an empty audio transcript',
+      );
     return {
       text,
       segments: segments
@@ -92,7 +132,7 @@ export async function streamAudio(
   let speechTurns = 0;
   let outputBytes = 0;
   let completionTimer: ReturnType<typeof setInterval> | undefined;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectResult: (error: Error) => void = () => {};
   let resolveResult: (output: ChunkOutput) => void = () => {};
   const result = new Promise<ChunkOutput>((resolve, reject) => {
@@ -101,25 +141,48 @@ export async function streamAudio(
   });
   // Attach a rejection handler while asynchronous WebRTC setup is in flight.
   void result.catch(() => {});
+  const turns = () => ({ speechTurns, finalizedTurns: transcript.finalized });
+  /** Every failure is a service error; an unexpected one keeps only its class name. */
   const fail = (error: unknown) => {
     if (!settled) {
       settled = true;
-      rejectResult(error instanceof Error ? error : new Error('Codex audio failed'));
+      rejectResult(
+        error instanceof MediaError
+          ? error
+          : new MediaError('subscription_failed', 'Codex audio failed', true, {
+              provider: 'codex',
+              errorName: error instanceof Error ? error.name : 'UnknownError',
+            }),
+      );
     }
   };
-  const abort = () => fail(new MediaError('subscription_aborted', 'Codex audio aborted', true));
+  // The caller owns the one deadline; its expiry is a timeout, anything else a cancellation.
+  const abort = () =>
+    fail(
+      deadlineExpired(context.signal)
+        ? realtimeError(
+            'subscription_timeout',
+            speechTurns > transcript.finalized
+              ? 'Codex audio did not finalize every speech turn before the deadline'
+              : 'Codex audio exceeded its deadline',
+            true,
+            turns(),
+          )
+        : realtimeError('subscription_aborted', 'Codex audio aborted'),
+    );
   const countOutput = (bytes: number) => {
     outputBytes += bytes;
-    if (outputBytes > maxOutputBytes) throw new Error('Codex audio output limit exceeded');
+    if (outputBytes > maxOutputBytes)
+      throw realtimeError(
+        'subscription_output_too_large',
+        'Codex audio output limit exceeded',
+        false,
+      );
   };
 
   try {
     context.signal.addEventListener('abort', abort, { once: true });
     if (context.signal.aborted) abort();
-    timeout = setTimeout(
-      () => fail(new MediaError('subscription_timeout', 'Codex audio timed out', true)),
-      options.timeoutMs ?? 120_000,
-    );
     socket.on('error', fail);
     socket.on('message', (packet) => {
       if (!settled) {
@@ -142,8 +205,14 @@ export async function streamAudio(
       try {
         const text = raw.toString();
         countOutput(Buffer.byteLength(text));
-        const event = JSON.parse(text);
-        if (event.type === 'error') throw new Error('Codex realtime transcription error');
+        let event;
+        try {
+          event = JSON.parse(text);
+        } catch {
+          throw realtimeError('subscription_invalid_output', 'Codex sent an unreadable event');
+        }
+        if (event?.type === 'error')
+          throw realtimeError('subscription_unavailable', 'Codex realtime transcription error');
         // Codex opens a turn when its voice detection hears speech.
         if (event.type === 'turn.created') speechTurns++;
         if (transcript.add(event)) lastTranscript = Date.now();
@@ -153,15 +222,23 @@ export async function streamAudio(
     });
     peer.connectionStateChange.subscribe((state) => {
       if (settled) return;
-      if (state === 'failed' || state === 'closed' || state === 'disconnected') {
-        fail(new Error('Codex audio connection lost'));
+      const lost = () =>
+        fail(realtimeError('subscription_unavailable', 'Codex audio connection lost'));
+      if (state === 'disconnected') {
+        disconnectTimer ??= setTimeout(lost, disconnectGraceMs);
+        return;
+      }
+      clearTimeout(disconnectTimer);
+      disconnectTimer = undefined;
+      if (state === 'failed' || state === 'closed') {
+        lost();
         return;
       }
       if (state !== 'connected' || encoder) return;
       hooks.connected?.();
       const address = socket.address();
       if (typeof address === 'string') {
-        fail(new Error('Invalid local audio socket'));
+        fail(realtimeError('subscription_failed', 'Invalid local audio socket'));
         return;
       }
       encoder = spawn(
@@ -192,7 +269,9 @@ export async function streamAudio(
         ],
         { cwd: workspace, env, detached: ownGroup, stdio: ['ignore', 'ignore', 'pipe'] },
       );
-      encoder.on('error', () => fail(new Error('Audio encoder could not start')));
+      encoder.on('error', () =>
+        fail(realtimeError('subscription_configuration', 'Audio encoder could not start', false)),
+      );
       encoder.stderr?.on('data', (data: Buffer) => {
         try {
           countOutput(data.length);
@@ -203,21 +282,39 @@ export async function streamAudio(
       encoder.on('exit', (code) => {
         if (settled) return;
         if (code !== 0) {
-          fail(new Error('Audio encoder failed'));
+          fail(realtimeError('subscription_failed', 'Audio encoder failed'));
           return;
         }
         const finishedAt = Date.now();
         completionTimer = setInterval(() => {
-          if (settled) return;
-          // Trailing silence flushes VAD. Wait for a quiet transcript window after all audio is sent.
-          if (Date.now() - finishedAt >= 5000 && Date.now() - lastTranscript >= 3000) {
-            try {
-              const output = transcript.result(speechTurns > 0);
-              settled = true;
-              resolveResult(output);
-            } catch (error) {
-              fail(error);
-            }
+          // A disconnected peer is silent, not quiet: its pending events arrive after it
+          // reconnects, or the disconnect timer fails the attempt.
+          if (settled || disconnectTimer) return;
+          const sinceEnd = Date.now() - finishedAt;
+          // Trailing silence flushes VAD. Wait for a quiet transcript window after all audio is
+          // sent, and for final text from every speech turn Codex opened.
+          if (sinceEnd < trailingMs || Date.now() - lastTranscript < quietMs) return;
+          const unmatched =
+            speechTurns > transcript.finalized &&
+            !(transcript.finalized > 0 && sinceEnd >= trailingMs + partialGraceMs);
+          if (unmatched) {
+            if (sinceEnd >= trailingMs + finalizationMs)
+              fail(
+                realtimeError(
+                  'subscription_timeout',
+                  'Codex audio did not finalize every speech turn',
+                  true,
+                  turns(),
+                ),
+              );
+            return;
+          }
+          try {
+            const output = transcript.result(speechTurns > 0);
+            settled = true;
+            resolveResult(output);
+          } catch (error) {
+            fail(error);
           }
         }, 100);
       });
@@ -246,7 +343,7 @@ export async function streamAudio(
   } finally {
     settled = true;
     context.signal.removeEventListener('abort', abort);
-    clearTimeout(timeout);
+    clearTimeout(disconnectTimer);
     clearInterval(completionTimer);
     try {
       socket.close();

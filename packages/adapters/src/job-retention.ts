@@ -15,7 +15,9 @@ export class PostgresJobRetention {
         SELECT j.data FROM media_v1.jobs j
         WHERE j.expires_at <= clock_timestamp() AND j.status IN ('completed','failed')
           AND (j.status='failed' OR EXISTS (
-            SELECT 1 FROM media_v1.processed_media p WHERE p.id=j.id AND p.owner_id=j.owner_id
+            -- A job completed from a retained result is archived as that result.
+            SELECT 1 FROM media_v1.processed_media p
+            WHERE p.id=COALESCE((j.data->>'cachedFrom')::uuid, j.id) AND p.owner_id=j.owner_id
           ))
         ORDER BY j.expires_at,j.id LIMIT 100 FOR UPDATE OF j SKIP LOCKED`;
       for (const { data: job } of rows) {

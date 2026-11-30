@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { MediaRequest } from '@media-ingest/contracts';
+import { MediaError } from '@media-ingest/sdk';
 import { ClaudeReasoner } from '../src/reasoning/claude.js';
 import { CodexReasoner } from '../src/reasoning/codex.js';
 const mocks = vi.hoisted(() => ({
@@ -13,7 +14,8 @@ vi.mock('../src/run-command.js', () => ({ runCommand: mocks.command }));
 vi.mock('../src/codex-audio.js', () => ({
   transcribeCodexAudio: mocks.transcribe,
 }));
-vi.mock('../src/subscription-runtime.js', () => ({
+vi.mock('../src/subscription-runtime.js', async (original) => ({
+  ...(await original<typeof import('../src/subscription-runtime.js')>()),
   withCredentialLock: (_home: string, _signal: AbortSignal, fn: () => Promise<unknown>) => fn(),
   subscriptionEnvironment: () => ({}),
   runSubscriptionProcess: (binary: string, args: string[], options: unknown) =>
@@ -74,6 +76,18 @@ describe('subscription understanding', () => {
     await expect(
       translateSubscription('Text', { ...request, targetLanguage: 'fr' }, context, options, claude),
     ).rejects.toMatchObject({ code: 'subscription_configuration' });
+    await expect(
+      translateSubscription(
+        'Text',
+        { ...request, provider: 'claude-code', targetLanguage: 'fr' },
+        context,
+        { codexHome: '/credentials/codex' },
+        claude,
+      ),
+    ).rejects.toMatchObject({
+      code: 'provider_not_configured',
+      details: { setting: 'MEDIA_CLAUDE_HOME' },
+    });
     expect(mocks.auth).not.toHaveBeenCalled();
     expect(mocks.process).not.toHaveBeenCalled();
   });
@@ -93,6 +107,32 @@ describe('subscription understanding', () => {
         claude,
       ),
     ).rejects.toMatchObject({ code: 'subscription_auth_required' });
+    expect(mocks.process).not.toHaveBeenCalled();
+  });
+  it('reads the logged-out report of a failing auth status and classifies a crashed one', async () => {
+    const translate = () =>
+      translateSubscription(
+        'Text',
+        { ...request, provider: 'claude-code', targetLanguage: 'fr' },
+        context,
+        options,
+        claude,
+      );
+    mocks.auth.mockResolvedValueOnce({
+      stdout: JSON.stringify({ loggedIn: false, authMethod: 'none' }),
+      stderr: '',
+      exitCode: 1,
+    });
+    await expect(translate()).rejects.toMatchObject({
+      code: 'subscription_auth_required',
+      retryable: false,
+    });
+    expect(mocks.auth.mock.calls[0]![2]).toMatchObject({ returnFailure: true });
+    mocks.auth.mockResolvedValueOnce({ stdout: 'panic', stderr: 'crashed', exitCode: 2 });
+    await expect(translate()).rejects.toMatchObject({
+      code: 'subscription_failed',
+      details: { exitCode: 2 },
+    });
     expect(mocks.process).not.toHaveBeenCalled();
   });
   it('attaches the finished transcript and all images in the first Claude message', async () => {
@@ -138,12 +178,43 @@ describe('subscription understanding', () => {
       12,
     );
   });
-  it('rejects model timestamps outside the clip', async () => {
+  it('clamps timestamps within a second of the clip end and rejects others retryably', async () => {
+    const answer = (timeRanges: unknown[], segments: unknown[] = []) =>
+      mocks.process.mockResolvedValue({
+        stdout: JSON.stringify({
+          type: 'result',
+          structured_output: { ...output, segments, timeRanges },
+        }),
+        stderr: '',
+      });
+    const run = () =>
+      understandSubscription(
+        artifact,
+        { ...request, provider: 'claude-code' },
+        context,
+        options,
+        claude,
+      );
+    answer(
+      [{ startMs: 10_500, endMs: 11_300, label: null }],
+      [{ startMs: 11_200, endMs: 11_900, text: 'end', speaker: null }],
+    );
+    expect(await run()).toMatchObject({
+      timeRanges: [{ startMs: 10_500, endMs: 11_000 }],
+      segments: [{ startMs: 11_000, endMs: 11_000, text: 'end' }],
+    });
+    answer([{ startMs: 0, endMs: 12_001, label: null }]);
+    await expect(run()).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+      details: { durationMs: 11_000, endMs: 12_001 },
+    });
+    answer([{ startMs: 500, endMs: 100, label: null }]);
+    await expect(run()).rejects.toThrow('outside the clip');
+  });
+  it('reports output that misses the schema as retryable invalid output with its path', async () => {
     mocks.process.mockResolvedValue({
-      stdout: JSON.stringify({
-        type: 'result',
-        structured_output: { ...output, timeRanges: [{ startMs: 0, endMs: 11001, label: null }] },
-      }),
+      stdout: JSON.stringify({ type: 'result', structured_output: { ...output, text: 7 } }),
       stderr: '',
     });
     await expect(
@@ -154,7 +225,63 @@ describe('subscription understanding', () => {
         options,
         claude,
       ),
-    ).rejects.toThrow('invalid clip timestamps');
+    ).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+      details: { provider: 'claude-code', schemaPath: 'text' },
+    });
+  });
+  it('guards Codex structured responses that are missing or not JSON', async () => {
+    mocks.process.mockResolvedValueOnce({ stdout: '', stderr: '' });
+    await expect(
+      understandSubscription(artifact, request, context, options, codex),
+    ).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+      message: 'Codex wrote no structured response',
+    });
+    mocks.process.mockImplementationOnce(async (_binary, args) => {
+      await writeFile(args[args.indexOf('-o') + 1], '{"text": "cut');
+      return { stdout: '', stderr: '' };
+    });
+    await expect(
+      understandSubscription(artifact, request, context, options, codex),
+    ).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+      details: { provider: 'codex', outputChars: 13 },
+    });
+  });
+  it('turns a missed deadline into subscription_timeout wherever the work waits', async () => {
+    mocks.process.mockImplementation(
+      (_binary, _args, invocation: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          invocation.signal.addEventListener('abort', () =>
+            reject(
+              new MediaError('subscription_aborted', 'Subscription operation was cancelled', true),
+            ),
+          ),
+        ),
+    );
+    await expect(
+      understandSubscription(artifact, request, context, { ...options, timeoutMs: 30 }, codex),
+    ).rejects.toMatchObject({
+      code: 'subscription_timeout',
+      retryable: true,
+      details: { timeoutMs: 30 },
+    });
+    // Worker cancellation stays a cancellation.
+    const controller = new AbortController();
+    const pending = understandSubscription(
+      artifact,
+      request,
+      { ...context, signal: controller.signal },
+      options,
+      codex,
+    );
+    await vi.waitFor(() => expect(mocks.process).toHaveBeenCalledTimes(2));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'subscription_aborted' });
   });
   it('finishes ASR before starting reasoning, with all transcript and timestamped frames initially attached', async () => {
     const result = await understandSubscription(artifact, request, context, options, codex);
@@ -211,17 +338,61 @@ describe('subscription understanding', () => {
     expect(mocks.command).toHaveBeenCalledTimes(2);
     expect(mocks.process.mock.calls[0]![1]).not.toContain('--image');
   });
-  it('rejects unsuccessful Claude output', async () => {
-    mocks.process.mockResolvedValue({ stdout: '{"type":"result","is_error":true}', stderr: '' });
-    await expect(
+  it.each([
+    [{ subtype: 'success' }, 0, 'subscription_failed', true],
+    [{ subtype: 'error_max_structured_output_retries' }, 1, 'subscription_invalid_output', true],
+    [{ subtype: 'success', api_error_status: 429 }, 1, 'subscription_rate_limited', true],
+    [{ subtype: 'success', api_error_status: 401 }, 1, 'subscription_auth_required', false],
+    [{ subtype: 'success', api_error_status: 400 }, 1, 'subscription_failed', false],
+    [
+      { subtype: 'success', result: 'PRIVATE_FIXTURE usage limit reached' },
+      1,
+      'subscription_rate_limited',
+      true,
+    ],
+  ])('classifies a failed Claude result %j', async (result, exitCode, code, retryable) => {
+    mocks.process.mockResolvedValue({
+      stdout: `not json\n${JSON.stringify({ type: 'result', is_error: true, ...result })}\n`,
+      stderr: '',
+      exitCode,
+    });
+    const error = await understandSubscription(
+      artifact,
+      { ...request, provider: 'claude-code' },
+      context,
+      options,
+      claude,
+    ).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code,
+      retryable,
+      details: { provider: 'claude-code', subtype: result.subtype, exitCode },
+    });
+    expect(
+      JSON.stringify({ ...(error as MediaError), message: (error as Error).message }),
+    ).not.toContain('PRIVATE');
+  });
+  it('reports Claude runs without a usable result', async () => {
+    const run = () =>
       understandSubscription(
         artifact,
         { ...request, provider: 'claude-code' },
         context,
         options,
         claude,
-      ),
-    ).rejects.toThrow('successful structured output');
+      );
+    mocks.process.mockResolvedValue({ stdout: '{"type":"result"}', stderr: '', exitCode: 0 });
+    await expect(run()).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+    });
+    mocks.process.mockResolvedValue({ stdout: '{"type":"system"}', stderr: '', exitCode: 0 });
+    await expect(run()).rejects.toThrow('no result event');
+    mocks.process.mockResolvedValue({ stdout: 'crash', stderr: 'unauthorized', exitCode: 1 });
+    await expect(run()).rejects.toMatchObject({
+      code: 'subscription_auth_required',
+      details: { exitCode: 1 },
+    });
   });
   it('synthesizes span analyses with the selected agent and no media or ASR', async () => {
     mocks.process.mockResolvedValue({

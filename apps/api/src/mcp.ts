@@ -1,7 +1,7 @@
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 import { operationIds, operations, RELEASE_VERSION } from '@media-ingest/contracts';
-import { MediaError } from '@media-ingest/sdk';
+import { publicError } from './errors.js';
 import type { OperationDispatcher } from './operations.js';
 
 export function createMediaMcpHandler(
@@ -10,10 +10,15 @@ export function createMediaMcpHandler(
 ) {
   return createMcpHandler(
     ({ authInfo }) => {
+      const ownerId = authInfo?.extra?.ownerId;
       const server = new McpServer({ name: 'media-ingest', version: RELEASE_VERSION });
       for (const id of operationIds) {
         const operation = operations[id];
-        if (!authInfo || (operation.scope !== null && !authInfo.scopes.includes(operation.scope)))
+        if (
+          !authInfo ||
+          typeof ownerId !== 'string' ||
+          (operation.scope !== null && !authInfo.scopes.includes(operation.scope))
+        )
           continue;
         server.registerTool(
           `media_${id}`,
@@ -30,23 +35,21 @@ export function createMediaMcpHandler(
           },
           async (input) => {
             try {
-              const value = await dispatch('owner', authInfo.scopes, id, input);
+              const value = await dispatch(ownerId, authInfo.scopes, id, input);
               return {
                 content: [{ type: 'text' as const, text: JSON.stringify(value) }],
                 structuredContent: value as Record<string, unknown>,
               };
-            } catch (error) {
-              report(error);
+            } catch (thrown) {
+              const { error, report: unexpected } = publicError(thrown);
+              if (unexpected) report(thrown);
+              // No structuredContent: clients validate it against the tool's output schema even
+              // on errors, so the error object travels as a second, JSON text block.
               return {
                 isError: true,
                 content: [
-                  {
-                    type: 'text' as const,
-                    text:
-                      error instanceof MediaError
-                        ? error.message
-                        : 'Request failed validation or processing',
-                  },
+                  { type: 'text' as const, text: `${error.code}: ${error.message}` },
+                  { type: 'text' as const, text: JSON.stringify({ error }) },
                 ],
               };
             }

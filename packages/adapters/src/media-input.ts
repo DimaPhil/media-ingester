@@ -1,5 +1,18 @@
 import { open } from 'node:fs/promises';
+import { MediaError } from '@media-ingest/sdk';
 import { runCommand } from './run-command.js';
+import { CommandError } from './command-error.js';
+
+/** A media tool that ran and rejected the input means the file is not usable media. */
+export function unreadable(error: unknown, subject = 'Media'): unknown {
+  if (!(error instanceof CommandError) || error.exitCode === null) return error;
+  return new MediaError('invalid_media', `${subject} is not a readable media file`, false, {
+    tool: error.tool,
+    exitCode: error.exitCode,
+  });
+}
+
+const invalidPhoto = (message: string) => new MediaError('invalid_media', message);
 
 // A photo occupies one 25 fps frame on the provider transport timeline.
 export const photoFrameMs = 40;
@@ -29,21 +42,24 @@ async function detectPhotoDemuxer(path: string): Promise<string | null> {
       demuxer = 'webp_pipe';
     else return null;
     const { size } = await file.stat();
-    if (size > 32 * 1024 * 1024) throw new Error('Photo exceeds 32 MiB');
+    if (size > 32 * 1024 * 1024)
+      throw new MediaError('media_too_large', 'Photo exceeds 32 MiB', false, {
+        maxBytes: 32 * 1024 * 1024,
+      });
     if (demuxer !== 'jpeg_pipe') {
       // Piped demuxers can expose only the first frame of an animation.
       const data = await file.readFile();
       const png = demuxer === 'png_pipe';
       for (let offset = png ? 8 : 12; offset < data.length;) {
-        if (data.length - offset < (png ? 12 : 8)) throw new Error('Invalid photo chunk');
+        if (data.length - offset < (png ? 12 : 8)) throw invalidPhoto('Invalid photo chunk');
         const nameOffset = offset + (png ? 4 : 0);
         const name = data.toString('latin1', nameOffset, nameOffset + 4);
         if (['acTL', 'fcTL', 'fdAT', 'ANIM', 'ANMF'].includes(name))
-          throw new Error('Animated photos are unsupported');
+          throw invalidPhoto('Animated photos are unsupported');
         const length = png ? data.readUInt32BE(offset) : data.readUInt32LE(offset + 4);
         offset += length + (png ? 12 : 8 + (length % 2));
         if (offset > data.length || (name === 'IEND' && offset !== data.length))
-          throw new Error('Invalid photo chunk');
+          throw invalidPhoto('Invalid photo chunk');
       }
     }
     return demuxer;
@@ -88,7 +104,9 @@ export async function photoInput(
     ],
     signal,
     timeoutMs,
-  );
+  ).catch((error: unknown) => {
+    throw unreadable(error, 'Photo');
+  });
   const { streams } = JSON.parse(probe) as {
     streams: { width: number; height: number; nb_read_packets?: string }[];
   };
@@ -99,6 +117,6 @@ export async function photoInput(
     frame.nb_read_packets !== '1' ||
     !(frame.width > 0 && frame.height > 0 && frame.width * frame.height <= maxPhotoPixels)
   )
-    throw new Error('Expected one bounded photo frame');
+    throw invalidPhoto('Expected one bounded photo frame');
   return args;
 }

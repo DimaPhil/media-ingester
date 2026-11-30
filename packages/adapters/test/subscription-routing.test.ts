@@ -78,7 +78,12 @@ describe('subscription provider dispatch', () => {
       ...output,
       provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
     });
-    expect(transcribeCodexAudio).toHaveBeenCalledWith(artifact, context, subscription);
+    // One deadline covers the whole ASR operation; its signal also carries the job's.
+    expect(transcribeCodexAudio).toHaveBeenCalledWith(
+      artifact,
+      { ...context, signal: expect.any(AbortSignal) },
+      subscription,
+    );
     vi.mocked(transcribeCodexAudio).mockResolvedValue({ ...output, text: '' });
     expect((await provider.process(artifact, request, context)).provenance).toBeUndefined();
     vi.mocked(transcribeCodexAudio).mockRejectedValue(new Error('Native auth required'));
@@ -89,6 +94,41 @@ describe('subscription provider dispatch', () => {
     await expect(new NodeProviders().process(artifact, request, context)).rejects.toThrow(
       'MEDIA_CODEX_HOME',
     );
+  });
+  it('turns a Codex ASR deadline into subscription_timeout', async () => {
+    vi.mocked(transcribeCodexAudio).mockImplementation(
+      (_artifact, { signal }) =>
+        new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason)),
+        ),
+    );
+    const provider = new NodeProviders({ subscription: { ...subscription, timeoutMs: 20 } });
+    await expect(
+      provider.process(artifact, { kind: 'transcription', provider: 'codex', source }, context),
+    ).rejects.toMatchObject({ code: 'subscription_timeout', retryable: true });
+  });
+  it.each([
+    ['codex', {}, 'MEDIA_CODEX_HOME'],
+    ['claude-code', { codexHome: '/auth/codex' }, 'MEDIA_CLAUDE_HOME'],
+    ['claude-code', { claudeHome: '/auth/claude' }, 'MEDIA_CODEX_HOME'],
+  ] as const)('reports the missing %s setting before any work', (providerId, homes, setting) => {
+    const request: MediaRequest = {
+      kind: 'understanding',
+      provider: providerId,
+      prompt: 'Describe',
+      source,
+    };
+    expect(() =>
+      new NodeProviders({ subscription: homes as typeof subscription }).assertConfigured(request),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'provider_not_configured',
+        details: { provider: providerId, setting },
+      }),
+    );
+    expect(() =>
+      new NodeProviders({ subscription }).assertConfigured({ ...request, targetLanguage: 'fr' }),
+    ).not.toThrow();
   });
   it.each(['codex', 'claude-code'] as const)(
     'passes %s clips and translations to its native adapter',

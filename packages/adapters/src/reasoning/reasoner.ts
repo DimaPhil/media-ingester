@@ -19,6 +19,8 @@ export interface ReasoningInput {
 
 export interface SubscriptionReasoner {
   readonly provider: SubscriptionProvider;
+  /** Server setting that names the credential home, reported when it is missing. */
+  readonly homeSetting: string;
   credentialHome(options: SubscriptionUnderstandingOptions): string | undefined;
   run(
     input: ReasoningInput,

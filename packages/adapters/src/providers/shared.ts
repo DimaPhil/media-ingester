@@ -7,6 +7,7 @@ import {
   type SynthesisOutput,
 } from '@media-ingest/sdk';
 import type { ErrorDetails, MediaRequest } from '@media-ingest/contracts';
+import { retryAfterMs } from '../retry-after.js';
 
 export function assertSelectedProvider(request: MediaRequest, provider: MediaRequest['provider']) {
   if (request.provider !== provider)
@@ -78,13 +79,16 @@ export function parseModelJson(text: string): unknown {
       .replace(/\s*```$/, ''),
   );
 }
-/** A non-success HTTP status. 408, 429 and 5xx are worth retrying; the body is never kept. */
-export function httpError(provider: string, status: number) {
+/**
+ * A non-success HTTP status. 408, 429 and 5xx are worth retrying; the body is never kept. A
+ * `Retry-After` hint lets the worker wait as long as the provider asked.
+ */
+export function httpError(provider: string, status: number, retryAfter?: number) {
   return new MediaError(
     'provider_http_error',
     `${provider} returned HTTP ${status}`,
     status === 408 || status === 429 || status >= 500,
-    { provider, httpStatus: status },
+    { provider, httpStatus: status, ...(retryAfter ? { retryAfterMs: retryAfter } : {}) },
   );
 }
 
@@ -107,7 +111,7 @@ export async function checked(url: string, init: RequestInit, provider: string):
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw httpError(provider, response.status);
+    throw httpError(provider, response.status, retryAfterMs(response.headers.get('retry-after')));
   }
   return response;
 }

@@ -7,3 +7,4 @@ export * from './cache.js';
 export * from './synthesis.js';
 export * from './workers.js';
 export * from './job-view.js';
+export * from './translation.js';

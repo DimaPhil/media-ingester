@@ -56,6 +56,29 @@ describe('pause-aware chunk planning', () => {
     ).toEqual([{ index: 0, startMs: 0, endMs: 900 }]);
   });
 
+  it('never leaves a sub-second last chunk, without exceeding the chunk limit', () => {
+    // A silent 60.027 s screen capture on a 60 s provider.
+    const grid = planChunks(60_027, 60_000);
+    expect(grid).toEqual([
+      { index: 0, startMs: 0, endMs: 30_014 },
+      { index: 1, startMs: 30_014, endMs: 60_027 },
+    ]);
+    expectWellFormed(grid, 60_027, 60_000);
+    expect(planChunks(120_500, 60_000).map((chunk) => chunk.endMs)).toEqual([
+      60_000, 90_250, 120_500,
+    ]);
+    // A pause right at the limit would leave 200 ms; the cut moves into an earlier pause.
+    const loudness = profile(60_200, (ms) =>
+      between(ms, 50_000, 50_400) || between(ms, 59_800, 60_200) ? -Infinity : -20,
+    );
+    const paused = planChunks(60_200, 60_000, 100, loudness);
+    expect(paused.map((chunk) => [chunk.startMs, chunk.endMs])).toEqual([
+      [0, 50_200],
+      [50_200, 60_200],
+    ]);
+    expectWellFormed(paused, 60_200, 60_000);
+  });
+
   it('cuts in the middle of a pause near the chunk limit', () => {
     const loudness = profile(150_000, (ms) =>
       between(ms, 52_000, 52_600) || between(ms, 100_000, 100_400) ? -Infinity : -20,

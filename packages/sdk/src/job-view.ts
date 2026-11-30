@@ -8,7 +8,13 @@ import {
   type NextStep,
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
-import type { JobRecord } from './ports.js';
+import type { JobRecord, JobSnapshot } from './ports.js';
+
+/** Drops the worker-only fields that reads do not return. */
+export function jobSnapshot(job: JobRecord): JobSnapshot {
+  const { chunks: _chunks, plan: _plan, finalization: _finalization, ...snapshot } = job;
+  return snapshot;
+}
 
 /** Stages a running attempt passes through; `queued` and the terminal stages follow the status. */
 export type RunningStage = Exclude<JobStage, 'queued' | 'completed' | 'failed'>;
@@ -86,13 +92,22 @@ function providerFailure(error: JobError): boolean {
       ['processing', 'synthesizing', 'translating'].includes(String(details?.stage)))
   );
 }
-const sourceFailures = new Set([
-  'invalid_media',
-  'invalid_source',
-  'unsupported_source',
-  'media_too_large',
-  'payload_too_large',
-]);
+/**
+ * Non-retryable failures caused by the input, with why the same source fails again. Retryable
+ * source failures (`source_unavailable` for 429/5xx or a network error, `source_timeout`) get
+ * a retry step instead. `source_not_configured` names a server setting, so no call can fix it.
+ */
+const sourceFailures: Readonly<Record<string, string>> = {
+  invalid_input: 'Check or replace the input; the same source fails the same way',
+  invalid_source: 'Check or replace the input; the same source fails the same way',
+  invalid_media: 'Check or replace the input; the same media fails the same way',
+  unsupported_source: 'Use a supported source; this address is not accepted',
+  media_too_large: 'Use shorter or smaller media; this source exceeds the size or chunk limit',
+  source_not_found: 'The media was not found or was removed; check the address',
+  source_auth_required:
+    'The source requires sign-in or permission the server lacks; use a public source',
+  source_unavailable: 'The source refused the request; check the address or replace the input',
+};
 
 function stageOf(job: JobView): JobStage {
   if (job.status !== 'running') return job.status;
@@ -133,6 +148,13 @@ function failedSteps(
         ? `Failure may be transient; retry reuses ${job.completedChunks} completed chunks`
         : 'Failure may be transient; retry the job',
     });
+  else if (error.code === 'attempts_exhausted')
+    steps.push({
+      operation: 'retry',
+      input: { id: job.id },
+      reason:
+        'The job was interrupted repeatedly, for example by restarts or a crash; check server health, then retry, which resets the count and reuses completed chunks',
+    });
   const alternative = alternatives.find((provider) => provider !== job.request.provider);
   if (providerFailure(error) && alternative) {
     const { model: _model, ...request } = job.request;
@@ -148,11 +170,11 @@ function failedSteps(
       input: { request: job.request },
       reason: 'Source changed since the saved chunks; submit a new job',
     });
-  else if (!error.retryable && sourceFailures.has(error.code))
+  else if (!error.retryable && Object.hasOwn(sourceFailures, error.code))
     steps.push({
       operation: 'resolve',
       input: { source: job.request.source },
-      reason: 'Check or replace the input; the same source fails the same way',
+      reason: sourceFailures[error.code]!,
     });
   return steps;
 }
@@ -162,7 +184,7 @@ function failedSteps(
  * calls. Completed jobs carry none; their result is self-contained.
  */
 export function jobView(
-  job: JobRecord | JobView,
+  job: JobSnapshot | JobView,
   alternatives: readonly MediaRequest['provider'][] = [],
 ): JobView {
   const view = jobSchema.parse(job);

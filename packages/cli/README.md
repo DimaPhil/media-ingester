@@ -17,7 +17,7 @@ media history
 media result <job-id>
 ```
 
-`MEDIA_API_URL` and `MEDIA_API_TOKEN` override `~/.lilfeel/media/config.json`. Setup writes mode 0600 and never prints the token. Remote APIs require HTTPS; localhost HTTP works in development. Requests time out after two minutes. Mutations check the server's contract fingerprint first and fail closed on drift. API tokens must have the needed scopes.
+`MEDIA_API_URL` and `MEDIA_API_TOKEN` override `~/.lilfeel/media/config.json`. Setup writes mode 0600 and never prints the token. Remote APIs require HTTPS; localhost HTTP works in development. Requests time out after two minutes plus time to send the body at 100 kB/s; `MEDIA_API_TIMEOUT_MS` changes the two-minute base. A `timeout` error does not mean the server rejected the request: check `media list` before resending. Mutations check the server's contract fingerprint first and fail closed on drift. API tokens must have the needed scopes.
 
 Successful outputs and available media metadata remain in processing history after completed/failed execution records expire at 30 days. `history` returns summaries and a `nextBefore` cursor; pass it as `before` to load the next page. `result <id>` returns the complete saved output using the original job ID. Use `get` and `retry` while the execution record is retained.
 

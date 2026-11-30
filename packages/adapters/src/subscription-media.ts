@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   MediaError,
@@ -6,11 +7,16 @@ import {
   type ChunkOutput,
 } from '@media-ingest/sdk';
 import { runCommand } from './run-command.js';
-import { mediaInputPolicy } from './media-input.js';
+import { mediaInputPolicy, unreadable } from './media-input.js';
+import { probeMedia } from './probe.js';
 import { transcribeCodexAudio } from './codex-audio.js';
 import type { Frame, SubscriptionUnderstandingOptions } from './reasoning/reasoner.js';
 
 export const frameIntervalMs = 5_000;
+
+/** The one deadline of a subscription operation (ADR 0017). */
+export const subscriptionTimeoutMs = (options: SubscriptionUnderstandingOptions) =>
+  options.timeoutMs ?? 180_000;
 
 export async function prepareSubscriptionMedia(
   artifact: Artifact,
@@ -18,39 +24,34 @@ export async function prepareSubscriptionMedia(
   options: SubscriptionUnderstandingOptions,
   workspace: string,
 ) {
-  const probe = JSON.parse(
-    await runCommand(
-      options.ffprobePath ?? 'ffprobe',
-      [
-        '-v',
-        'error',
-        ...mediaInputPolicy,
-        '-show_streams',
-        '-show_format',
-        '-print_format',
-        'json',
-        artifact.uri,
-      ],
-      context.signal,
-      60_000,
-    ),
-  ) as { format?: { duration?: string }; streams?: { codec_type?: string }[] };
-  const probedDurationMs = Math.round(Number(probe.format?.duration) * 1000);
-  const durationMs = artifact.durationMs ?? probedDurationMs;
-  if (
-    !Number.isFinite(durationMs) ||
-    durationMs <= 0 ||
-    durationMs > 60_000 ||
-    !Number.isFinite(probedDurationMs) ||
-    probedDurationMs <= 0 ||
-    probedDurationMs > durationMs + 250
-  )
+  // The operation deadline already bounds these tools; their own limit only backs it up, so it
+  // never fires first and turns a deadline into an unclassified tool failure.
+  const limitMs = subscriptionTimeoutMs(options);
+  const probe = await probeMedia(artifact.uri, {
+    signal: context.signal,
+    ffprobePath: options.ffprobePath,
+    ffmpegPath: options.ffmpegPath,
+    timeoutMs: limitMs,
+  });
+  const durationMs = artifact.durationMs ?? probe.durationMs;
+  // Re-encoding ends a clip on a frame boundary, so it may run up to one frame period long.
+  const slackMs = Math.max(250, probe.frameMs);
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 60_000)
     throw new MediaError(
       'subscription_invalid_media',
       'Subscription understanding requires a positive clip of at most 60 seconds',
+      false,
+      { durationMs },
     );
-  const audio = probe.streams?.some((stream) => stream.codec_type === 'audio');
-  const video = probe.streams?.some((stream) => stream.codec_type === 'video');
+  if (probe.durationMs > durationMs + slackMs)
+    throw new MediaError(
+      'subscription_invalid_media',
+      'The prepared clip is longer than its planned span',
+      false,
+      { durationMs, probedDurationMs: probe.durationMs, slackMs },
+    );
+  const audio = probe.hasAudio;
+  const video = probe.hasVideo;
   if (!audio && !video)
     throw new MediaError('subscription_invalid_media', 'No audio or video stream was found');
   // Finish speech recognition before a reasoning process is started or receives any context.
@@ -79,8 +80,10 @@ export async function prepareSubscriptionMedia(
         audioPath,
       ],
       context.signal,
-      60_000,
-    );
+      limitMs,
+    ).catch((error: unknown) => {
+      throw unreadable(error, 'Clip audio');
+    });
     transcript = await transcribeCodexAudio(
       { ...artifact, uri: audioPath, fileName: 'audio.wav', mimeType: 'audio/wav', durationMs },
       context,
@@ -116,9 +119,19 @@ export async function prepareSubscriptionMedia(
           path,
         ],
         context.signal,
-        60_000,
-      );
+        limitMs,
+      ).catch((error: unknown) => {
+        throw unreadable(error, 'Clip video');
+      });
+      // Seeking past the end of a shorter video stream exits 0 without writing a frame.
+      if (!(await stat(path).catch(() => null))?.size) break;
       frames.push({ path, timestampMs });
     }
+  // Silent video with no readable frame would leave the model nothing to describe.
+  if (video && !audio && !frames.length)
+    throw new MediaError(
+      'subscription_invalid_media',
+      'No video frame could be read from the clip',
+    );
   return { frames, durationMs, transcript };
 }

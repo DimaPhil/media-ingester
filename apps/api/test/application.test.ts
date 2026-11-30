@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   MediaError,
   MediaSdk,
@@ -15,6 +16,7 @@ import {
   type Source,
 } from '@media-ingest/contracts';
 import { createApplication, contractHash } from '../src/application.js';
+import { createMediaMcpHandler } from '../src/mcp.js';
 import { MemoryAuthStore } from '../src/auth/index.js';
 import { MediaClient } from '../../../packages/client/src/index.js';
 
@@ -134,7 +136,6 @@ beforeEach(async () => {
     publicUrl,
     ownerToken,
     authStore,
-    allowedOrigins: ['https://trusted.example'],
     logger: report,
   });
 });
@@ -194,9 +195,6 @@ describe('application security boundary', () => {
     expect(
       (await request('/v1/info', { headers: { origin: 'https://evil.example' } })).status,
     ).toBe(403);
-    expect(
-      (await request('/v1/info', { headers: { origin: 'https://trusted.example' } })).status,
-    ).toBe(200);
     expect((await request('/v1/info', { headers: { origin: publicUrl } })).status).toBe(200);
     const metadata = await request('/.well-known/oauth-authorization-server', {}, false);
     expect(metadata.status).toBe(200);
@@ -312,6 +310,23 @@ describe('catalog-backed REST operations', () => {
     expect(invalid.status).toBe(400);
     expect((await invalid.json()).error.issues.length).toBeGreaterThan(0);
     expect((await post(`/v1/jobs/${randomUUID()}/retry`, { id: randomUUID() })).status).toBe(400);
+    // Path-only routes accept an empty body, but a non-empty one must still be JSON.
+    const bodyless = await request(`/v1/jobs/${randomUUID()}/retry`, { method: 'POST' });
+    expect(bodyless.status).toBe(404);
+    expect((await bodyless.json()).error).toEqual({
+      code: 'not_found',
+      message: 'Job not found',
+      retryable: false,
+    });
+    expect(
+      (
+        await request(`/v1/jobs/${randomUUID()}/retry`, {
+          method: 'POST',
+          body: 'id',
+          headers: { 'content-type': 'text/plain' },
+        })
+      ).status,
+    ).toBe(415);
     expect((await request('/v1/jobs?limit=101')).status).toBe(400);
     await expect(application.dispatch('owner', [], 'list', {})).rejects.toMatchObject({
       code: 'forbidden',
@@ -328,21 +343,63 @@ describe('catalog-backed REST operations', () => {
     expect(upload).toHaveBeenCalledWith('owner', 'a.wav', 'YWJj');
   });
 
-  it('maps domain errors and sanitizes backend failures and invalid output', async () => {
-    for (const [code, status] of [
-      ['forbidden', 403],
-      ['invalid_state', 409],
-      ['invalid_request', 400],
-    ] as const) {
-      resolveSource.mockRejectedValueOnce(new MediaError(code, 'Safe message'));
-      expect((await post('/v1/sources/resolve', { source })).status).toBe(status);
+  it('reports the direct request deadline as source_timeout for resolve and download', async () => {
+    const deadline = vi.spyOn(AbortSignal, 'timeout');
+    // The adapter sees its signal abort with a timeout and rethrows the raw abort reason.
+    const expire = async (_input: unknown, context: { signal: AbortSignal }) => {
+      expect(context.signal).toBe(deadline.mock.results.at(-1)!.value);
+      throw context.signal.reason;
+    };
+    for (const path of ['/v1/sources/resolve', '/v1/downloads']) {
+      const controller = new AbortController();
+      controller.abort(new DOMException('The operation timed out', 'TimeoutError'));
+      deadline.mockReturnValueOnce(controller.signal);
+      resolveSource.mockImplementationOnce(expire as never);
+      const response = await post(path, { source });
+      expect([path, response.status]).toEqual([path, 504]);
+      expect((await response.json()).error).toEqual({
+        code: 'source_timeout',
+        message: 'Source did not finish within 120 s',
+        retryable: true,
+      });
     }
+    deadline.mockRestore();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('maps domain errors and sanitizes backend failures and invalid output', async () => {
+    for (const [code, status, retryable] of [
+      ['forbidden', 403, false],
+      ['idempotency_conflict', 409, false],
+      ['invalid_request', 400, false],
+      ['source_not_found', 404, false],
+      ['media_too_large', 413, false],
+      ['source_unavailable', 502, true],
+      ['source_auth_required', 502, false],
+      ['source_timeout', 504, true],
+      ['provider_not_configured', 503, false],
+      ['source_not_configured', 503, false],
+      ['subscription_configuration', 503, false],
+      ['unsupported_source', 501, false],
+    ] as const) {
+      resolveSource.mockRejectedValueOnce(new MediaError(code, 'Safe message', retryable));
+      const response = await post('/v1/sources/resolve', { source });
+      expect([code, response.status]).toEqual([code, status]);
+      expect((await response.json()).error).toEqual({ code, message: 'Safe message', retryable });
+    }
+    expect(report).not.toHaveBeenCalled();
     const secret = 'postgres://private-secret@database';
     resolveSource.mockRejectedValueOnce(new Error(secret));
     const failed = await post('/v1/sources/resolve', { source });
     expect(failed.status).toBe(500);
-    expect(await failed.text()).not.toContain(secret);
-    expect(report).toHaveBeenCalled();
+    const body = await failed.text();
+    expect(body).not.toContain(secret);
+    expect(JSON.parse(body).error).toEqual({
+      code: 'internal_error',
+      message: 'Unexpected server error',
+      retryable: true,
+    });
+    expect(report).toHaveBeenCalledOnce();
     upload.mockResolvedValueOnce({ source: { kind: 'upload', uri: randomUUID() }, size: -1 });
     const invalidOutput = await post('/v1/uploads', { fileName: 'a', data: 'YQ==' });
     expect(invalidOutput.status).toBe(500);
@@ -354,6 +411,9 @@ describe('download lifecycle', () => {
   it('returns bounded file content and cleans the materialization workspace', async () => {
     const response = await post('/v1/downloads', { source });
     expect(response.status).toBe(200);
+    expect(materialize).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      maxBytes: MAX_INLINE_MEDIA_BYTES,
+    });
     expect(readArtifact).toHaveBeenCalledWith(
       expect.objectContaining({ uri: artifactPath }),
       MAX_INLINE_MEDIA_BYTES,
@@ -390,11 +450,80 @@ describe('MCP uses the same dispatcher', () => {
     const missing = await mcp('tools/call', { name: 'media_get', arguments: { id: randomUUID() } });
     const missingValue = await missing.json();
     expect(missingValue.result.isError).toBe(true);
-    expect(missingValue.result.content[0].text).toBe('Job not found');
+    expect(missingValue.result.content[0].text).toBe('not_found: Job not found');
+    // Error objects never use structuredContent, which clients check against the output schema.
+    expect(missingValue.result).not.toHaveProperty('structuredContent');
+    expect(JSON.parse(missingValue.result.content[1].text)).toEqual({
+      error: { code: 'not_found', message: 'Job not found', retryable: false },
+    });
+    resolveSource.mockRejectedValueOnce(new MediaError('source_timeout', 'Timed out', true));
+    const timeout = (
+      await (await mcp('tools/call', { name: 'media_resolve', arguments: { source } })).json()
+    ).result;
+    expect(timeout.content[0].text).toBe('source_timeout: Timed out');
+    expect(JSON.parse(timeout.content[1].text).error.retryable).toBe(true);
+    // Routine service-classified failures are not server errors.
+    expect(report).not.toHaveBeenCalled();
     resolveSource.mockRejectedValueOnce(new Error('provider password'));
     const failed = await mcp('tools/call', { name: 'media_resolve', arguments: { source } });
-    expect((await failed.json()).result.content[0].text).toBe(
-      'Request failed validation or processing',
-    );
+    const failedValue = await failed.json();
+    expect(failedValue.result.content[0].text).toBe('internal_error: Unexpected server error');
+    expect(JSON.stringify(failedValue)).not.toContain('password');
+    expect(report).toHaveBeenCalledOnce();
+  });
+
+  it('dispatches as the authenticated owner and reports schema failures as invalid_input', async () => {
+    const dispatch = vi.fn(async () => {
+      throw new z.ZodError([{ code: 'custom', path: ['fileName'], message: 'Required', input: 1 }]);
+    });
+    const handler = createMediaMcpHandler(dispatch, report);
+    try {
+      const response = await handler.fetch(
+        new Request(`${publicUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2026-07-28',
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'media_upload',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'media_upload',
+              arguments: { fileName: 'a.wav', data: 'YWJj' },
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+            },
+          }),
+        }),
+        {
+          authInfo: {
+            token: 'verified',
+            clientId: 'media-client',
+            scopes: ['media:write'],
+            extra: { ownerId: 'second-owner' },
+          },
+        },
+      );
+      const value = await response.json();
+      expect(dispatch).toHaveBeenCalledWith('second-owner', ['media:write'], 'upload', {
+        fileName: 'a.wav',
+        data: 'YWJj',
+      });
+      expect(JSON.parse(value.result.content[1].text).error).toMatchObject({
+        code: 'invalid_input',
+        retryable: false,
+        issues: [{ path: ['fileName'], message: 'Required' }],
+      });
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      await handler.close();
+    }
   });
 });

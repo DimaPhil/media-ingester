@@ -16,8 +16,13 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 
 - `MEDIA_WORKER_IDLE_POLL_MS` (default `1800000`, 30 minutes; 1000 to 86400000): fallback claim that recovers jobs whose lease expired without a process restart and jobs queued by another process. A job interrupted by a restart or deploy resumes about a minute after startup, once its lease expires. Values below five minutes keep a Neon compute awake.
 - `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry and auth pruning.
+- `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
+- `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
+- `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
-An open, visible `/admin` page refreshes every 4 seconds and keeps the compute awake while it is shown; close it or switch tabs when finished. Docker's `/healthz` check does not query the database.
+At startup the server removes attempt workspaces whose lease no process holds (judged by the database clock), direct resolve and download workspaces older than ten minutes, its container's subscription temporary directories and this host's stale subscription credential locks. Run one API process per container and credential home. A subscription lock left by a container with another host name, such as a 1.6.1 container killed during a subscription call, fails subscription jobs with `subscription_lock_stale` until you confirm no other server uses that credential home and remove its `.media-subscription.lock` directory. The image pins yt-dlp; rebuild deliberately to upgrade it.
+
+An open, visible `/admin` page refreshes every 4 seconds while jobs are running or queued and about every 30 seconds otherwise, and stops while hidden; a visible tab still keeps the compute awake, so close it or switch tabs when finished. Docker's `/healthz` check does not query the database.
 
 ## Check the routes
 
@@ -57,6 +62,8 @@ The proxy operator supplies a shared secret. In the proxy's protected environmen
 
 Recreate the affected services after changing their environment. Verify that a protected route such as `/me` returns 401 without credentials and 200 with the intended bearer. Discard response bodies and keep tokens out of commands, logs and chat.
 
+Proxy failures that only the operator can fix fail Telegram jobs at once with `source_not_configured` instead of being retried: a rejected `TELEGRAM_PROXY_TOKEN` (401), a revoked or expired proxy Telegram session (503 `telegram-auth-required`; run `telegram-proxy-auth` on the proxy and restart it) and a frozen account (403 `account-frozen`). Fix the proxy, then retry the job. A proxy 429 waits for its `Retry-After`, up to one minute per retry. Recognizing the problem types needs a proxy release that includes [telegram-proxy-api#9](https://github.com/DimaPhil/telegram-proxy-api/pull/9); an older proxy's failures are retried as unavailable.
+
 ## Start the service
 
 For Neon, link the desired project and branch with `neon init` and run `neon deploy` from the repository root. The [Neon policy](../neon.ts) uses Postgres. Transfer the pulled `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the service environment over SSH. The API uses the pooled connection and the explicit migration command prefers the direct connection. Keep both URLs out of Git.
@@ -85,4 +92,6 @@ Each failed attempt writes one JSON line to the container log, without content, 
 docker compose logs api --since 24h | grep '"event":"job_failed"'
 ```
 
-A line carries `jobId`, `code`, `retryable`, `errorName`, the service's own message for known errors, and details such as `stage`, `attempt`, `provider`, `model`, `chunkIndex`, `chunkStartMs`, `chunkEndMs`, `finishReason`, `promptTokens`, `outputTokens`, `httpStatus`, `parseErrorPosition` and `calls`. The same code and details appear in the job's `error` for API, MCP and CLI callers.
+Worker, maintenance and request failures log `worker_failed`, `maintenance_failed` and `request_failed` lines with `errorName`, an optional `errorCode`, and `code`, `message` and `retryable` for the service's own errors.
+
+A line carries `jobId`, `code`, `retryable`, `errorName`, an optional system or driver `errorCode` such as `ECONNRESET` or `ENOSPC`, the service's own message for known errors, and details such as `stage`, `attempt`, `provider`, `model`, `chunkIndex`, `chunkStartMs`, `chunkEndMs`, `finishReason`, `promptTokens`, `outputTokens`, `httpStatus`, `parseErrorPosition` and `calls`. The same code and details appear in the job's `error` for API, MCP and CLI callers.

@@ -12,7 +12,7 @@ import {
   processedMediaSummarySchema,
 } from './media.js';
 
-export const RELEASE_VERSION = '1.6.1';
+export const RELEASE_VERSION = '1.7.0';
 export const API_VERSION = 'v1';
 export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
@@ -99,10 +99,14 @@ export const operations = {
     input: z
       .object({
         fileName: z.string().min(1).max(255),
-        data: z.string().max(Math.ceil(MAX_INLINE_MEDIA_BYTES / 3) * 4),
+        // Padded base64 of 1 byte to 32 MiB.
+        data: z
+          .string()
+          .min(4)
+          .max(Math.ceil(MAX_INLINE_MEDIA_BYTES / 3) * 4),
       })
       .strict(),
-    output: z.object({ source: remoteSourceSchema, size: z.number().int().nonnegative() }),
+    output: z.object({ source: remoteSourceSchema, size: z.number().int().positive() }),
   },
   download: {
     method: 'POST',

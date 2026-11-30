@@ -6,7 +6,6 @@ export class ClaudeCodeProvider extends SubscriptionProvider {
   static readonly capabilities = {
     transcription: false,
     understanding: true,
-    nativeVideo: false,
   } as const;
 
   constructor(options?: SubscriptionUnderstandingOptions, understandingModel = 'sonnet') {

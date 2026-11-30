@@ -8,9 +8,12 @@ const mocks = vi.hoisted(() => ({
   peer: undefined as any,
   socket: undefined as any,
   release: vi.fn(async () => {}),
+  // A plain function: a spy observes returned promises and would hide an unhandled rejection.
+  plainRelease: undefined as (() => Promise<void>) | undefined,
 }));
-vi.mock('../src/subscription-runtime.js', () => ({
-  acquireCredentialLock: async () => mocks.release,
+vi.mock('../src/subscription-runtime.js', async (original) => ({
+  ...(await original<typeof import('../src/subscription-runtime.js')>()),
+  acquireCredentialLock: async () => mocks.plainRelease ?? mocks.release,
   subscriptionEnvironment: () => ({ PATH: '/bin' }),
   runSubscriptionProcess: mocks.run,
 }));
@@ -317,14 +320,167 @@ describe('Codex realtime lifecycle', () => {
       { signal: new AbortController().signal } as any,
       options,
     );
-    const rejected = expect(missing).rejects.toThrow('empty audio transcript');
+    // A turn without final text keeps the session waiting, then fails retryable.
+    const rejected = expect(missing).rejects.toMatchObject({
+      code: 'subscription_timeout',
+      retryable: true,
+      details: { speechTurns: 1, finalizedTurns: 0 },
+    });
     await started(heard);
     vi.useFakeTimers();
     mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} })));
     heard[1].emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(5100 + 59_000);
+    expect(mocks.peer.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1100);
+    vi.useRealTimers();
+    await rejected;
+  });
+  it('waits for the final text of every opened speech turn before resolving', async () => {
+    const children = fixture();
+    let settled = false;
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    ).finally(() => {
+      settled = true;
+    });
+    await started(children);
+    vi.useFakeTimers();
+    const turn = Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} }));
+    mocks.peer.receive(turn);
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'First.', 0, 400))));
+    mocks.peer.receive(turn);
+    children[1].emit('exit', 0);
+    // The quiet window has long passed, but the second turn has no final text yet.
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(settled).toBe(false);
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('b', ' Second.', 500, 900))));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1100);
+    vi.useRealTimers();
+    expect(await pending).toMatchObject({ text: 'First. Second.' });
+  });
+  it('keeps finalized text when an extra turn never produces input text', async () => {
+    const children = fixture();
+    let settled = false;
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    ).finally(() => {
+      settled = true;
+    });
+    await started(children);
+    vi.useFakeTimers();
+    const turn = Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} }));
+    mocks.peer.receive(turn);
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Only words.', 0, 400))));
+    // An assistant turn or a false start: no input transcript ever follows it.
+    mocks.peer.receive(turn);
+    children[1].emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1200);
+    vi.useRealTimers();
+    expect(await pending).toMatchObject({ text: 'Only words.' });
+  });
+  it('does not complete while the peer is disconnected', async () => {
+    const children = fixture();
+    let settled = false;
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    ).finally(() => {
+      settled = true;
+    });
+    await started(children);
+    vi.useFakeTimers();
+    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} })));
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Before.', 0, 400))));
+    children[1].emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(1000);
+    mocks.peer.connected('disconnected');
+    // The quiet window passes inside the disconnect grace; silence here is not quiet.
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(settled).toBe(false);
+    mocks.peer.connected('connected');
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('b', ' After.', 500, 900))));
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.useRealTimers();
+    expect(await pending).toMatchObject({ text: 'Before. After.' });
+  });
+  it('lets a disconnected peer recover briefly, then fails retryable', async () => {
+    const children = fixture();
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    );
+    await started(children);
+    vi.useFakeTimers();
+    mocks.peer.connected('disconnected');
+    await vi.advanceTimersByTimeAsync(4000);
+    mocks.peer.connected('connected');
+    await vi.advanceTimersByTimeAsync(2000);
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Hello'))));
+    mocks.peer.connected('disconnected');
+    const rejected = expect(pending).rejects.toMatchObject({
+      code: 'subscription_unavailable',
+      retryable: true,
+    });
     await vi.advanceTimersByTimeAsync(5100);
     vi.useRealTimers();
     await rejected;
+    expect(children).toHaveLength(2);
+  });
+  it('reports the operation deadline as a timeout, not a cancellation', async () => {
+    const children = fixture();
+    // The caller's deadline arrives as a timeout reason on the context signal.
+    const timed = transcribeCodexAudio(
+      artifact,
+      { signal: AbortSignal.timeout(300) } as any,
+      options,
+    );
+    const assertion = expect(timed).rejects.toMatchObject({
+      code: 'subscription_timeout',
+      retryable: true,
+      message: 'Codex audio exceeded its deadline',
+    });
+    await started(children);
+    await assertion;
+  });
+  it('turns protocol failures into specific service errors', async () => {
+    const children = fixture();
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    );
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'subscription_invalid_output',
+      retryable: true,
+      message: 'Codex sent an unreadable event',
+    });
+    await started(children);
+    mocks.peer.receive(Buffer.from('{not json'));
+    await assertion;
+    const next = fixture();
+    const errored = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    );
+    const failed = expect(errored).rejects.toMatchObject({
+      code: 'subscription_unavailable',
+      retryable: true,
+    });
+    await started(next);
+    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'error' })));
+    await failed;
   });
   it('rejects incompatible versions and oversized clips before network setup', async () => {
     fixture();
@@ -341,5 +497,27 @@ describe('Codex realtime lifecycle', () => {
       transcribeCodexAudio(artifact, { signal: new AbortController().signal } as any, options),
     ).rejects.toThrow('60000');
     expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+  it('uses the canonical clip duration and survives a failing early lock release', async () => {
+    const children = fixture();
+    // Each call rejects anew, so a release without a handler would be an unhandled rejection.
+    let releases = 0;
+    mocks.plainRelease = () => (releases++, Promise.reject(new Error('lock volume')));
+    const pending = transcribeCodexAudio(
+      { ...artifact, durationMs: 60_000 },
+      { signal: new AbortController().signal } as any,
+      options,
+    );
+    const rejected = expect(pending).rejects.toThrow('lock volume');
+    await started(children);
+    vi.useFakeTimers();
+    children[1].emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(5100);
+    vi.useRealTimers();
+    await rejected;
+    mocks.plainRelease = undefined;
+    expect(releases).toBe(2);
+    // A clip at exactly 60 s is not re-probed, so encoder padding cannot push it over the limit.
+    expect(mocks.run.mock.calls.map(([binary]) => binary)).not.toContain('ffprobe');
   });
 });

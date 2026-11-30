@@ -210,6 +210,22 @@ describe('CLI contract', () => {
     await expect((await runner()).run(['upload', '/unused', '--input', '{}'])).rejects.toThrow(
       'not both',
     );
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+    const empty = join(cli.home, 'empty.wav');
+    await writeFile(empty, '');
+    await expect(cli.run(['upload', empty])).rejects.toThrow('nonempty');
+    await expect(cli.run(['transcribe', empty])).rejects.toThrow('nonempty');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it('reads an optional request timeout override and rejects malformed values', async () => {
+    const env = { HOME: '/nonexistent', MEDIA_API_URL: 'https://a.example', MEDIA_API_TOKEN: 't' };
+    expect(await loadConfig(env)).not.toHaveProperty('timeoutMs');
+    expect((await loadConfig({ ...env, MEDIA_API_TIMEOUT_MS: '600000' })).timeoutMs).toBe(600000);
+    for (const value of ['0', '-5', '1.5', '10s'])
+      await expect(loadConfig({ ...env, MEDIA_API_TIMEOUT_MS: value })).rejects.toThrow(
+        'MEDIA_API_TIMEOUT_MS',
+      );
   });
   it('bundled skill JSON examples validate against the authoritative catalog', async () => {
     const skill = await readFile(
@@ -295,7 +311,20 @@ describe('agent-facing CLI output', () => {
             { status: 404 },
           ),
         )
-        .mockResolvedValueOnce(Response.json({ error: { code: 'BAD CODE' } }, { status: 401 })),
+        .mockResolvedValueOnce(Response.json({ error: { code: 'BAD CODE' } }, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ version: RELEASE_VERSION, contractHash }))
+        .mockResolvedValueOnce(
+          Response.json(
+            {
+              error: {
+                code: 'provider_not_configured',
+                message: 'Set OPENAI_API_KEY <script>',
+                retryable: false,
+              },
+            },
+            { status: 503 },
+          ),
+        ),
     );
     const missing = await exec(['get', id]);
     expect(missing.code).toBe(1);
@@ -310,6 +339,53 @@ describe('agent-facing CLI output', () => {
       help: [expect.stringContaining('media setup')],
     });
     expect(missing.out + denied.out).not.toContain('not-printed');
+    // A configuration failure gets a local explanation, the server's retry verdict and a step.
+    const unconfigured = await exec(['transcribe', 'https://example.com/a.mp3']);
+    expect(JSON.parse(unconfigured.out)).toEqual({
+      error: {
+        code: 'provider_not_configured',
+        message: expect.stringContaining('not configured for this provider'),
+        retryable: false,
+        details: { httpStatus: 503 },
+      },
+      help: [expect.stringContaining('media transcribe --provider <another>')],
+    });
+    expect(unconfigured.out).not.toContain('<script>');
+  });
+
+  it('suggests schema help that exists for the invoked command', async () => {
+    const rejected = () =>
+      Response.json({ error: { code: 'invalid_input', message: 'x' } }, { status: 400 });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ version: RELEASE_VERSION, contractHash }))
+        .mockResolvedValueOnce(rejected())
+        .mockResolvedValueOnce(rejected()),
+    );
+    const transcribe = await exec(['transcribe', 'https://example.com/a.mp3']);
+    expect(transcribe.code).toBe(2);
+    expect(JSON.parse(transcribe.out).help).toEqual([
+      'media transcribe --help',
+      'media schema submit  # the request it queues',
+    ]);
+    const get = await exec(['get', id]);
+    expect(JSON.parse(get.out).help).toEqual(['media schema get']);
+  });
+
+  it('reports a request timeout with its own code and next steps', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError')),
+    );
+    const timedOut = await exec(['get', id], { MEDIA_API_TIMEOUT_MS: '1000' });
+    expect(timedOut.code).toBe(1);
+    const value = JSON.parse(timedOut.out);
+    expect(value.error).toMatchObject({ code: 'timeout', message: expect.stringContaining('1 s') });
+    expect(value.help[1]).toContain('MEDIA_API_TIMEOUT_MS');
   });
 
   it('adds help commands rendered from next steps to job views', async () => {

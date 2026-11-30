@@ -11,8 +11,11 @@ import type {
   SubscriptionUnderstandingOptions,
 } from './reasoner.js';
 
+const details = { provider: 'codex' };
+
 export class CodexReasoner implements SubscriptionReasoner {
   readonly provider = 'codex';
+  readonly homeSetting = 'MEDIA_CODEX_HOME';
   credentialHome(options: SubscriptionUnderstandingOptions) {
     return options.codexHome;
   }
@@ -67,8 +70,31 @@ export class CodexReasoner implements SubscriptionReasoner {
         input: prompt,
       },
     );
-    if ((await stat(outputPath)).size > 4 * 1024 * 1024)
+    const size = (await stat(outputPath).catch(() => null))?.size;
+    if (size === undefined)
+      throw new MediaError(
+        'subscription_invalid_output',
+        'Codex wrote no structured response',
+        true,
+        details,
+      );
+    if (size > 4 * 1024 * 1024)
       throw new MediaError('subscription_output_too_large', 'Structured response exceeds 4 MiB');
-    return JSON.parse(await readFile(outputPath, 'utf8'));
+    const text = await readFile(outputPath, 'utf8');
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      const position = /position (\d+)/.exec(error instanceof Error ? error.message : '')?.[1];
+      throw new MediaError(
+        'subscription_invalid_output',
+        'Codex returned a structured response that is not valid JSON',
+        true,
+        {
+          ...details,
+          outputChars: text.length,
+          ...(position ? { parseErrorPosition: Number(position) } : {}),
+        },
+      );
+    }
   }
 }

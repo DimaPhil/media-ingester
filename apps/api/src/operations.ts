@@ -29,8 +29,33 @@ export interface OperationDependencies {
   };
 }
 
+const DIRECT_SOURCE_TIMEOUT_MS = 120_000;
+
 function sourceContext(ownerId: string): AdapterContext {
-  return { ownerId, jobId: randomUUID(), attempt: 0, signal: AbortSignal.timeout(120000) };
+  return {
+    ownerId,
+    jobId: randomUUID(),
+    attempt: 0,
+    signal: AbortSignal.timeout(DIRECT_SOURCE_TIMEOUT_MS),
+  };
+}
+
+/**
+ * Runs a direct source call under its request deadline. The deadline is this signal's only
+ * abort, so any failure after it fired is the deadline, reported like a source deadline.
+ */
+async function direct<T>(context: AdapterContext, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (!context.signal.aborted) throw error;
+    throw new MediaError(
+      'source_timeout',
+      `Source did not finish within ${DIRECT_SOURCE_TIMEOUT_MS / 1000} s`,
+      true,
+      { timeoutMs: DIRECT_SOURCE_TIMEOUT_MS },
+    );
+  }
 }
 
 export type OperationDispatcher = ReturnType<typeof createDispatcher>;
@@ -77,29 +102,34 @@ export function createDispatcher(options: OperationDependencies) {
         break;
       }
       case 'resolve': {
+        const { source } = operations.resolve.input.parse(input);
         const context = sourceContext(ownerId);
-        output = await options.sources.resolve(
-          operations.resolve.input.parse(input).source,
-          context,
-        );
+        output = await direct(context, () => options.sources.resolve(source, context));
         break;
       }
       case 'download': {
         const { source } = operations.download.input.parse(input);
         const context = sourceContext(ownerId);
         try {
-          const resolved = await options.sources.resolve(source, context);
-          const artifact = await options.sources.materialize(resolved, context);
-          const bytes = await options.files.readArtifact(
-            artifact,
-            MAX_INLINE_MEDIA_BYTES,
-            context.signal,
-          );
-          output = {
-            fileName: artifact.fileName,
-            data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
-            mimeType: artifact.mimeType,
-          };
+          output = await direct(context, async () => {
+            const resolved = await options.sources.resolve(source, context);
+            // Stop the transfer at the inline cap instead of fetching the server download limit.
+            const artifact = await options.sources.materialize(resolved, context, {
+              maxBytes: MAX_INLINE_MEDIA_BYTES,
+            });
+            const bytes = await options.files.readArtifact(
+              artifact,
+              MAX_INLINE_MEDIA_BYTES,
+              context.signal,
+            );
+            return {
+              fileName: artifact.fileName,
+              data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+                'base64',
+              ),
+              mimeType: artifact.mimeType,
+            };
+          });
         } finally {
           await options.media.cleanup(context);
         }

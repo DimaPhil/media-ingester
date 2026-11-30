@@ -1,6 +1,6 @@
 import { CommanderError, type Command } from 'commander';
 import { MediaClientError } from '@media-ingest/client';
-import type { NextStep } from '@media-ingest/contracts';
+import { operationIds, type NextStep } from '@media-ingest/contracts';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 
@@ -10,7 +10,12 @@ export class UsageError extends Error {
 }
 
 export interface ErrorEnvelope {
-  error: { code: string; message: string; details?: Record<string, string | number> };
+  error: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    details?: Record<string, string | number>;
+  };
   help?: string[];
 }
 
@@ -78,13 +83,28 @@ function usage(error: CommanderError, program: Command, argv: string[]): ErrorEn
   };
 }
 
+/** Schema help for the invoked command; only catalog operation IDs have a schema of their own. */
+function inputHelp(command?: string): string[] {
+  if (command && operationIds.includes(command as never)) return [`media schema ${command}`];
+  if (command === 'transcribe' || command === 'understand')
+    return [`media ${command} --help`, 'media schema submit  # the request it queues'];
+  return [command ? `media ${command} --help` : 'media schema'];
+}
+
 const clientHelp: Record<string, (operation?: string) => string[]> = {
   contract_mismatch: () => [
     'media info  # compare the server version with media --version, then install the matching CLI',
   ],
   network_error: () => ['media info  # check MEDIA_API_URL, network and server availability'],
-  invalid_input: (operation) => [`media schema ${operation ?? '<operation>'}`],
+  timeout: () => [
+    'media list  # the server may have accepted the request; check before resending',
+    'MEDIA_API_TIMEOUT_MS=600000 media <command>  # allow more time on a slow connection',
+  ],
+  invalid_input: inputHelp,
   not_found: () => ['media list  # find the job ID'],
+  provider_not_configured: (operation) => [
+    `media ${operation ?? '<command>'} --provider <another>  # or ask the operator for the server's missing setting`,
+  ],
 };
 
 /**
@@ -135,6 +155,7 @@ export function describeCliError(
         error: {
           code,
           message: error.message,
+          ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
           ...(error.status ? { details: { httpStatus: error.status } } : {}),
         },
         ...(help.length ? { help } : {}),

@@ -12,14 +12,16 @@ import { LeaseLostError, MediaError } from './errors.js';
 import type {
   Chunk,
   ChunkOutput,
+  Finalization,
   JobRecord,
   JobRepository,
+  JobSnapshot,
   Lease,
   ListJobs,
   ResultLookup,
 } from './ports.js';
 import { makeProcessedMedia, summarizeProcessedMedia } from './history.js';
-import type { RunningStage } from './job-view.js';
+import { jobSnapshot, type RunningStage } from './job-view.js';
 
 /** Reference implementation: mutations run synchronously before their promises resolve. */
 export class MemoryJobRepository implements JobRepository {
@@ -45,17 +47,18 @@ export class MemoryJobRepository implements JobRepository {
     return structuredClone(job);
   }
 
-  async get(ownerId: string, id: string): Promise<JobRecord | null> {
+  async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
     const job = this.jobs.get(id);
-    return job?.ownerId === ownerId ? structuredClone(job) : null;
+    return job?.ownerId === ownerId ? structuredClone(jobSnapshot(job)) : null;
   }
 
-  async list(ownerId: string, input: ListJobs): Promise<JobRecord[]> {
+  async list(ownerId: string, input: ListJobs): Promise<JobSnapshot[]> {
     return structuredClone(
       [...this.jobs.values()]
         .filter((job) => job.ownerId === ownerId && (!input.status || job.status === input.status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-        .slice(0, input.limit),
+        .slice(0, input.limit)
+        .map(jobSnapshot),
     );
   }
 
@@ -69,6 +72,8 @@ export class MemoryJobRepository implements JobRepository {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
     if (!job) return null;
     const token = randomUUID();
+    // Reclaiming a running job means its previous attempt ended without a terminal write.
+    if (job.status === 'running') job.interruptedAttempts = (job.interruptedAttempts ?? 0) + 1;
     Object.assign(job, {
       status: 'running',
       stage: 'resolving',
@@ -143,7 +148,7 @@ export class MemoryJobRepository implements JobRepository {
     });
   }
 
-  private fenced(id: string, token: string, now: number): JobRecord {
+  private leased(id: string, token: string, now: number): JobRecord {
     const job = this.jobs.get(id);
     if (
       !job ||
@@ -152,12 +157,17 @@ export class MemoryJobRepository implements JobRepository {
       (job.leaseExpiresAt ?? 0) <= now
     )
       throw new LeaseLostError();
+    return job;
+  }
+
+  private fenced(id: string, token: string, now: number): JobRecord {
+    const job = this.leased(id, token, now);
     job.updatedAt = new Date(now).toISOString();
     return job;
   }
 
   async heartbeat(id: string, token: string, now: number, leaseMs: number): Promise<void> {
-    this.fenced(id, token, now).leaseExpiresAt = now + leaseMs;
+    this.leased(id, token, now).leaseExpiresAt = now + leaseMs;
   }
 
   async saveStage(id: string, token: string, stage: RunningStage, now: number): Promise<void> {
@@ -179,6 +189,7 @@ export class MemoryJobRepository implements JobRepository {
       );
     if (job.plan !== null && !isDeepStrictEqual(job.plan, plan))
       throw new MediaError('plan_changed', 'Chunk plan changed since it was saved');
+    if (job.plan === null) job.interruptedAttempts = 0;
     job.plan = structuredClone(plan);
     job.sourceFingerprint = sourceFingerprint;
     job.totalChunks = plan.length;
@@ -195,8 +206,20 @@ export class MemoryJobRepository implements JobRepository {
     const job = this.fenced(id, token, now);
     if (!job.plan?.some((chunk) => chunk.index === index))
       throw new MediaError('invalid_chunk', 'Chunk does not belong to the saved plan');
+    if (!job.chunks[String(index)]) job.interruptedAttempts = 0;
     job.chunks[String(index)] = structuredClone(output);
     job.completedChunks = Object.keys(job.chunks).length;
+  }
+
+  async saveFinalization(
+    id: string,
+    token: string,
+    finalization: Finalization,
+    now: number,
+  ): Promise<void> {
+    const job = this.fenced(id, token, now);
+    job.finalization = structuredClone(finalization);
+    job.interruptedAttempts = 0;
   }
 
   async complete(
@@ -231,7 +254,7 @@ export class MemoryJobRepository implements JobRepository {
     });
   }
 
-  async retry(ownerId: string, id: string, now: number): Promise<JobRecord> {
+  async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
     const job = this.jobs.get(id);
     if (!job || job.ownerId !== ownerId) throw new MediaError('not_found', 'Job not found');
     if (job.status !== 'failed')
@@ -240,8 +263,12 @@ export class MemoryJobRepository implements JobRepository {
       status: 'queued',
       stage: 'queued',
       error: null,
+      result: null,
+      interruptedAttempts: 0,
+      leaseToken: null,
+      leaseExpiresAt: null,
       updatedAt: new Date(now).toISOString(),
     });
-    return structuredClone(job);
+    return structuredClone(jobSnapshot(job));
   }
 }

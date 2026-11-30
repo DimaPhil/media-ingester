@@ -1,6 +1,9 @@
 services:
   api:
     build: .
+    # A stable hostname lets startup recognize credential locks left by an earlier container.
+    # Never run a second replica on the same credential volumes: it would share this hostname.
+    hostname: media-ingest
     restart: unless-stopped
     env_file: .env
     environment:

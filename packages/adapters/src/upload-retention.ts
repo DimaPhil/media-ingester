@@ -20,6 +20,23 @@ function eligible(sql: Sql | TransactionSql) {
   )`;
 }
 
+/**
+ * Pending upload removals failed and will be retried. Carries the system error code and class of
+ * the first failure, never its message, which names the owner's upload path.
+ */
+export class UploadCleanupError extends Error {
+  constructor(
+    readonly failures: number,
+    readonly code: string | undefined,
+    readonly causeName: string,
+  ) {
+    super(
+      `Upload cleanup failed for ${failures} upload(s)${code ? ` (${code})` : ''}; pending removals will be retried`,
+    );
+    this.name = 'UploadCleanupError';
+  }
+}
+
 /** Coordinates consumers of an owner-scoped upload across API processes sharing a volume. */
 export class PostgresUploadRetention {
   constructor(
@@ -92,7 +109,8 @@ export class PostgresUploadRetention {
       SELECT owner_id, upload_id FROM media_v1.upload_retention r WHERE ${eligible(this.sql)}
       ORDER BY next_attempt_at, owner_id, upload_id LIMIT ${limit}`;
     let removed = 0;
-    let failed = false;
+    let failures = 0;
+    let firstFailure: unknown;
     for (const { owner_id: ownerId, upload_id: id } of candidates) {
       // The eligibility query needs a fresh snapshot after acquiring the lock, even if the
       // database's default transaction isolation is REPEATABLE READ.
@@ -104,7 +122,8 @@ export class PostgresUploadRetention {
         if (!current) return 'skipped';
         try {
           await this.files.removeUpload(ownerId, id);
-        } catch {
+        } catch (error) {
+          firstFailure ??= error;
           await tx`UPDATE media_v1.upload_retention SET next_attempt_at = clock_timestamp() + interval '30 seconds'
             WHERE owner_id = ${ownerId} AND upload_id = ${id}`;
           return 'failed';
@@ -113,9 +132,19 @@ export class PostgresUploadRetention {
         return 'removed';
       });
       if (outcome === 'removed') removed++;
-      if (outcome === 'failed') failed = true;
+      if (outcome === 'failed') failures++;
     }
-    if (failed) throw new Error('Upload cleanup failed; pending removals will be retried');
+    if (failures) {
+      const code =
+        firstFailure && typeof firstFailure === 'object' && 'code' in firstFailure
+          ? firstFailure.code
+          : undefined;
+      throw new UploadCleanupError(
+        failures,
+        typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? code : undefined,
+        firstFailure instanceof Error ? firstFailure.name : 'UnknownError',
+      );
+    }
     return removed;
   }
 }

@@ -22,7 +22,6 @@ export class GoogleSpeechProvider extends ApiProvider {
   static readonly capabilities = {
     transcription: true,
     understanding: false,
-    nativeVideo: false,
   } as const;
 
   constructor(
@@ -36,6 +35,12 @@ export class GoogleSpeechProvider extends ApiProvider {
     return this.options.model ?? 'chirp_3';
   }
 
+  protected missingSetting(): string | undefined {
+    return this.options.googleRecognizer || this.options.googleProject
+      ? undefined
+      : 'GOOGLE_PROJECT_ID';
+  }
+
   override chunkDurationMs(): number {
     return 55_000;
   }
@@ -46,7 +51,10 @@ export class GoogleSpeechProvider extends ApiProvider {
     context: AdapterContext,
   ): Promise<ChunkOutput> {
     if (request.kind !== 'transcription')
-      throw new MediaError('invalid_request', 'Understanding requires Gemini');
+      throw new MediaError(
+        'invalid_request',
+        'Google Speech transcribes only; use google-gemini, codex or claude-code for understanding',
+      );
     const model = this.resolveModel(request);
     const options = this.options;
     if ((await stat(artifact.uri)).size > 10 * 1024 * 1024)
@@ -58,15 +66,15 @@ export class GoogleSpeechProvider extends ApiProvider {
       );
     const recognizer =
       options.googleRecognizer ??
-      `projects/${key(options.googleProject, 'GOOGLE_CLOUD_PROJECT')}/locations/global/recognizers/_`;
+      `projects/${key(options.googleProject, 'GOOGLE_PROJECT_ID')}/locations/global/recognizers/_`;
     if (!/^projects\/[\w-]+\/locations\/[\w-]+\/recognizers\/[\w-]+$/.test(recognizer))
       throw new MediaError('invalid_configuration', 'Invalid Google Speech recognizer');
     const location = recognizer.split('/')[3]!;
     const host =
       location === 'global' ? 'speech.googleapis.com' : `${location}-speech.googleapis.com`;
-    const token = await googleAccessToken(options.googleCredentials);
     const content = (await readFile(artifact.uri)).toString('base64');
     const payload = (await this.withDeadline(context, async (signal) => {
+      const token = await googleAccessToken(options.googleCredentials, { signal });
       const response = await checked(
         `https://${host}/v2/${recognizer}:recognize`,
         {

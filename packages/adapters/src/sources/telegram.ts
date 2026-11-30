@@ -1,7 +1,13 @@
 import { MediaError, type AdapterContext } from '@media-ingest/sdk';
 import type { Source, ResolvedSource } from '@media-ingest/contracts';
 import { safeName } from '../files.js';
-import { sourceUrl, checkedFetch, saveResponse } from './service-http.js';
+import {
+  sourceUrl,
+  checkedFetch,
+  saveResponse,
+  serviceJson,
+  type ProblemClassifier,
+} from './service-http.js';
 import { DownloadSource, type DownloadOptions, type DownloadTarget } from './download.js';
 
 export function telegramReference(uri: string): { chat: string; message: number } {
@@ -36,6 +42,37 @@ interface TelegramMediaItem {
   mime_type?: string;
 }
 
+const service = 'Telegram proxy';
+
+/**
+ * Proxy failures only the server owner can fix. Each fails every Telegram job alike, so they are
+ * not retried and name the fix instead of suggesting another source.
+ */
+const proxyProblem: ProblemClassifier = (status, type) => {
+  if (status === 401)
+    return new MediaError(
+      'source_not_configured',
+      'Telegram proxy rejected the server token; check TELEGRAM_PROXY_TOKEN',
+      false,
+      { setting: 'TELEGRAM_PROXY_TOKEN', httpStatus: status },
+    );
+  const problem = type?.split('/').pop();
+  if (problem === 'telegram-auth-required')
+    return new MediaError(
+      'source_not_configured',
+      "Telegram proxy's Telegram session was revoked or expired; re-authenticate it on the proxy server",
+      false,
+      { reason: problem, httpStatus: status },
+    );
+  if (problem === 'account-frozen')
+    return new MediaError(
+      'source_not_configured',
+      "Telegram restricted the proxy's account; resolve it in Telegram before retrying",
+      false,
+      { reason: problem, httpStatus: status },
+    );
+  return undefined;
+};
 const mediaMime = /^(audio|video|image)\/[\w.+-]+$/i;
 const defaultMime: Record<string, string | undefined> = {
   voice: 'audio/ogg',
@@ -58,7 +95,12 @@ function selectMedia(items: TelegramMediaItem[] | undefined, message: number): T
       )
     : [];
   if (matches.length !== 1)
-    throw new Error('Telegram post must contain exactly one supported media item');
+    throw new MediaError(
+      'invalid_source',
+      'Telegram post must contain exactly one supported media item',
+      false,
+      { mediaItems: matches.length },
+    );
   return matches[0]!;
 }
 
@@ -72,10 +114,17 @@ export class TelegramSource extends DownloadSource {
     super(options);
   }
   private telegramUrl(path: string): string {
-    if (!this.baseUrl) throw new Error('Telegram source requires TELEGRAM_PROXY_URL');
-    const base = new URL(this.baseUrl);
+    const notConfigured = (message: string) =>
+      new MediaError('source_not_configured', message, false, { setting: 'TELEGRAM_PROXY_URL' });
+    if (!this.baseUrl) throw notConfigured('Telegram source requires TELEGRAM_PROXY_URL');
+    let base: URL;
+    try {
+      base = new URL(this.baseUrl);
+    } catch {
+      throw notConfigured('Invalid Telegram proxy configuration');
+    }
     if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password)
-      throw new Error('Invalid Telegram proxy configuration');
+      throw notConfigured('Invalid Telegram proxy configuration');
     return `${base.href.replace(/\/$/, '')}${path}`;
   }
   private telegramHeaders(): Record<string, string> {
@@ -84,29 +133,39 @@ export class TelegramSource extends DownloadSource {
   protected async resolveSource(source: Source, { signal }: AdapterContext) {
     const { chat, message } = telegramReference(source.uri);
     const headers = this.telegramHeaders();
-    let chatId = chat;
+    let chatId: unknown = chat;
     if (chat.startsWith('@')) {
       const response = await checkedFetch(
         this.telegramUrl(`/resolve?value=${encodeURIComponent(chat)}`),
         { signal, headers },
+        service,
+        proxyProblem,
       );
-      const data = await response.json();
+      const data = await serviceJson<{ data?: { peer?: { id?: unknown } } }>(
+        response,
+        service,
+        signal,
+      );
       chatId = data?.data?.peer?.id;
     }
     if (typeof chatId !== 'string' || !/^-?[1-9]\d*$/.test(chatId))
-      throw new Error('Telegram chat was not resolved');
+      throw new MediaError('source_not_found', 'Telegram chat was not resolved');
     const manifest = await checkedFetch(
       this.telegramUrl(`/chats/${chatId}/messages/${message}/media?include_album=false`),
       { signal, headers },
+      service,
+      proxyProblem,
     );
-    const media = (await manifest.json()) as { data?: TelegramMediaItem[] };
-    const item = selectMedia(media.data, message);
+    const media = await serviceJson<{ data?: TelegramMediaItem[] }>(manifest, service, signal);
+    const item = selectMedia(media?.data, message);
     const mimeType = mediaMime.test(item.mime_type ?? '') ? item.mime_type : defaultMime[item.kind];
     return {
       source,
       fileName: safeName(item.file_name || `telegram-${item.kind}`),
       ...(mimeType ? { mimeType } : {}),
-      metadata: { chatId, message, mediaId: item.media_id },
+      // Proxy item IDs (<message>:<n>) repeat across chats, so the reusable identity names the
+      // chat. Results saved under a bare item ID therefore never match a new lookup.
+      metadata: { chatId, message, itemId: item.media_id, mediaId: `${chatId}:${item.media_id}` },
     };
   }
   protected async download(
@@ -114,20 +173,22 @@ export class TelegramSource extends DownloadSource {
     { signal }: AdapterContext,
     target: DownloadTarget,
   ) {
-    const { chatId, message, mediaId } = resolved.metadata;
+    const { chatId, message, itemId } = resolved.metadata;
     if (
       typeof chatId !== 'string' ||
       !/^-?[1-9]\d*$/.test(chatId) ||
       typeof message !== 'number' ||
       !Number.isSafeInteger(message) ||
       message <= 0 ||
-      !matchesMediaId(mediaId, message)
+      !matchesMediaId(itemId, message)
     )
-      throw new Error('Invalid resolved Telegram media reference');
+      throw new MediaError('invalid_source', 'Invalid resolved Telegram media reference');
     const response = await checkedFetch(
-      this.telegramUrl(`/chats/${chatId}/messages/${message}/media/${encodeURIComponent(mediaId)}`),
+      this.telegramUrl(`/chats/${chatId}/messages/${message}/media/${encodeURIComponent(itemId)}`),
       { signal, headers: this.telegramHeaders() },
+      service,
+      proxyProblem,
     );
-    return saveResponse(response, target, signal);
+    return saveResponse(response, target, signal, service);
   }
 }

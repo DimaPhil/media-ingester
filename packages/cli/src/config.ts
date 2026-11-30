@@ -7,6 +7,17 @@ import { validateBaseUrl } from '@media-ingest/client';
 export interface CliConfig {
   baseUrl: string;
   token: string;
+  /** From MEDIA_API_TIMEOUT_MS; never saved. */
+  timeoutMs?: number;
+}
+/** Optional request deadline override in milliseconds. */
+function timeoutOverride(env: NodeJS.ProcessEnv): number | undefined {
+  const value = env.MEDIA_API_TIMEOUT_MS;
+  if (value === undefined || value === '') return undefined;
+  const timeoutMs = Number(value);
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+    throw new Error('MEDIA_API_TIMEOUT_MS must be a positive whole number of milliseconds');
+  return timeoutMs;
 }
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.HOME ?? homedir(), '.lilfeel', 'media', 'config.json');
@@ -32,7 +43,8 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     (typeof saved.baseUrl !== 'string' || normalizedUrl !== validateBaseUrl(saved.baseUrl))
   )
     throw new Error('Set MEDIA_API_TOKEN when overriding the saved API URL');
-  return { baseUrl: normalizedUrl, token };
+  const timeoutMs = timeoutOverride(env);
+  return { baseUrl: normalizedUrl, token, ...(timeoutMs ? { timeoutMs } : {}) };
 }
 export async function saveConfig(
   config: CliConfig,

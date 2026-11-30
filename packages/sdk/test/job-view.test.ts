@@ -167,6 +167,37 @@ describe('job stage and next steps', () => {
     ]);
   });
 
+  it('maps source failure codes to resolve or retry steps by their retryable flag', () => {
+    const failed = (code: string, retryable: boolean) =>
+      jobView({
+        id: '00000000-0000-4000-8000-000000000001',
+        request,
+        status: 'failed',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        attempt: 1,
+        result: null,
+        completedChunks: 0,
+        totalChunks: 0,
+        error: { code, message: 'failed', retryable, details: { stage: 'resolving' } },
+      }).error?.nextSteps?.map((step) => [step.operation, step.reason]);
+    // A playlist URL fails in the worker with invalid_input; check the source.
+    expect(failed('invalid_input', false)).toEqual([['resolve', expect.stringContaining('input')]]);
+    expect(failed('source_not_found', false)).toEqual([
+      ['resolve', expect.stringContaining('not found')],
+    ]);
+    expect(failed('source_auth_required', false)).toEqual([
+      ['resolve', expect.stringContaining('sign-in')],
+    ]);
+    expect(failed('source_unavailable', false)).toEqual([['resolve', expect.any(String)]]);
+    // 429, 5xx, network errors and deadlines are worth retrying, not replacing the input.
+    expect(failed('source_unavailable', true)).toEqual([['retry', expect.any(String)]]);
+    expect(failed('source_timeout', true)).toEqual([['retry', expect.any(String)]]);
+    // A missing server setting cannot be fixed by any call.
+    expect(failed('source_not_configured', false)).toBeUndefined();
+    expect(failed('payload_too_large', false)).toBeUndefined();
+  });
+
   it('offers retry before an alternative provider for a truncated chunk', async () => {
     const { sdk, provider } = fixture({ chunkConcurrency: 1 });
     provider.process.mockResolvedValueOnce(structuredClone(output)).mockRejectedValueOnce(

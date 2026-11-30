@@ -1,4 +1,5 @@
-import { readFile, stat } from 'node:fs/promises';
+import { openAsBlob } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import type { MediaRequest } from '@media-ingest/contracts';
 import {
   MediaError,
@@ -8,7 +9,7 @@ import {
 } from '@media-ingest/sdk';
 import { z } from 'zod';
 import { checked, conform, key, parseTranslation, readJson } from './shared.js';
-import { ApiProvider } from './api-provider.js';
+import { ApiProvider, type ApiTranslation } from './api-provider.js';
 
 interface OpenAiOptions {
   apiKey?: string;
@@ -30,30 +31,54 @@ const openAiSchema = z.object({
     )
     .optional(),
 });
-export function parseOpenAi(value: unknown): ChunkOutput {
+/**
+ * Normalizes an OpenAI transcription. Segment ends can land just past the chunk (encoder padding,
+ * quantized Whisper ends): with the chunk duration known, segments starting after it are dropped
+ * and ends are clamped to it, as for Google Speech.
+ */
+export function parseOpenAi(value: unknown, durationMs?: number): ChunkOutput {
   const data = openAiSchema.parse(value);
+  const limit = durationMs ?? Infinity;
   return {
     text: data.text,
     detectedLanguage: data.language ?? null,
     timeRanges: [],
-    segments: (data.segments ?? []).map((segment) => ({
-      startMs: Math.round(segment.start * 1000),
-      endMs: Math.round(segment.end * 1000),
-      text: segment.text,
-      ...(segment.speaker ? { speaker: segment.speaker } : {}),
-    })),
+    segments: (data.segments ?? [])
+      .map((segment) => ({
+        startMs: Math.round(segment.start * 1000),
+        endMs: Math.min(Math.round(segment.end * 1000), limit),
+        text: segment.text,
+        ...(segment.speaker ? { speaker: segment.speaker } : {}),
+      }))
+      .filter((segment) => segment.startMs <= segment.endMs),
   };
 }
+
+/**
+ * Models whose documented output limit is 2,000 tokens (gpt-4o-transcribe and
+ * gpt-4o-mini-transcribe, https://developers.openai.com/api/docs/models/gpt-4o-transcribe). Their
+ * plain `json` answer has no finish reason, so a dense chunk could otherwise be cut silently.
+ */
+const cappedModel = /^gpt-4o(?:-mini)?-transcribe(?:-\d{4}-\d{2}-\d{2})?$/;
+const cappedOutputTokens = 2_000;
+/**
+ * Three minutes leave about 11 output tokens per second of audio, above dense speech; Gemini's
+ * densest observed chunks needed about 12 per second including JSON and timestamps.
+ */
+const cappedChunkMs = 3 * 60_000;
+
 export class OpenAiProvider extends ApiProvider {
   static readonly capabilities = {
     transcription: true,
     understanding: false,
-    nativeVideo: false,
   } as const;
 
-  static translator({ apiKey, translationModel = 'gpt-4.1-mini' }: OpenAiOptions) {
-    return (prompt: string, signal: AbortSignal) =>
-      translateOpenAi(prompt, translationModel, apiKey, signal);
+  static translator({ apiKey, translationModel = 'gpt-4.1-mini' }: OpenAiOptions): ApiTranslation {
+    return {
+      missingSetting: () => (apiKey ? undefined : 'OPENAI_API_KEY'),
+      translate: (prompt, call) =>
+        call((signal) => translateOpenAi(prompt, translationModel, apiKey, signal)),
+    };
   }
 
   constructor(
@@ -67,13 +92,26 @@ export class OpenAiProvider extends ApiProvider {
     return this.options.model ?? 'gpt-4o-transcribe';
   }
 
+  protected missingSetting(): string | undefined {
+    return this.options.apiKey ? undefined : 'OPENAI_API_KEY';
+  }
+
+  override chunkDurationMs(request?: MediaRequest): number {
+    return request && cappedModel.test(this.resolveModel(request))
+      ? cappedChunkMs
+      : super.chunkDurationMs();
+  }
+
   async process(
     artifact: Artifact,
     request: MediaRequest,
     context: AdapterContext,
   ): Promise<ChunkOutput> {
     if (request.kind !== 'transcription')
-      throw new MediaError('invalid_request', 'Understanding requires Gemini');
+      throw new MediaError(
+        'invalid_request',
+        'OpenAI transcribes only; use google-gemini, codex or claude-code for understanding',
+      );
     const model = this.resolveModel(request);
     const apiKey = key(this.options.apiKey, 'OPENAI_API_KEY');
     if ((await stat(artifact.uri)).size > 24 * 1024 * 1024)
@@ -83,7 +121,8 @@ export class OpenAiProvider extends ApiProvider {
     const form = new FormData();
     form.set(
       'file',
-      new Blob([await readFile(artifact.uri)], { type: artifact.mimeType ?? 'audio/mpeg' }),
+      // Read from disk while sending instead of buffering the chunk.
+      await openAsBlob(artifact.uri, { type: artifact.mimeType ?? 'audio/mpeg' }),
       artifact.fileName,
     );
     form.set('model', model);
@@ -103,7 +142,25 @@ export class OpenAiProvider extends ApiProvider {
         { method: 'POST', headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal },
         'openai',
       );
-      return conform(await readJson(response, 'openai', signal), parseOpenAi, 'openai', { model });
+      const value = await readJson(response, 'openai', signal);
+      const output = conform(value, (raw) => parseOpenAi(raw, artifact.durationMs), 'openai', {
+        model,
+      });
+      const outputTokens = (value as { usage?: { output_tokens?: unknown } }).usage?.output_tokens;
+      // Reaching the documented cap means the text was probably cut. The cap follows from the
+      // chunk's speech density, so asking again would fail the same way.
+      if (
+        cappedModel.test(model) &&
+        typeof outputTokens === 'number' &&
+        outputTokens >= cappedOutputTokens
+      )
+        throw new MediaError(
+          'provider_output_truncated',
+          'OpenAI reached its output token limit before finishing the transcript',
+          false,
+          { provider: 'openai', model, outputTokens, maxOutputTokens: cappedOutputTokens },
+        );
+      return output;
     });
   }
 }
@@ -113,7 +170,7 @@ async function translateOpenAi(
   apiKey: string | undefined,
   signal: AbortSignal,
 ): Promise<string> {
-  const token = key(apiKey, 'Translation provider');
+  const token = key(apiKey, 'OPENAI_API_KEY');
   const response = await checked(
     'https://api.openai.com/v1/chat/completions',
     {

@@ -17,10 +17,11 @@ export async function uploadFile(
   diagnostic?: (message: string) => void,
 ) {
   const info = await stat(path);
-  if (!info.isFile() || info.size > MAX_INLINE_MEDIA_BYTES)
-    throw new UsageError('Upload must be a regular file no larger than 32 MiB');
+  if (!info.isFile() || info.size === 0 || info.size > MAX_INLINE_MEDIA_BYTES)
+    throw new UsageError('Upload must be a nonempty regular file no larger than 32 MiB');
   const bytes = await readFile(path);
-  if (bytes.length > MAX_INLINE_MEDIA_BYTES) throw new UsageError('Upload exceeds 32 MiB');
+  if (!bytes.length || bytes.length > MAX_INLINE_MEDIA_BYTES)
+    throw new UsageError('Upload must contain 1 byte to 32 MiB');
   diagnostic?.(`Uploading ${basename(path)} (${(bytes.length / 1024 / 1024).toFixed(1)} MiB)`);
   return client.call('upload', { fileName: basename(path), data: bytes.toString('base64') });
 }

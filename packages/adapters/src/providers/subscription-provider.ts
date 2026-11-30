@@ -24,12 +24,20 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
     protected readonly reasoner: SubscriptionReasoner,
   ) {}
 
+  /**
+   * Codex serves ASR for media with audio as well as Codex reasoning, so its home is always
+   * needed; Claude Code reasoning needs its own home too. Translation runs on the same agent.
+   */
+  assertConfigured(_request: MediaRequest): void {
+    const options = this.configuration;
+    if (!options?.codexHome) throw notConfigured(this.reasoner.provider, 'MEDIA_CODEX_HOME');
+    if (!this.reasoner.credentialHome(options))
+      throw notConfigured(this.reasoner.provider, this.reasoner.homeSetting);
+  }
+
   protected get subscription(): SubscriptionUnderstandingOptions {
     if (!this.configuration?.codexHome)
-      throw new MediaError(
-        'subscription_configuration',
-        'MEDIA_CODEX_HOME must point to a dedicated authenticated credential directory',
-      );
+      throw notConfigured(this.reasoner.provider, 'MEDIA_CODEX_HOME');
     return this.configuration;
   }
 
@@ -75,4 +83,13 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
       this.reasoner,
     );
   }
+}
+
+function notConfigured(provider: string, setting: string) {
+  return new MediaError(
+    'provider_not_configured',
+    `${setting} must point to a dedicated authenticated credential directory`,
+    false,
+    { provider, setting },
+  );
 }

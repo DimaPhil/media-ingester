@@ -4,10 +4,12 @@ import { aggregate, NO_PAUSES, planChunks, validateChunk } from './chunks.js';
 import { synthesisParts, synthesizeWhole } from './synthesis.js';
 import { MediaError, LeaseLostError } from './errors.js';
 import { describeFailure, type RunningStage } from './job-view.js';
+import { joinTranslation, translationPieces, translationSourceHash } from './translation.js';
 import type {
   AdapterContext,
   Chunk,
   ChunkOutput,
+  Finalization,
   JobRepository,
   Lease,
   LoudnessProfile,
@@ -16,11 +18,66 @@ import type {
   SdkOptions,
 } from './ports.js';
 
+/** Consecutive interrupted attempts without progress after which a claimed job fails. */
+export const MAX_INTERRUPTED_ATTEMPTS = 3;
+/**
+ * Codes of transient provider and source failures that the worker retries in place. A source
+ * deadline (`source_timeout`) is not repeated here: the same slow transfer would usually expire
+ * again, so it fails retryable and leaves the decision to the caller.
+ */
+const TRANSIENT_CODES: ReadonlySet<string> = new Set([
+  'provider_http_error',
+  'provider_unavailable',
+  'provider_timeout',
+  'source_unavailable',
+]);
+const MAX_RETRY_DELAY_MS = 60_000;
+/** Calls per terminal write (complete or fail) when the repository fails without a lease loss. */
+const WRITE_ATTEMPTS = 3;
+
+/** True for a retryable transport failure that another call can fix. Output problems are excluded. */
+function transient(error: unknown): error is MediaError {
+  return (
+    error instanceof MediaError &&
+    error.retryable &&
+    !(error instanceof LeaseLostError) &&
+    TRANSIENT_CODES.has(error.code)
+  );
+}
+
+/** Waits unless `signal` aborts first, in which case it rejects with the abort reason. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** Resolves after `ms` without keeping the process alive. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+}
+
 /** Where the current attempt is; failures record it with the chunk being processed, if any. */
 interface Progress {
   stage: RunningStage;
   /** Chunk context for errors thrown while processing one chunk. */
   chunkErrors: WeakMap<object, Record<string, number>>;
+  /** A terminal write (complete, cached completion or failure) succeeded. */
+  finished: boolean;
+  /**
+   * A terminal write failed in the repository itself (not a fenced rejection). The job keeps its
+   * checkpoints, so recording a failure would replace a finished result with an error.
+   */
+  writeFailed?: boolean;
 }
 const providerStages: ReadonlySet<RunningStage> = new Set([
   'processing',
@@ -41,19 +98,30 @@ export class JobWorker {
   private readonly concurrency: number;
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
+  private readonly providerAttempts: number;
+  private readonly retryDelayMs: number;
   constructor(
     private readonly options: SdkOptions,
     private readonly repository: JobRepository,
     private readonly now: () => number,
-    /** Runs when an attempt loses its lease, so the host can reclaim the job once it expires. */
+    /**
+     * Runs when an attempt ends without a terminal write, for example after losing its lease, so
+     * the host can reclaim the job once the lease expires.
+     */
     private readonly onLeaseLost?: (leaseMs: number) => void,
   ) {
     this.concurrency = options.chunkConcurrency ?? 2;
     this.leaseMs = options.leaseMs ?? 60000;
     this.heartbeatMs = options.heartbeatMs ?? Math.floor(this.leaseMs / 3);
+    this.providerAttempts = options.providerAttempts ?? 3;
+    this.retryDelayMs = options.retryDelayMs ?? 1000;
     if (
       !Number.isInteger(this.concurrency) ||
       this.concurrency < 1 ||
+      !Number.isInteger(this.providerAttempts) ||
+      this.providerAttempts < 1 ||
+      !Number.isFinite(this.retryDelayMs) ||
+      this.retryDelayMs < 0 ||
       !Number.isFinite(this.leaseMs) ||
       this.leaseMs <= 0 ||
       !Number.isFinite(this.heartbeatMs) ||
@@ -64,14 +132,15 @@ export class JobWorker {
     )
       throw new MediaError(
         'invalid_configuration',
-        'Invalid worker concurrency, chunk limit, or lease timing',
+        'Invalid worker concurrency, chunk limit, retry policy or lease timing',
       );
   }
 
   /** Processes one durable job. Returns false when no job is claimable. */
   async runNext(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
-    const lease = await this.repository.claim(this.now(), this.leaseMs);
+    const claimedAt = this.now();
+    const lease = await this.repository.claim(claimedAt, this.leaseMs);
     if (!lease) return false;
     const { job, token } = lease;
     const abort = new AbortController();
@@ -86,15 +155,33 @@ export class JobWorker {
     };
     let heartbeat: Promise<void> | undefined;
     let leaseLost = false;
-    const progress: Progress = { stage: 'resolving', chunkErrors: new WeakMap() };
+    // Local clock bound on the lease: a renewal never extends it past its send time plus leaseMs.
+    let leaseExpiresAt = claimedAt + this.leaseMs;
+    const progress: Progress = { stage: 'resolving', chunkErrors: new WeakMap(), finished: false };
     const timer = setInterval(() => {
-      if (heartbeat || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
+      // Checked on every tick so a renewal that never settles cannot keep the work alive.
+      if (this.now() >= leaseExpiresAt) {
+        leaseLost = true;
+        abort.abort(new LeaseLostError());
+        return;
+      }
+      if (heartbeat) return;
+      const sentAt = this.now();
       heartbeat = this.repository
-        .heartbeat(job.id, token, this.now(), this.leaseMs)
-        .catch(() => {
-          leaseLost = true;
-          abort.abort(new LeaseLostError());
-        })
+        .heartbeat(job.id, token, sentAt, this.leaseMs)
+        .then(
+          () => {
+            leaseExpiresAt = sentAt + this.leaseMs;
+          },
+          (error: unknown) => {
+            // A failed renewal (connection reset, pool timeout) is retried on the next tick while
+            // the lease still holds; only a fenced rejection or an expired lease stops the work.
+            if (!(error instanceof LeaseLostError) && this.now() < leaseExpiresAt) return;
+            leaseLost = true;
+            abort.abort(new LeaseLostError());
+          },
+        )
         .finally(() => {
           heartbeat = undefined;
         });
@@ -104,6 +191,9 @@ export class JobWorker {
       await this.process(lease, context, abort, progress);
     } catch (error) {
       if (error instanceof LeaseLostError) leaseLost = true;
+      // A completion the repository could not store is recovered from checkpoints once the
+      // lease expires; the error still reaches the caller's log.
+      if (progress.writeFailed && !leaseLost) throw error;
       if (!leaseLost && !signal?.aborted) {
         const failure = describeFailure(error, {
           stage: progress.stage,
@@ -119,16 +209,23 @@ export class JobWorker {
           /* Observability must not prevent durable failure recording. */
         }
         try {
-          await this.repository.fail(job.id, token, failure, this.now());
+          await this.terminal(
+            () => this.repository.fail(job.id, token, failure, this.now()),
+            progress,
+            signal,
+          );
         } catch (writeError) {
           if (!(writeError instanceof LeaseLostError)) throw writeError;
-          leaseLost = true;
         }
       }
     } finally {
-      if (leaseLost && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
       clearInterval(timer);
-      await heartbeat;
+      // A wedged renewal must not hold the worker slot or the workspace.
+      if (heartbeat) await Promise.race([heartbeat, delay(this.heartbeatMs)]);
+      // Without a durable terminal write the job stays running until its lease expires; look
+      // again then instead of waiting for the idle poll. Scheduled after the last renewal settled
+      // (or was given up), so the wake-up does not come before the lease it waits for.
+      if (!progress.finished && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
       signal?.removeEventListener('abort', externalAbort);
       try {
         await this.options.media.cleanup(context);
@@ -139,6 +236,68 @@ export class JobWorker {
     return true;
   }
 
+  /**
+   * Runs a fenced write, repeating it after a repository failure such as a dropped connection.
+   * A `MediaError` (lost lease, changed source or plan) ends it at once. Checkpoints are
+   * idempotent under the fence, and a terminal write repeated after an unacknowledged commit
+   * fails as a lost lease, which is harmless.
+   */
+  private async persist(write: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await write();
+      } catch (error) {
+        if (error instanceof MediaError || signal?.aborted || attempt >= WRITE_ATTEMPTS)
+          throw error;
+        await sleep(this.retryDelayMs * 2 ** (attempt - 1), signal);
+      }
+    }
+  }
+
+  /** A terminal write; a repository failure that outlasts its retries records nothing else. */
+  private async terminal(
+    write: () => Promise<void>,
+    progress: Progress,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.persist(write, signal);
+      progress.finished = true;
+    } catch (error) {
+      if (!(error instanceof MediaError) && !signal?.aborted) progress.writeFailed = true;
+      throw error;
+    }
+  }
+
+  /**
+   * Calls a provider or source, repeating transient failures with exponential backoff. A
+   * `details.retryAfterMs` from the adapter (HTTP Retry-After) lengthens the wait up to a minute.
+   */
+  private async retrying<T>(
+    call: () => Promise<T>,
+    signal: AbortSignal,
+    stop: () => boolean = () => false,
+  ): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const value = await call();
+        signal.throwIfAborted();
+        return value;
+      } catch (error) {
+        if (!transient(error) || attempt >= this.providerAttempts || signal.aborted || stop())
+          throw error;
+        const backoff = this.retryDelayMs * 2 ** (attempt - 1);
+        const hint = error.details?.retryAfterMs;
+        await sleep(
+          Math.min(MAX_RETRY_DELAY_MS, Math.max(backoff, typeof hint === 'number' ? hint : 0)),
+          signal,
+        );
+        // A sibling may have failed the job during the wait; do not start another call.
+        if (stop()) throw error;
+      }
+    }
+  }
+
   private async process(
     lease: Lease,
     context: AdapterContext,
@@ -146,24 +305,47 @@ export class JobWorker {
     progress: Progress,
   ): Promise<void> {
     const { job, token } = lease;
-    /** Records a slow step before starting it: a few fenced writes per job, never per chunk. */
+    const interrupted = job.interruptedAttempts ?? 0;
+    if (interrupted >= MAX_INTERRUPTED_ATTEMPTS)
+      throw new MediaError(
+        'attempts_exhausted',
+        `The job was interrupted ${interrupted} times in a row without saving progress, for example by a worker crash or restart`,
+        false,
+        { interruptedAttempts: interrupted },
+      );
+    // A crashed attempt's source copy would otherwise share the disk with this attempt's download.
+    if (job.attempt > 1)
+      await this.options.media.cleanup(context).catch((error: unknown) => {
+        this.options.onCleanupError?.(error);
+      });
+    /**
+     * Records a slow step before starting it: a few fenced writes per job, never per chunk. The
+     * stage is progress information, so only a lost lease stops the attempt.
+     */
     const enter = async (stage: RunningStage) => {
       progress.stage = stage;
-      await this.repository.saveStage?.(job.id, token, stage, this.now());
+      try {
+        await this.repository.saveStage?.(job.id, token, stage, this.now());
+      } catch (error) {
+        if (error instanceof LeaseLostError) throw error;
+      }
     };
-    const source = await this.options.sources.resolve(job.request.source, context);
+    const source = await this.retrying(
+      () => this.options.sources.resolve(job.request.source, context),
+      abort.signal,
+    );
     abort.signal.throwIfAborted();
     // A stable site ID lets a retained result skip the download entirely.
     const mediaId = source.metadata.mediaId;
     if (
       typeof mediaId === 'string' &&
       mediaId.length &&
-      (await this.reuse(lease, { mediaId }, abort.signal, source))
+      (await this.reuse(lease, { mediaId }, abort.signal, progress, source))
     )
       return;
     const prepared =
       this.remote(lease, source, context) ??
-      (await this.local(lease, source, context, abort, enter));
+      (await this.local(lease, source, context, abort, enter, progress));
     if (!prepared) return;
     abort.signal.throwIfAborted();
     const { inspection } = prepared;
@@ -178,18 +360,27 @@ export class JobWorker {
     if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
       throw new MediaError('source_changed', 'Source duration changed since the saved plan');
     progress.stage = 'processing';
-    await this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now());
+    await this.persist(
+      () => this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now()),
+      abort.signal,
+    );
     let cursor = 0;
+    let failure = undefined as { error: unknown } | undefined;
     const pending = plan.filter((chunk) => !job.chunks[String(chunk.index)]);
+    // After a chunk fails for good, no new chunk starts; chunks already running finish and are
+    // checkpointed so a retry reuses them. Cancellation (lease loss, shutdown) stops everything.
     const runners = Array.from({ length: Math.min(this.concurrency, pending.length) }, async () => {
-      while (cursor < pending.length) {
+      while (!failure && cursor < pending.length) {
         abort.signal.throwIfAborted();
         const chunk = pending[cursor++];
         if (!chunk) break;
         let validated: ChunkOutput;
         try {
-          const output = await prepared.run(chunk);
-          abort.signal.throwIfAborted();
+          const output = await this.retrying(
+            () => prepared.run(chunk),
+            abort.signal,
+            () => failure !== undefined,
+          );
           validated = validateChunk(output, job.request, chunk);
         } catch (error) {
           if (error && typeof error === 'object' && !progress.chunkErrors.has(error))
@@ -198,52 +389,128 @@ export class JobWorker {
               chunkStartMs: chunk.startMs,
               chunkEndMs: chunk.endMs,
             });
-          throw error;
+          // A chunk canceled by an abort reports that abort below, not as the first cause.
+          if (!abort.signal.aborted) failure ??= { error };
+          return;
         }
-        await this.repository.saveChunk(job.id, token, chunk.index, validated, this.now());
+        await this.persist(
+          () => this.repository.saveChunk(job.id, token, chunk.index, validated, this.now()),
+          abort.signal,
+        );
         job.chunks[String(chunk.index)] = validated;
       }
     });
-    // AbortController preserves the first cause. Drain canceled siblings before recording it.
+    // A failed checkpoint (lost lease, database error) cancels the siblings like an abort.
+    // AbortController keeps the first cause; drain every runner before recording it.
     await Promise.all(runners.map((runner) => runner.catch((error) => abort.abort(error))));
     abort.signal.throwIfAborted();
+    if (failure) throw failure.error;
     const result = aggregate(plan, job.chunks, job.request);
+    const finalization: Finalization = { ...job.finalization };
+    const checkpoint = async () => {
+      await this.persist(
+        async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+        abort.signal,
+      );
+    };
     if (
       job.request.kind === 'understanding' &&
       plan.length > 1 &&
       this.options.provider.synthesize
     ) {
       // Chunk answers see only their span; one more call answers the task for the whole media.
-      await enter('synthesizing');
-      const whole = await synthesizeWhole(
-        this.options.provider,
-        synthesisParts(plan, job.chunks),
-        inspection.durationMs,
-        job.request,
-        context,
-      );
-      abort.signal.throwIfAborted();
-      if (whole) {
-        result.text = whole.text;
-        result.timeRanges = whole.timeRanges;
+      if (!finalization.synthesis) {
+        await enter('synthesizing');
+        const { provider } = this.options;
+        const whole = await synthesizeWhole(
+          {
+            synthesize: (input, request, adapterContext) =>
+              this.retrying(
+                () => provider.synthesize!(input, request, adapterContext),
+                abort.signal,
+              ),
+          },
+          synthesisParts(plan, job.chunks),
+          inspection.durationMs,
+          job.request,
+          context,
+        );
+        abort.signal.throwIfAborted();
+        if (whole) {
+          finalization.synthesis = whole;
+          await checkpoint();
+        }
+      }
+      if (finalization.synthesis) {
+        result.text = finalization.synthesis.text;
+        result.timeRanges = finalization.synthesis.timeRanges;
       }
     }
-    if (job.request.targetLanguage) {
-      if (!this.options.provider.translate)
-        throw new MediaError('unsupported_translation', 'Provider does not support translation');
-      await enter('translating');
-      result.translatedText = await this.options.provider.translate(
+    if (job.request.targetLanguage)
+      result.translatedText = await this.translate(
+        lease,
         result.text,
-        job.request,
+        finalization,
+        checkpoint,
         context,
+        abort.signal,
+        enter,
       );
-    }
     abort.signal.throwIfAborted();
-    await this.repository.complete(job.id, token, resultSchema.parse(result), this.now(), {
-      source,
-      inspection,
-      ...(prepared.sizeBytes === undefined ? {} : { sizeBytes: prepared.sizeBytes }),
-    });
+    await this.terminal(
+      () =>
+        this.repository.complete(job.id, token, resultSchema.parse(result), this.now(), {
+          source,
+          inspection,
+          ...(prepared.sizeBytes === undefined ? {} : { sizeBytes: prepared.sizeBytes }),
+        }),
+      progress,
+      abort.signal,
+    );
+  }
+
+  /**
+   * Translates the final text in bounded pieces, checkpointing each one. Blank text needs no
+   * call; a blank translation of non-blank text is rejected as invalid output.
+   */
+  private async translate(
+    { job }: Lease,
+    text: string,
+    finalization: Finalization,
+    checkpoint: () => Promise<void>,
+    context: AdapterContext,
+    signal: AbortSignal,
+    enter: (stage: RunningStage) => Promise<void>,
+  ): Promise<string> {
+    const { provider } = this.options;
+    if (!provider.translate)
+      throw new MediaError('unsupported_translation', 'Provider does not support translation');
+    const pieces = translationPieces(text);
+    if (!pieces.length) return '';
+    const sourceHash = translationSourceHash(pieces);
+    const translated =
+      finalization.translation?.sourceHash === sourceHash
+        ? finalization.translation.pieces.slice(0, pieces.length)
+        : [];
+    if (translated.length < pieces.length) await enter('translating');
+    while (translated.length < pieces.length) {
+      const index = translated.length;
+      const piece = await this.retrying(
+        () => provider.translate!(pieces[index]!.text, job.request, context),
+        signal,
+      );
+      if (!piece.trim())
+        throw new MediaError(
+          'invalid_provider_output',
+          'Translation of non-empty text came back empty',
+          true,
+          { pieceIndex: index, pieces: pieces.length },
+        );
+      translated.push(piece);
+      finalization.translation = { sourceHash, pieces: [...translated] };
+      await checkpoint();
+    }
+    return joinTranslation(pieces, translated);
   }
 
   /**
@@ -285,14 +552,16 @@ export class JobWorker {
     context: AdapterContext,
     abort: AbortController,
     enter: (stage: RunningStage) => Promise<void>,
+    progress: Progress,
   ): Promise<Prepared | undefined> {
     const { job } = lease;
     await enter('downloading');
     const audioOnly = this.options.provider.sourceMedia?.(job.request) === 'audio';
-    const artifact = await this.options.sources.materialize(
-      source,
-      context,
-      audioOnly ? { audioOnly } : undefined,
+    // Each call writes a fresh copy, so a dropped transfer can simply be fetched again.
+    const artifact = await this.retrying(
+      () =>
+        this.options.sources.materialize(source, context, audioOnly ? { audioOnly } : undefined),
+      abort.signal,
     );
     abort.signal.throwIfAborted();
     if (!artifact.fingerprint)
@@ -302,7 +571,7 @@ export class JobWorker {
         'source_changed',
         'Source bytes changed since the saved chunks; submit a new job',
       );
-    if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal))
+    if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal, progress))
       return undefined;
     await enter('inspecting');
     const inspection = await this.options.media.inspect(artifact, context);
@@ -328,8 +597,13 @@ export class JobWorker {
       ...(artifact.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
       run: async (chunk) => {
         const media = await this.options.media.chunk(artifact, chunk, inputFormat, context);
-        abort.signal.throwIfAborted();
-        return this.options.provider.process(media, job.request, context);
+        try {
+          abort.signal.throwIfAborted();
+          return await this.options.provider.process(media, job.request, context);
+        } finally {
+          // A chunk file is never read again once its call ends; the source copy stays.
+          await this.options.media.release?.(media, context).catch(() => undefined);
+        }
       },
     };
   }
@@ -339,6 +613,7 @@ export class JobWorker {
     { job, token }: Lease,
     lookup: ResultLookup,
     signal: AbortSignal,
+    progress: Progress,
     site?: ResolvedSource,
   ): Promise<boolean> {
     if (job.request.force || !this.repository.findResults || !this.repository.completeFromCache)
@@ -351,11 +626,11 @@ export class JobWorker {
     signal.throwIfAborted();
     const cached = findReusableResult(job.request, candidates, site);
     if (!cached) return false;
-    await this.repository.completeFromCache(
-      job.id,
-      token,
-      { ...cached, result: resultSchema.parse(cached.result) },
-      this.now(),
+    const reused = { ...cached, result: resultSchema.parse(cached.result) };
+    await this.terminal(
+      () => this.repository.completeFromCache!(job.id, token, reused, this.now()),
+      progress,
+      signal,
     );
     return true;
   }

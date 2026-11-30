@@ -1,8 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
-import { MediaError } from '@media-ingest/sdk';
+import { publicError } from './errors.js';
 import { createAuth, type AuthStore, type Identity } from './auth/index.js';
 import { contractHash, createDispatcher, type OperationDependencies } from './operations.js';
 import { createMediaMcpHandler } from './mcp.js';
@@ -14,16 +13,8 @@ export interface ApplicationOptions extends OperationDependencies {
   authStore: AuthStore;
   publicUrl: string;
   ownerToken: string;
-  allowedOrigins?: string[];
+  /** Receives failures that are not service-classified; log them with `operationalErrorLog`. */
   logger?: (error: unknown) => void;
-}
-
-function mediaErrorStatus(code: string) {
-  if (code === 'not_found') return 404;
-  if (code === 'forbidden') return 403;
-  if (code === 'payload_too_large') return 413;
-  if (code === 'invalid_state' || code.includes('conflict')) return 409;
-  return 400;
 }
 
 export function createApplication(options: ApplicationOptions) {
@@ -66,11 +57,7 @@ export function createApplication(options: ApplicationOptions) {
   });
   app.use('*', async (c, next) => {
     const requestOrigin = c.req.header('origin');
-    if (
-      requestOrigin &&
-      requestOrigin !== origin &&
-      !options.allowedOrigins?.includes(requestOrigin)
-    )
+    if (requestOrigin && requestOrigin !== origin)
       return c.json({ error: { code: 'invalid_origin', message: 'Invalid Origin' } }, 403);
     await next();
   });
@@ -92,29 +79,19 @@ export function createApplication(options: ApplicationOptions) {
   app.all('/mcp', async (c) => {
     const identity = c.get('identity');
     return mcp.fetch(c.req.raw, {
-      authInfo: { token: 'verified', clientId: 'media-client', scopes: identity.scopes },
+      authInfo: {
+        token: 'verified',
+        clientId: 'media-client',
+        scopes: identity.scopes,
+        extra: { ownerId: identity.ownerId },
+      },
     });
   });
   app.route('/', createRestRoutes(dispatch));
-  app.onError((error, c) => {
-    if (error instanceof z.ZodError)
-      return c.json(
-        {
-          error: {
-            code: 'invalid_input',
-            message: 'Input did not match the operation schema',
-            issues: error.issues.map(({ path, message }) => ({ path, message })),
-          },
-        },
-        400,
-      );
-    if (error instanceof MediaError)
-      return c.json(
-        { error: { code: error.code, message: error.message } },
-        mediaErrorStatus(error.code),
-      );
-    report(error);
-    return c.json({ error: { code: 'internal_error', message: 'Unexpected server error' } }, 500);
+  app.onError((thrown, c) => {
+    const { status, error, report: unexpected } = publicError(thrown);
+    if (unexpected) report(thrown);
+    return c.json({ error }, status);
   });
   return { app, dispatch, close: () => mcp.close() };
 }
