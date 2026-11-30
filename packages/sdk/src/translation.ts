@@ -12,7 +12,8 @@ export interface TranslationPiece {
   separator: string;
 }
 
-const sentenceEnd = /[.!?…。！？][)"'»”’\]]*(?=\s)/gu;
+// Latin-script ends need following whitespace ("3.5" is not an end); CJK text has none.
+const sentenceEnd = /[.!?…][)"'»”’\]]*(?=\s)|[。！？][)"'»”’」』）\]]*/gu;
 
 /**
  * Splits text into pieces of at most `maxChars`, preferring paragraph breaks, then sentence ends,
@@ -34,15 +35,25 @@ export function translationPieces(
         if (match.index + match[0].length >= floor) cut = match.index + match[0].length;
     }
     if (cut < floor) cut = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\n'));
-    if (cut < floor) cut = maxChars;
+    if (cut < floor) {
+      cut = maxChars;
+      // Never split a surrogate pair: half a character is invalid text for the provider.
+      const last = rest.charCodeAt(cut - 1);
+      if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+    }
     const separator = rest.slice(cut).match(/^\s*/)![0];
+    // A cut after a CJK sentence end has no whitespace, but its translation may be in a spaced
+    // script; a space keeps the sentences apart there. Only a hard cut joins with nothing.
+    const sentence = !separator && /[。！？][)"'»”’」』）\]]*$/u.test(rest.slice(0, cut));
     pieces.push({
       text: rest.slice(0, cut).trimEnd(),
       separator: separator.includes('\n\n')
         ? '\n\n'
         : separator.includes('\n')
           ? '\n'
-          : separator && ' ',
+          : separator || sentence
+            ? ' '
+            : '',
     });
     rest = rest.slice(cut).trimStart();
   }

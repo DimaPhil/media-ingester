@@ -111,6 +111,7 @@ export abstract class DownloadSource<
           ? `${basename(resolved.fileName!, declared)}${extension}`
           : resolved.fileName || basename(path),
         renamed ? undefined : resolved.mimeType,
+        attempt.signal,
       );
       return { ...artifact, sizeBytes };
     });

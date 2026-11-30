@@ -20,7 +20,7 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 - `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
 - `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
-At startup the server removes attempt workspaces whose lease no process holds and this host's stale subscription credential locks. Run one API process per credential home. The image pins yt-dlp; rebuild deliberately to upgrade it.
+At startup the server removes attempt workspaces whose lease no process holds (judged by the database clock), direct resolve and download workspaces older than ten minutes, its container's subscription temporary directories and this host's stale subscription credential locks. Run one API process per container and credential home. A subscription lock left by a container with another host name, such as a 1.6.1 container killed during a subscription call, fails subscription jobs with `subscription_lock_stale` until you confirm no other server uses that credential home and remove its `.media-subscription.lock` directory. The image pins yt-dlp; rebuild deliberately to upgrade it.
 
 An open, visible `/admin` page refreshes every 4 seconds while jobs are running or queued and about every 30 seconds otherwise, and stops while hidden; a visible tab still keeps the compute awake, so close it or switch tabs when finished. Docker's `/healthz` check does not query the database.
 
@@ -61,6 +61,8 @@ The timer needs user lingering (`loginctl enable-linger`) and opens Firefox on t
 The proxy operator supplies a shared secret. In the proxy's protected environment, set `API_AUTH_ENABLED=true` and `API_BEARER_TOKEN` to a newly generated secret. Set the identical value in Media Ingest as `TELEGRAM_PROXY_TOKEN` and update any other proxy clients. Keep the Media Ingest owner token separate. The proxy compares bearer credentials against its configured secret. If authentication is disabled, the client can omit the token and any caller that can reach the proxy has the same unauthenticated access. See the proxy's [settings](https://github.com/DimaPhil/telegram-proxy-api/blob/13784b00ea283f7ff15745f08235bbc68d39bdb0/src/telegram_proxy_api/config.py) and [authorization check](https://github.com/DimaPhil/telegram-proxy-api/blob/13784b00ea283f7ff15745f08235bbc68d39bdb0/src/telegram_proxy_api/dependencies.py).
 
 Recreate the affected services after changing their environment. Verify that a protected route such as `/me` returns 401 without credentials and 200 with the intended bearer. Discard response bodies and keep tokens out of commands, logs and chat.
+
+Proxy failures that only the operator can fix fail Telegram jobs at once with `source_not_configured` instead of being retried: a rejected `TELEGRAM_PROXY_TOKEN` (401), a revoked or expired proxy Telegram session (503 `telegram-auth-required`; run `telegram-proxy-auth` on the proxy and restart it) and a frozen account (403 `account-frozen`). Fix the proxy, then retry the job. A proxy 429 waits for its `Retry-After`, up to one minute per retry. Recognizing the problem types needs a proxy release that includes [telegram-proxy-api#9](https://github.com/DimaPhil/telegram-proxy-api/pull/9); an older proxy's failures are retried as unavailable.
 
 ## Start the service
 

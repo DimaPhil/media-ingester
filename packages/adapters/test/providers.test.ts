@@ -11,7 +11,8 @@ import {
   parseOpenAi,
 } from '../src/providers.js';
 import { chunkOutputTokens, toClipTime, translationOutputTokens } from '../src/providers/gemini.js';
-import { httpError, retryAfterMs } from '../src/providers/shared.js';
+import { httpError } from '../src/providers/shared.js';
+import { retryAfterMs } from '../src/retry-after.js';
 import type { MediaRequest } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
 
@@ -767,7 +768,7 @@ describe('Gemini structured output and failures', () => {
     expect(chunkOutputTokens(gemini, 40)).toBe(8_192 + 2);
     expect(chunkOutputTokens(gemini, undefined)).toBe(chunkOutputTokens(gemini, 600_000));
     expect(chunkOutputTokens(gemini, 3 * 3_600_000)).toBe(65_536);
-    expect(translationOutputTokens('x'.repeat(10_000))).toBe(8_192 + 5_000);
+    expect(translationOutputTokens('x'.repeat(10_000))).toBe(8_192 + 15_000);
     expect(translationOutputTokens('x'.repeat(1_000_000))).toBe(65_536);
     const fetcher = vi.fn().mockImplementation(async () => geminiResponse(validTranscript));
     vi.stubGlobal('fetch', fetcher);

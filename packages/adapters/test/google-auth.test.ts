@@ -69,5 +69,20 @@ describe('Google access tokens', () => {
       code: 'provider_unavailable',
       retryable: true,
     });
+    // A JSON object that is not a usable service account fails the same way every time.
+    for (const failure of [
+      new Error('The incoming JSON object does not contain a client_email field'),
+      Object.assign(new Error('error:1E08010C:DECODER routines::unsupported'), {
+        code: 'ERR_OSSL_UNSUPPORTED',
+      }),
+    ]) {
+      mocks.token.mockRejectedValueOnce(failure);
+      await expect(googleAccessToken({ key: 'e' }, { use: 'source' })).rejects.toMatchObject({
+        code: 'source_not_configured',
+        retryable: false,
+        message: 'The configured Google credentials are incomplete or unreadable',
+        details: { setting: 'GOOGLE_SERVICE_ACCOUNT_JSON' },
+      });
+    }
   });
 });

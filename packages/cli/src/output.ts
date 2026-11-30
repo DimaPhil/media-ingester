@@ -10,7 +10,12 @@ export class UsageError extends Error {
 }
 
 export interface ErrorEnvelope {
-  error: { code: string; message: string; details?: Record<string, string | number> };
+  error: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    details?: Record<string, string | number>;
+  };
   help?: string[];
 }
 
@@ -97,6 +102,9 @@ const clientHelp: Record<string, (operation?: string) => string[]> = {
   ],
   invalid_input: inputHelp,
   not_found: () => ['media list  # find the job ID'],
+  provider_not_configured: (operation) => [
+    `media ${operation ?? '<command>'} --provider <another>  # or ask the operator for the server's missing setting`,
+  ],
 };
 
 /**
@@ -147,6 +155,7 @@ export function describeCliError(
         error: {
           code,
           message: error.message,
+          ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
           ...(error.status ? { details: { httpStatus: error.status } } : {}),
         },
         ...(help.length ? { help } : {}),

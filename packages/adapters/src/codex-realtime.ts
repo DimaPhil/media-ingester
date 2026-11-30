@@ -287,7 +287,9 @@ export async function streamAudio(
         }
         const finishedAt = Date.now();
         completionTimer = setInterval(() => {
-          if (settled) return;
+          // A disconnected peer is silent, not quiet: its pending events arrive after it
+          // reconnects, or the disconnect timer fails the attempt.
+          if (settled || disconnectTimer) return;
           const sinceEnd = Date.now() - finishedAt;
           // Trailing silence flushes VAD. Wait for a quiet transcript window after all audio is
           // sent, and for final text from every speech turn Codex opened.

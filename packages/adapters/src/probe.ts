@@ -75,10 +75,11 @@ export async function probeMedia(path: string, options: ProbeOptions): Promise<M
   const video = streams.filter(
     (stream) => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1,
   );
+  const frameMs = Math.max(0, ...video.map(framePeriodMs));
   const durationS =
     seconds(data?.format?.duration) ??
     positive(Math.max(0, ...[...audio, ...video].map((stream) => seconds(stream.duration) ?? 0))) ??
-    (await scannedSeconds(path, options, run));
+    (await scannedSeconds(path, options, run, frameMs));
   const durationMs = Math.round((durationS ?? 0) * 1000);
   if (!(durationMs > 0))
     throw new MediaError('invalid_media', 'Media duration could not be determined', false, {
@@ -88,15 +89,19 @@ export async function probeMedia(path: string, options: ProbeOptions): Promise<M
     durationMs,
     hasAudio: audio.length > 0,
     hasVideo: video.length > 0,
-    frameMs: Math.max(0, ...video.map(framePeriodMs)),
+    frameMs,
   };
 }
 
-/** Reads every packet without decoding and reports the last output timestamp. */
+/**
+ * Reads every packet without decoding. The last output timestamp is where the last video frame
+ * starts, so one frame period is added to include that frame's display time.
+ */
 async function scannedSeconds(
   path: string,
   options: ProbeOptions,
   run: ProbeRunner,
+  frameMs: number,
 ): Promise<number | undefined> {
   let progress: string;
   try {
@@ -123,6 +128,6 @@ async function scannedSeconds(
   } catch (error) {
     throw unreadable(error);
   }
-  const times = [...progress.matchAll(/^out_time_us=(\d+)$/gm)];
-  return seconds(Number(times.at(-1)?.[1]) / 1_000_000);
+  const last = Number([...progress.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]);
+  return seconds(last / 1_000_000 + frameMs / 1000);
 }

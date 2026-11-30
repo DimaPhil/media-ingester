@@ -62,3 +62,22 @@ it('removes attempt workspaces and old subscription temp dirs that no live attem
     }),
   ).toEqual({ attempts: 0, temporary: 0 });
 });
+
+it('keeps a direct request workspace until it is older than any request deadline', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sweep-'));
+  roots.push(root);
+  const workRoot = join(root, 'media');
+  const fresh = join(workRoot, 'jobs', 'owner', 'fresh-download', '0');
+  const abandoned = join(workRoot, 'jobs', 'owner', 'old-download', '0');
+  for (const path of [fresh, abandoned]) await mkdir(path, { recursive: true });
+  const old = new Date(Date.now() - 11 * 60_000);
+  await utimes(abandoned, old, old);
+  const isLive = vi.fn(() => false);
+  expect(await removeStaleWorkspaces({ workRoot, isLive, tmpRoot: join(root, 'none') })).toEqual({
+    attempts: 1,
+    temporary: 0,
+  });
+  // Direct requests are never persisted, so the database is not asked about them.
+  expect(isLive).not.toHaveBeenCalled();
+  expect(await readdir(join(workRoot, 'jobs', 'owner'))).toEqual(['fresh-download']);
+});

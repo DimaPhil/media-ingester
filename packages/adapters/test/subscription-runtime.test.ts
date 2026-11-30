@@ -296,6 +296,22 @@ it('treats a lock with this host and PID but another process instance as stale',
     await rm(home, { recursive: true, force: true });
   }
 });
+it('fails fast with operator steps when another host name holds the lock', async () => {
+  // A container from before the upgrade had another host name; waiting would only time out.
+  const { home, lock } = await lockedHome({ pid: process.ppid, host: 'old-container-id' });
+  try {
+    await expect(
+      withCredentialLock(home, new AbortController().signal, async () => 'unsafe'),
+    ).rejects.toMatchObject({
+      code: 'subscription_lock_stale',
+      retryable: false,
+      details: { reason: 'other_host' },
+    });
+    expect((await stat(lock)).isDirectory()).toBe(true);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 it('records a process instance and waits for a live holder in this process', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'credential-test-')));
   try {

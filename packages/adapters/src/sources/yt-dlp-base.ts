@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Source, ResolvedSource } from '@media-ingest/contracts';
 import { type AdapterContext, MediaError } from '@media-ingest/sdk';
@@ -202,12 +202,21 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
     { directory, maxBytes, audioOnly }: DownloadTarget,
   ) {
     const { uri, args } = await this.socialSource(source);
+    // A retried download shares the attempt workspace; `--no-part` leaves a failed try's partial
+    // file under the final name, which yt-dlp would resume or count as a second output.
+    const downloads = (name: string) => name.startsWith('download-');
+    await Promise.all(
+      (await readdir(directory))
+        .filter(downloads)
+        .map((name) => rm(join(directory, name), { force: true })),
+    );
     const output = await runCommand(
       this.options.ytDlpPath ?? 'yt-dlp',
       [
         '--ignore-config',
         '--no-playlist',
         '--no-part',
+        '--no-continue',
         '--socket-timeout',
         '30',
         '--max-filesize',
@@ -227,7 +236,7 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
       throw ytDlpError(error, maxBytes);
     });
     const entries = (await readdir(directory)).filter(
-      (name) => name.startsWith('download-') && !name.endsWith('.ytdl'),
+      (name) => downloads(name) && !name.endsWith('.ytdl'),
     );
     if (entries.length !== 1) {
       if (oversized.test(output)) throw mediaTooLarge(maxBytes);

@@ -529,12 +529,17 @@ export function chunkOutputTokens(request: MediaRequest, durationMs: number | un
 }
 
 /**
- * Translation output is about as long as its input. Latin and Cyrillic text average three to four
- * characters per token, so one token per two prompt characters leaves 1.5–2× headroom; the
- * transcription thinking allowance comes on top.
+ * Translation output is about as long as its input, but its token count depends on both scripts:
+ * Latin text averages three to four characters per token, while Chinese or Japanese source text
+ * of N characters can become close to N English tokens. One and a half tokens per prompt
+ * character covers the dense case; the cap only stops repetition loops, and the transcription
+ * thinking allowance comes on top.
  */
 export function translationOutputTokens(prompt: string): number {
-  return Math.min(outputTokenLimit, thinkingAllowance.transcription + Math.ceil(prompt.length / 2));
+  return Math.min(
+    outputTokenLimit,
+    thinkingAllowance.transcription + Math.ceil(prompt.length * 1.5),
+  );
 }
 
 function chunkOutput(request: MediaRequest, durationMs: number | undefined): GeminiOutput {

@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { MediaError } from '@media-ingest/sdk';
 import { isPublicAddress } from './address-policy.js';
+import { retryAfterMs } from './retry-after.js';
 import {
   isNetworkFailure,
   mediaTooLarge,
@@ -74,7 +75,8 @@ export async function safeRequest(
     }
     if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
       response.resume();
-      throw sourceHttpError(response.statusCode ?? 0);
+      const retryAfter = response.headers['retry-after'];
+      throw sourceHttpError(response.statusCode ?? 0, undefined, retryAfterMs(retryAfter));
     }
     return response;
   }

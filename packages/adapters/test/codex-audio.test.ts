@@ -387,6 +387,32 @@ describe('Codex realtime lifecycle', () => {
     vi.useRealTimers();
     expect(await pending).toMatchObject({ text: 'Only words.' });
   });
+  it('does not complete while the peer is disconnected', async () => {
+    const children = fixture();
+    let settled = false;
+    const pending = transcribeCodexAudio(
+      artifact,
+      { signal: new AbortController().signal } as any,
+      options,
+    ).finally(() => {
+      settled = true;
+    });
+    await started(children);
+    vi.useFakeTimers();
+    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} })));
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Before.', 0, 400))));
+    children[1].emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(1000);
+    mocks.peer.connected('disconnected');
+    // The quiet window passes inside the disconnect grace; silence here is not quiet.
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(settled).toBe(false);
+    mocks.peer.connected('connected');
+    mocks.peer.receive(Buffer.from(JSON.stringify(event('b', ' After.', 500, 900))));
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.useRealTimers();
+    expect(await pending).toMatchObject({ text: 'Before. After.' });
+  });
   it('lets a disconnected peer recover briefly, then fails retryable', async () => {
     const children = fixture();
     const pending = transcribeCodexAudio(

@@ -27,6 +27,19 @@ function httpStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
+/**
+ * A failure inside the library before any request: an incomplete credentials object or a key
+ * the crypto layer cannot read. Network failures and HTTP answers never match.
+ */
+function invalidCredentials(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as Error & { code?: unknown }).code;
+  if (typeof code === 'string' && /^ERR_(OSSL|CRYPTO)_/u.test(code)) return true;
+  return /^(The incoming JSON object|Must pass in a JSON object|Cannot sign data without)/u.test(
+    error.message,
+  );
+}
+
 export interface GoogleTokenOptions {
   /** Abandons the wait; the library may finish and cache the token in the background. */
   signal?: AbortSignal;
@@ -67,6 +80,8 @@ export async function googleAccessToken(
       throw notConfigured('Google rejected the configured credentials', status);
     if (status === undefined && !credentials)
       throw notConfigured('Google credentials are not configured');
+    if (status === undefined && invalidCredentials(error))
+      throw notConfigured('The configured Google credentials are incomplete or unreadable');
     throw new MediaError(
       `${use}_unavailable`,
       'Google token request failed',

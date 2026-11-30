@@ -104,6 +104,19 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
+  /**
+   * True while `attempt` of the job is running under an unexpired lease, judged by the same
+   * clock as claims and renewals. A name that is not a job ID holds no lease.
+   */
+  async holdsLease(ownerId: string, id: string, attempt: number): Promise<boolean> {
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return false;
+    const [row] = await this.sql`SELECT 1 FROM media_v1.jobs
+      WHERE owner_id=${ownerId} AND id=${id} AND status='running'
+      AND (data->>'attempt')::int=${attempt}
+      AND lease_expires_at > ${clockExpression(this.sql, this.clock)}`;
+    return row !== undefined;
+  }
+
   async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
     const [row] = await this.sql<{ data: JobSnapshot }[]>`SELECT ${snapshotColumn(this.sql)}
       FROM media_v1.jobs WHERE owner_id=${ownerId} AND id=${id}`;

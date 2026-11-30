@@ -10,6 +10,21 @@ function codeOf(value: unknown): string | undefined {
 }
 
 /**
+ * How a child process ended, from the adapters' `CommandError`, which keeps arguments and output
+ * out of its fields. Matched by name so the log format does not depend on the adapter build.
+ */
+function commandFields(error: unknown): Record<string, string | boolean> {
+  if (!(error instanceof Error) || error.name !== 'CommandError') return {};
+  const { tool, exitCode, timedOut, missing } = error as Error & Record<string, unknown>;
+  return {
+    ...(typeof tool === 'string' && /^[\w.-]{1,40}$/u.test(tool) ? { tool } : {}),
+    ...(typeof exitCode === 'number' ? { exitCode: String(exitCode) } : {}),
+    ...(typeof timedOut === 'boolean' ? { timedOut } : {}),
+    ...(typeof missing === 'boolean' ? { missing } : {}),
+  };
+}
+
+/**
  * Loggable fields of any failure. `MediaError` codes and messages are written by this service and
  * are kept. Other errors contribute only their class name and a system or driver error code (from
  * the error or its cause), never their message, which can carry URLs, stderr, tokens or provider
@@ -20,7 +35,7 @@ export function errorFields(error: unknown): Record<string, string | boolean> {
   if (error instanceof MediaError)
     return { errorName, code: error.code, message: error.message, retryable: error.retryable };
   const errorCode = codeOf(error) ?? (error instanceof Error ? codeOf(error.cause) : undefined);
-  return { errorName, ...(errorCode ? { errorCode } : {}) };
+  return { errorName, ...(errorCode ? { errorCode } : {}), ...commandFields(error) };
 }
 
 /** One JSON line for an operational failure outside a job: worker loop, maintenance, request. */

@@ -12,6 +12,8 @@ export class MediaClientError extends Error {
     message: string,
     public readonly status?: number,
     public readonly code?: string,
+    /** The server's own verdict on whether repeating the request can succeed. */
+    public readonly retryable?: boolean,
   ) {
     super(message);
     this.name = 'MediaClientError';
@@ -49,27 +51,50 @@ const httpErrorMessages: Partial<Record<number, string>> = {
   409: 'Conflict; inspect the job or idempotency key.',
 };
 
-/** The service's machine-readable error code, if the body carries one; nothing else is read. */
-async function serverErrorCode(response: Response): Promise<string | undefined> {
+/** Local explanations of the service's error codes; the server's own text is never shown. */
+const codeMessages: Partial<Record<string, string>> = {
+  provider_not_configured:
+    'The server is not configured for this provider; choose another provider or ask the operator to configure it.',
+  source_not_configured:
+    'The server is not configured for this source; the operator must fix its settings.',
+  source_not_found: 'The source media was not found or was removed.',
+  source_auth_required: 'The source needs sign-in or permission the server lacks.',
+  source_unavailable: 'The source could not be reached or refused the request.',
+  source_timeout: 'The source did not finish in time.',
+  unsupported_source: 'This source address is not supported.',
+  media_too_large: 'The media exceeds the size limit for this operation.',
+  invalid_media: 'The media is not readable.',
+};
+
+/**
+ * The service's machine-readable code and retry verdict, if the body carries them. Nothing else
+ * is read: a message could carry text from elsewhere into an agent's context.
+ */
+async function serverError(response: Response): Promise<{ code?: string; retryable?: boolean }> {
   try {
-    const body = (await response.json()) as { error?: { code?: unknown } } | null;
-    const code = body?.error?.code;
-    return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(code) ? code : undefined;
+    const body = (await response.json()) as { error?: Record<string, unknown> } | null;
+    const { code, retryable } = body?.error ?? {};
+    return {
+      ...(typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(code) ? { code } : {}),
+      ...(typeof retryable === 'boolean' ? { retryable } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
 async function readResponse<K extends OperationId>(id: K, response: Response): Promise<Output<K>> {
   if (!response.ok) {
     // Never reflect arbitrary server response bodies: they may contain credentials or upstream
-    // payloads. Only a strictly shaped error code is kept; the message is chosen locally.
-    const code = await serverErrorCode(response);
+    // payloads. Only a strictly shaped code and retry flag are kept; the message is chosen locally.
+    const { code, retryable } = await serverError(response);
     const hint =
       code === 'invalid_input'
         ? `The server rejected the ${id} input; check it with media schema ${id}.`
-        : (httpErrorMessages[response.status] ?? `API returned HTTP ${response.status}.`);
-    throw new MediaClientError(hint, response.status, code ?? 'http_error');
+        : ((code && codeMessages[code]) ??
+          httpErrorMessages[response.status] ??
+          `API returned HTTP ${response.status}.`);
+    throw new MediaClientError(hint, response.status, code ?? 'http_error', retryable);
   }
   let value: unknown;
   try {
@@ -149,6 +174,14 @@ export class MediaClient {
     const body =
       operation.method !== 'GET' ? JSON.stringify(Object.fromEntries(fields)) : undefined;
     const timeoutMs = this.timeoutMs + Math.ceil((body?.length ?? 0) / MIN_BODY_BYTES_PER_MS);
+    // The deadline covers the response body too: a large download can expire while reading.
+    const signal = AbortSignal.timeout(timeoutMs);
+    const timedOut = () =>
+      new MediaClientError(
+        `API request timed out after ${Math.round(timeoutMs / 1000)} s; the server may still complete it. Raise MEDIA_API_TIMEOUT_MS on a slow connection.`,
+        undefined,
+        'timeout',
+      );
     let response: Response;
     try {
       response = await this.fetcher(url, {
@@ -161,21 +194,22 @@ export class MediaClient {
         },
         ...(body !== undefined ? { body } : {}),
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       });
     } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError')
-        throw new MediaClientError(
-          `API request timed out after ${Math.round(timeoutMs / 1000)} s; the server may still complete it. Raise MEDIA_API_TIMEOUT_MS on a slow connection.`,
-          undefined,
-          'timeout',
-        );
+      if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError'))
+        throw timedOut();
       throw new MediaClientError(
         'API request failed. Check the API URL, network, and server availability.',
         undefined,
         'network_error',
       );
     }
-    return readResponse(id, response);
+    try {
+      return await readResponse(id, response);
+    } catch (error) {
+      if (signal.aborted) throw timedOut();
+      throw error;
+    }
   }
 }

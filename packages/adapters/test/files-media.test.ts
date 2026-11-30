@@ -174,6 +174,13 @@ describe('owned media files', () => {
     const path = join(root, 'empty');
     await writeFile(path, '');
     await expect(files.artifact(path, 'empty')).rejects.toThrow();
+    // A deadline that expires during fingerprinting stops the read instead of succeeding late.
+    await writeFile(path, 'bytes');
+    const expired = AbortSignal.abort(new DOMException('deadline', 'TimeoutError'));
+    await expect(files.artifact(path, 'bytes', undefined, expired)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect((await files.artifact(path, 'bytes')).fingerprint).toHaveLength(64);
   });
   it('materializes SDK local files and enforces download limits', async () => {
     const { root, files, context } = await setup();

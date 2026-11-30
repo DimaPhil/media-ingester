@@ -192,6 +192,45 @@ describe('heartbeat and terminal write failures', () => {
     await lost;
   });
 
+  it('stops work at lease expiry while a renewal never settles, without waiting for it', async () => {
+    vi.useFakeTimers();
+    const { sdk, repository, provider, media } = fixture({ leaseMs: 300, heartbeatMs: 100 });
+    provider.process.mockImplementation(hanging(10_000));
+    vi.spyOn(repository, 'heartbeat').mockReturnValue(new Promise<void>(() => {}));
+    const job = await sdk.submit('alice', request);
+    let settled = false;
+    const running = sdk.runNext().finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(false);
+    // Expiry at 300 ms aborts the call; cleanup waits at most one heartbeat for the renewal.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    await running;
+    expect(media.cleanup).toHaveBeenCalledOnce();
+    expect((await sdk.get('alice', job.id)).status).toBe('running');
+  });
+
+  it('starts no new call after a sibling chunk failed the job during a backoff', async () => {
+    vi.useFakeTimers();
+    const { sdk, provider } = fixture({ chunkConcurrency: 2 });
+    provider.process
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new MediaError('provider_blocked', 'Blocked', false);
+      })
+      .mockImplementationOnce(async () => {
+        throw new MediaError('provider_http_error', 'HTTP 429', true, { retryAfterMs: 30_000 });
+      });
+    const job = await sdk.submit('alice', request);
+    const running = sdk.runNext();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await running;
+    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect((await sdk.get('alice', job.id)).error).toMatchObject({ code: 'provider_blocked' });
+  });
+
   it('treats a failed stage write as progress information unless the lease is lost', async () => {
     const ok = fixture();
     vi.spyOn(ok.repository, 'saveStage').mockRejectedValue(new Error('pool timeout'));
@@ -220,6 +259,43 @@ describe('heartbeat and terminal write failures', () => {
     expect(write).toHaveBeenCalledTimes(2);
   });
 
+  it('repeats a plan, chunk or finalization checkpoint that failed without a lease loss', async () => {
+    const { sdk, repository, provider } = fixture();
+    const reset = () => new Error('connection reset');
+    const plan = vi.spyOn(repository, 'savePlan').mockRejectedValueOnce(reset());
+    const chunk = vi.spyOn(repository, 'saveChunk').mockRejectedValueOnce(reset());
+    const final = vi.spyOn(repository, 'saveFinalization').mockRejectedValueOnce(reset());
+    const job = await sdk.submit('alice', { ...request, targetLanguage: 'fr' });
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).status).toBe('completed');
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(chunk).toHaveBeenCalledTimes(3);
+    expect(final.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // Each chunk was processed once: the checkpoint retry does not repeat provider calls.
+    expect(provider.process).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees earlier attempt workspaces when a reclaimed attempt starts', async () => {
+    vi.useFakeTimers();
+    const { sdk, repository, media, provider } = fixture({ leaseMs: 300, heartbeatMs: 100 });
+    const heartbeat = vi
+      .spyOn(repository, 'heartbeat')
+      .mockRejectedValue(new Error('connection reset'));
+    provider.process.mockImplementationOnce(hanging(10_000));
+    await sdk.submit('alice', request);
+    const first = sdk.runNext();
+    await vi.advanceTimersByTimeAsync(400);
+    await first;
+    expect(media.cleanup).toHaveBeenCalledTimes(1);
+    heartbeat.mockRestore();
+    const second = sdk.runNext();
+    await vi.advanceTimersByTimeAsync(10);
+    await second;
+    // Once at the start of attempt 2, once at its end.
+    expect(media.cleanup).toHaveBeenCalledTimes(3);
+    expect(media.cleanup.mock.calls[1]![0]).toMatchObject({ attempt: 2 });
+  });
+
   it('looks for the job again after its lease expires when no terminal write succeeded', async () => {
     vi.useFakeTimers();
     const { sdk, repository } = fixture({ leaseMs: 60_000 });
@@ -238,7 +314,8 @@ describe('heartbeat and terminal write failures', () => {
     const job = await sdk.submit('alice', request);
     await vi.advanceTimersByTimeAsync(10);
     expect(complete).toHaveBeenCalledTimes(3);
-    expect(fail).toHaveBeenCalledTimes(3);
+    // A finished job whose completion was not stored is not recorded as failed.
+    expect(fail).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
     expect((await sdk.get('alice', job.id)).status).toBe('running');
     complete.mockRestore();
@@ -429,6 +506,21 @@ describe('bounded, checkpointed translation', () => {
       [10, ''],
       [5, ''],
     ]);
+    // A hard cut never splits a surrogate pair; the pieces rejoin to the exact input.
+    const emoji = `${'漢'.repeat(9)}😀${'漢'.repeat(3)}`;
+    const wide = translationPieces(emoji, 10);
+    expect(wide.map((piece) => piece.text)).toEqual(['漢'.repeat(9), `😀${'漢'.repeat(3)}`]);
+    expect(wide.every((piece) => piece.text.isWellFormed())).toBe(true);
+    expect(wide.map((piece) => piece.text).join('')).toBe(emoji);
+    // CJK sentence ends have no following space; they are still preferred over a hard cut, and
+    // the translations are rejoined with a space.
+    const cjk = translationPieces('第一句话很长。第二句话也很长。第三句。', 10);
+    expect(cjk).toEqual([
+      { text: '第一句话很长。', separator: ' ' },
+      { text: '第二句话也很长。', separator: ' ' },
+      { text: '第三句。', separator: '' },
+    ]);
+    expect(joinTranslation(cjk, ['One.', 'Two.', 'Three.'])).toBe('One. Two. Three.');
     expect(translationPieces('line one\nline two', 12)).toEqual([
       { text: 'line one', separator: '\n' },
       { text: 'line two', separator: '' },

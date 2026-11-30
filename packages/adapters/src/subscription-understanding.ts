@@ -12,7 +12,11 @@ import {
   type SynthesisOutput,
 } from '@media-ingest/sdk';
 import { parseSynthesis, synthesisPrompt, synthesisSchema } from './providers/shared.js';
-import { frameIntervalMs, prepareSubscriptionMedia } from './subscription-media.js';
+import {
+  frameIntervalMs,
+  prepareSubscriptionMedia,
+  subscriptionTimeoutMs,
+} from './subscription-media.js';
 import {
   subscriptionEnvironment,
   withCredentialLock,
@@ -129,7 +133,7 @@ async function reason(
   );
 }
 
-const timeoutMs = (options: SubscriptionUnderstandingOptions) => options.timeoutMs ?? 180_000;
+const timeoutMs = subscriptionTimeoutMs;
 
 /** One deadline per operation, in a temporary workspace removed afterwards. */
 async function inWorkspace<T>(

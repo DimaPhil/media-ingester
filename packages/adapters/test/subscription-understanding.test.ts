@@ -109,6 +109,32 @@ describe('subscription understanding', () => {
     ).rejects.toMatchObject({ code: 'subscription_auth_required' });
     expect(mocks.process).not.toHaveBeenCalled();
   });
+  it('reads the logged-out report of a failing auth status and classifies a crashed one', async () => {
+    const translate = () =>
+      translateSubscription(
+        'Text',
+        { ...request, provider: 'claude-code', targetLanguage: 'fr' },
+        context,
+        options,
+        claude,
+      );
+    mocks.auth.mockResolvedValueOnce({
+      stdout: JSON.stringify({ loggedIn: false, authMethod: 'none' }),
+      stderr: '',
+      exitCode: 1,
+    });
+    await expect(translate()).rejects.toMatchObject({
+      code: 'subscription_auth_required',
+      retryable: false,
+    });
+    expect(mocks.auth.mock.calls[0]![2]).toMatchObject({ returnFailure: true });
+    mocks.auth.mockResolvedValueOnce({ stdout: 'panic', stderr: 'crashed', exitCode: 2 });
+    await expect(translate()).rejects.toMatchObject({
+      code: 'subscription_failed',
+      details: { exitCode: 2 },
+    });
+    expect(mocks.process).not.toHaveBeenCalled();
+  });
   it('attaches the finished transcript and all images in the first Claude message', async () => {
     await understandSubscription(
       artifact,

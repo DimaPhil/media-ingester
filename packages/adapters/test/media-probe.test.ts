@@ -87,6 +87,23 @@ describe('media probing', () => {
     expect(Math.abs(info.durationMs - 3000)).toBeLessThan(100);
   });
 
+  it('counts the last frame of a durationless video scan', async () => {
+    const { root, context } = await setup();
+    const path = join(root, 'slides.webm');
+    // Two frames five seconds apart; the last packet starts at 5 s and shows until 10 s.
+    await run('sh', [
+      '-c',
+      'ffmpeg -nostdin -v error -f lavfi -i color=c=red:s=64x64:r=0.2:d=10 -c:v libvpx -f webm - > "$1"',
+      'sh',
+      path,
+    ]);
+    expect(await probeMedia(path, { signal: context.signal })).toMatchObject({
+      durationMs: 10_000,
+      hasVideo: true,
+      frameMs: 5000,
+    });
+  });
+
   it('reports unreadable files and unknown durations as invalid_media', async () => {
     const { root, files, context } = await setup();
     const path = join(root, 'page.mp4');
@@ -152,6 +169,21 @@ describe('media probing', () => {
     const prepared = await prepareSubscriptionMedia(artifact, context, subscription, root);
     expect(transcribe).toHaveBeenCalledOnce();
     expect(prepared.frames.map((frame) => frame.timestampMs)).toEqual([0]);
+  });
+
+  it('rejects silent video without a readable frame and classifies failed extraction', async () => {
+    const { root, files, context } = await setup();
+    const silent = join(root, 'silent.mp4');
+    await ffmpeg('-f lavfi -i testsrc=d=2:r=5:s=64x64 -c:v libx264 -pix_fmt yuv420p', silent);
+    const artifact = await files.artifact(silent, 'silent.mp4');
+    // An extractor that exits 0 without writing stands in for a video with no frame at 0 s.
+    await expect(
+      prepareSubscriptionMedia(artifact, context, { ...subscription, ffmpegPath: 'true' }, root),
+    ).rejects.toMatchObject({ code: 'subscription_invalid_media' });
+    await expect(
+      prepareSubscriptionMedia(artifact, context, { ...subscription, ffmpegPath: 'false' }, root),
+    ).rejects.toMatchObject({ code: 'invalid_media', details: { tool: 'false', exitCode: 1 } });
+    expect(transcribe).not.toHaveBeenCalled();
   });
 });
 

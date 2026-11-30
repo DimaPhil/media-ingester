@@ -236,11 +236,18 @@ export class NodeFiles {
       await file.close();
     }
   }
-  async artifact(path: string, fileName: string, mimeType?: string): Promise<Artifact> {
+  /** Fingerprints a file; `signal` stops the hash read of a large file. */
+  async artifact(
+    path: string,
+    fileName: string,
+    mimeType?: string,
+    signal?: AbortSignal,
+  ): Promise<Artifact> {
     const info = await stat(path);
     if (!info.isFile() || info.size === 0) throw new Error('Media artifact is empty or not a file');
     const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    for await (const chunk of createReadStream(path, signal ? { signal } : {})) hash.update(chunk);
+    signal?.throwIfAborted();
     return {
       uri: path,
       fileName: safeName(fileName),
@@ -255,6 +262,9 @@ export interface WorkspaceAttempt {
   jobId: string;
   attempt: number;
 }
+
+/** Older than any direct resolve or download (their request deadline is two minutes). */
+const DIRECT_WORKSPACE_MAX_AGE_MS = 10 * 60_000;
 
 /** `mkdtemp` prefixes of the subscription adapters' private temporary workspaces. */
 export const subscriptionWorkspacePrefixes = [
@@ -278,7 +288,8 @@ async function directories(path: string): Promise<string[]> {
 /**
  * Removes workspaces a crashed or killed process left behind. Call at startup before workers
  * start. An attempt directory under `<workRoot>/jobs` is kept while `isLive` says another process
- * still holds that attempt's lease (processes may share the volume). Subscription temporary
+ * still holds that attempt's lease (processes may share the volume); a direct request's attempt 0
+ * directory is kept for ten minutes. Subscription temporary
  * workspaces are process-local and bounded by the subscription deadline, so those older than
  * `tmpMinAgeMs` are removed. Symbolic links are never followed. Returns how many were removed.
  */
@@ -290,6 +301,7 @@ export async function removeStaleWorkspaces(options: {
   now?: number;
 }): Promise<{ attempts: number; temporary: number }> {
   const removed = { attempts: 0, temporary: 0 };
+  const now = options.now ?? Date.now();
   const jobs = join(resolve(options.workRoot), 'jobs');
   const id = /^[a-zA-Z0-9_-]{1,100}$/;
   for (const ownerId of await directories(jobs)) {
@@ -299,8 +311,13 @@ export async function removeStaleWorkspaces(options: {
       const job = join(jobs, ownerId, jobId);
       for (const name of await directories(job)) {
         const attempt = Number(name);
-        if (!/^\d{1,9}$/.test(name) || (await options.isLive({ ownerId, jobId, attempt })))
-          continue;
+        if (!/^\d{1,9}$/.test(name)) continue;
+        // Attempt 0 is a direct resolve or download: never persisted, bounded by its request
+        // deadline, so only an old one is abandoned.
+        if (attempt === 0) {
+          const info = await lstat(join(job, name)).catch(() => null);
+          if (!info || info.mtimeMs > now - DIRECT_WORKSPACE_MAX_AGE_MS) continue;
+        } else if (await options.isLive({ ownerId, jobId, attempt })) continue;
         await rm(join(job, name), { recursive: true, force: true });
         removed.attempts++;
       }
@@ -309,7 +326,7 @@ export async function removeStaleWorkspaces(options: {
     }
   }
   const tmp = options.tmpRoot ?? tmpdir();
-  const cutoff = (options.now ?? Date.now()) - (options.tmpMinAgeMs ?? 6 * 60 * 60_000);
+  const cutoff = now - (options.tmpMinAgeMs ?? 6 * 60 * 60_000);
   for (const name of await directories(tmp)) {
     if (!subscriptionWorkspacePrefixes.some((prefix) => name.startsWith(prefix))) continue;
     const path = join(tmp, name);

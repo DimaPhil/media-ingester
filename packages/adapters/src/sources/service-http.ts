@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { MediaError } from '@media-ingest/sdk';
+import { retryAfterMs } from '../retry-after.js';
 import { saveStream } from '../safe-fetch.js';
 import { sourceHttpError, sourceNetworkError } from '../source-errors.js';
 import type { DownloadTarget } from './download.js';
@@ -12,11 +13,35 @@ export function sourceUrl(uri: string): URL {
   }
 }
 
-/** Fetches from a fixed service endpoint; `service` names it in service-written messages. */
+/**
+ * Classifies a service's own error answer from its status and RFC 9457 problem `type`; returns
+ * undefined to fall back to the generic status mapping.
+ */
+export type ProblemClassifier = (
+  status: number,
+  type: string | undefined,
+) => MediaError | undefined;
+
+/** The problem `type` of an error answer, if it is JSON; the body is never kept otherwise. */
+async function problemType(response: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await response.json();
+    const type = body && typeof body === 'object' && 'type' in body ? body.type : undefined;
+    return typeof type === 'string' ? type : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetches from a fixed service endpoint; `service` names it in service-written messages. With
+ * `classify`, an error answer's problem type can select a more specific failure.
+ */
 export async function checkedFetch(
   url: string,
   init: RequestInit & { signal: AbortSignal },
   service = 'Source service',
+  classify?: ProblemClassifier,
 ): Promise<Response> {
   let response: Response;
   try {
@@ -25,18 +50,32 @@ export async function checkedFetch(
     throw sourceNetworkError(error, init.signal, service);
   }
   if (!response.ok) {
+    const classified = classify?.(response.status, await problemType(response));
     await response.body?.cancel().catch(() => undefined);
-    throw sourceHttpError(response.status, service);
+    init.signal.throwIfAborted();
+    if (classified) throw classified;
+    throw sourceHttpError(
+      response.status,
+      service,
+      retryAfterMs(response.headers.get('retry-after')),
+    );
   }
   return response;
 }
 
-/** Parses a service's JSON answer; a malformed body is a source failure, not a code bug. */
-export async function serviceJson<T>(response: Response, service: string): Promise<T> {
+/**
+ * Parses a service's JSON answer; a malformed body is a source failure, not a code bug. A body
+ * read cut short by `signal` (cancellation, deadline, lost lease) propagates unchanged.
+ */
+export async function serviceJson<T>(
+  response: Response,
+  service: string,
+  signal: AbortSignal,
+): Promise<T> {
   try {
     return (await response.json()) as T;
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (signal.aborted) throw error;
     throw new MediaError('source_unavailable', `${service} returned malformed JSON`, true, {
       reason: 'invalid_response',
     });

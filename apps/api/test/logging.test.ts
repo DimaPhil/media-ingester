@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MediaError } from '@media-ingest/sdk';
+import { CommandError } from '../../../packages/adapters/src/command-error.js';
 import { errorFields, jobFailureLog, operationalErrorLog } from '../src/logging.js';
 
 describe('job failure log', () => {
@@ -69,6 +70,21 @@ describe('job failure log', () => {
       errorFields(Object.assign(new Error('x'), { code: 'https://secret.example/a' })),
     ).toEqual({ errorName: 'Error' });
     expect(errorFields('string failure')).toEqual({ errorName: 'UnknownError' });
+    // A failed tool reports how it ended, never its arguments or output.
+    const ffmpeg = new CommandError('ffmpeg', 1, null, false, false, {
+      stderr: 'https://private.example/source.mp4: Invalid data',
+    });
+    expect(errorFields(ffmpeg)).toEqual({
+      errorName: 'CommandError',
+      tool: 'ffmpeg',
+      exitCode: '1',
+      timedOut: false,
+      missing: false,
+    });
+    expect(errorFields(new CommandError('yt-dlp', null, 'SIGKILL', true, false))).toMatchObject({
+      tool: 'yt-dlp',
+      timedOut: true,
+    });
     expect(errorFields(new MediaError('source_timeout', 'Download timed out', true))).toEqual({
       errorName: 'MediaError',
       code: 'source_timeout',

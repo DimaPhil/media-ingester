@@ -7,6 +7,7 @@ import {
   type SynthesisOutput,
 } from '@media-ingest/sdk';
 import type { ErrorDetails, MediaRequest } from '@media-ingest/contracts';
+import { retryAfterMs } from '../retry-after.js';
 
 export function assertSelectedProvider(request: MediaRequest, provider: MediaRequest['provider']) {
   if (request.provider !== provider)
@@ -78,13 +79,6 @@ export function parseModelJson(text: string): unknown {
       .replace(/\s*```$/, ''),
   );
 }
-/** Milliseconds from an HTTP `Retry-After` value (delta seconds or HTTP date); else undefined. */
-export function retryAfterMs(value: string | null, now = Date.now()): number | undefined {
-  if (!value) return undefined;
-  const ms = /^\d+$/.test(value.trim()) ? Number(value.trim()) * 1000 : Date.parse(value) - now;
-  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
-}
-
 /**
  * A non-success HTTP status. 408, 429 and 5xx are worth retrying; the body is never kept. A
  * `Retry-After` hint lets the worker wait as long as the provider asked.

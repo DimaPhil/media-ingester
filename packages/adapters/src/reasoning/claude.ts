@@ -25,15 +25,17 @@ export class ClaudeReasoner implements SubscriptionReasoner {
     options: SubscriptionUnderstandingOptions,
     processOptions: SubscriptionProcessOptions,
   ): Promise<unknown> {
+    // `auth status` exits 1 when logged out, still printing its JSON report.
     const status = await runSubscriptionProcess(
       options.claudePath ?? 'claude',
       ['auth', 'status', '--json'],
-      processOptions,
+      { ...processOptions, returnFailure: true },
     );
     let auth: { loggedIn?: boolean; authMethod?: string; apiProvider?: string };
     try {
       auth = JSON.parse(status.stdout);
     } catch {
+      if (status.exitCode !== 0) throw cliExitError(status.exitCode, status.stderr + status.stdout);
       throw new MediaError(
         'subscription_auth_required',
         'Native Claude subscription login is required',

@@ -33,7 +33,7 @@ const TRANSIENT_CODES: ReadonlySet<string> = new Set([
 ]);
 const MAX_RETRY_DELAY_MS = 60_000;
 /** Calls per terminal write (complete or fail) when the repository fails without a lease loss. */
-const TERMINAL_WRITE_ATTEMPTS = 3;
+const WRITE_ATTEMPTS = 3;
 
 /** True for a retryable transport failure that another call can fix. Output problems are excluded. */
 function transient(error: unknown): error is MediaError {
@@ -61,6 +61,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Resolves after `ms` without keeping the process alive. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+}
+
 /** Where the current attempt is; failures record it with the chunk being processed, if any. */
 interface Progress {
   stage: RunningStage;
@@ -68,6 +73,11 @@ interface Progress {
   chunkErrors: WeakMap<object, Record<string, number>>;
   /** A terminal write (complete, cached completion or failure) succeeded. */
   finished: boolean;
+  /**
+   * A terminal write failed in the repository itself (not a fenced rejection). The job keeps its
+   * checkpoints, so recording a failure would replace a finished result with an error.
+   */
+  writeFailed?: boolean;
 }
 const providerStages: ReadonlySet<RunningStage> = new Set([
   'processing',
@@ -149,7 +159,14 @@ export class JobWorker {
     let leaseExpiresAt = claimedAt + this.leaseMs;
     const progress: Progress = { stage: 'resolving', chunkErrors: new WeakMap(), finished: false };
     const timer = setInterval(() => {
-      if (heartbeat || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
+      // Checked on every tick so a renewal that never settles cannot keep the work alive.
+      if (this.now() >= leaseExpiresAt) {
+        leaseLost = true;
+        abort.abort(new LeaseLostError());
+        return;
+      }
+      if (heartbeat) return;
       const sentAt = this.now();
       heartbeat = this.repository
         .heartbeat(job.id, token, sentAt, this.leaseMs)
@@ -174,6 +191,9 @@ export class JobWorker {
       await this.process(lease, context, abort, progress);
     } catch (error) {
       if (error instanceof LeaseLostError) leaseLost = true;
+      // A completion the repository could not store is recovered from checkpoints once the
+      // lease expires; the error still reaches the caller's log.
+      if (progress.writeFailed && !leaseLost) throw error;
       if (!leaseLost && !signal?.aborted) {
         const failure = describeFailure(error, {
           stage: progress.stage,
@@ -199,11 +219,13 @@ export class JobWorker {
         }
       }
     } finally {
-      // Without a durable terminal write the job stays running until its lease expires; look
-      // again then instead of waiting for the idle poll.
-      if (!progress.finished && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
       clearInterval(timer);
-      await heartbeat;
+      // A wedged renewal must not hold the worker slot or the workspace.
+      if (heartbeat) await Promise.race([heartbeat, delay(this.heartbeatMs)]);
+      // Without a durable terminal write the job stays running until its lease expires; look
+      // again then instead of waiting for the idle poll. Scheduled after the last renewal settled
+      // (or was given up), so the wake-up does not come before the lease it waits for.
+      if (!progress.finished && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
       signal?.removeEventListener('abort', externalAbort);
       try {
         await this.options.media.cleanup(context);
@@ -215,24 +237,35 @@ export class JobWorker {
   }
 
   /**
-   * Runs a terminal write, repeating it after a repository failure that is not a lease loss. A
-   * repeated write after an unacknowledged commit fails as a lost lease, which is harmless.
+   * Runs a fenced write, repeating it after a repository failure such as a dropped connection.
+   * A `MediaError` (lost lease, changed source or plan) ends it at once. Checkpoints are
+   * idempotent under the fence, and a terminal write repeated after an unacknowledged commit
+   * fails as a lost lease, which is harmless.
    */
+  private async persist(write: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await write();
+      } catch (error) {
+        if (error instanceof MediaError || signal?.aborted || attempt >= WRITE_ATTEMPTS)
+          throw error;
+        await sleep(this.retryDelayMs * 2 ** (attempt - 1), signal);
+      }
+    }
+  }
+
+  /** A terminal write; a repository failure that outlasts its retries records nothing else. */
   private async terminal(
     write: () => Promise<void>,
     progress: Progress,
     signal?: AbortSignal,
   ): Promise<void> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await write();
-        progress.finished = true;
-        return;
-      } catch (error) {
-        if (error instanceof MediaError || attempt >= TERMINAL_WRITE_ATTEMPTS || signal?.aborted)
-          throw error;
-        await sleep(this.retryDelayMs * 2 ** (attempt - 1), signal);
-      }
+    try {
+      await this.persist(write, signal);
+      progress.finished = true;
+    } catch (error) {
+      if (!(error instanceof MediaError) && !signal?.aborted) progress.writeFailed = true;
+      throw error;
     }
   }
 
@@ -259,6 +292,8 @@ export class JobWorker {
           Math.min(MAX_RETRY_DELAY_MS, Math.max(backoff, typeof hint === 'number' ? hint : 0)),
           signal,
         );
+        // A sibling may have failed the job during the wait; do not start another call.
+        if (stop()) throw error;
       }
     }
   }
@@ -278,6 +313,11 @@ export class JobWorker {
         false,
         { interruptedAttempts: interrupted },
       );
+    // A crashed attempt's source copy would otherwise share the disk with this attempt's download.
+    if (job.attempt > 1)
+      await this.options.media.cleanup(context).catch((error: unknown) => {
+        this.options.onCleanupError?.(error);
+      });
     /**
      * Records a slow step before starting it: a few fenced writes per job, never per chunk. The
      * stage is progress information, so only a lost lease stops the attempt.
@@ -320,7 +360,10 @@ export class JobWorker {
     if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
       throw new MediaError('source_changed', 'Source duration changed since the saved plan');
     progress.stage = 'processing';
-    await this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now());
+    await this.persist(
+      () => this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now()),
+      abort.signal,
+    );
     let cursor = 0;
     let failure = undefined as { error: unknown } | undefined;
     const pending = plan.filter((chunk) => !job.chunks[String(chunk.index)]);
@@ -350,7 +393,10 @@ export class JobWorker {
           if (!abort.signal.aborted) failure ??= { error };
           return;
         }
-        await this.repository.saveChunk(job.id, token, chunk.index, validated, this.now());
+        await this.persist(
+          () => this.repository.saveChunk(job.id, token, chunk.index, validated, this.now()),
+          abort.signal,
+        );
         job.chunks[String(chunk.index)] = validated;
       }
     });
@@ -362,7 +408,10 @@ export class JobWorker {
     const result = aggregate(plan, job.chunks, job.request);
     const finalization: Finalization = { ...job.finalization };
     const checkpoint = async () => {
-      await this.repository.saveFinalization?.(job.id, token, finalization, this.now());
+      await this.persist(
+        async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+        abort.signal,
+      );
     };
     if (
       job.request.kind === 'understanding' &&

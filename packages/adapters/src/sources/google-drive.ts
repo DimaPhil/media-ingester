@@ -39,7 +39,7 @@ export class GoogleDriveSource extends DownloadSource {
       { signal, headers: { Authorization: `Bearer ${token}` } },
       service,
     );
-    const data = await serviceJson<{ name?: string; mimeType?: string }>(response, service);
+    const data = await serviceJson<{ name?: string; mimeType?: string }>(response, service, signal);
     if (typeof data?.name !== 'string' || !data.name)
       throw new MediaError('source_unavailable', 'Google Drive did not return a file name', true, {
         reason: 'invalid_response',

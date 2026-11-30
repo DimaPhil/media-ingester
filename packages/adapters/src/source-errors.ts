@@ -2,9 +2,14 @@ import { MediaError } from '@media-ingest/sdk';
 
 /**
  * Source failures with stable codes. Messages are written here and never include URLs, process
- * output or response bodies; `details` carries only statuses, system codes and fixed reasons.
+ * output or response bodies; `details` carries only statuses, system codes and fixed reasons. A
+ * `Retry-After` hint on a retryable status becomes `details.retryAfterMs` for the worker's backoff.
  */
-export function sourceHttpError(status: number, service = 'Source'): MediaError {
+export function sourceHttpError(
+  status: number,
+  service = 'Source',
+  retryAfterMs?: number,
+): MediaError {
   const details = { httpStatus: status };
   if (status === 404 || status === 410)
     return new MediaError('source_not_found', `${service} returned HTTP ${status}`, false, details);
@@ -15,12 +20,11 @@ export function sourceHttpError(status: number, service = 'Source'): MediaError 
       false,
       details,
     );
-  return new MediaError(
-    'source_unavailable',
-    `${service} returned HTTP ${status}`,
-    status === 408 || status === 429 || status >= 500,
-    details,
-  );
+  const retryable = status === 408 || status === 429 || status >= 500;
+  return new MediaError('source_unavailable', `${service} returned HTTP ${status}`, retryable, {
+    ...details,
+    ...(retryable && retryAfterMs ? { retryAfterMs } : {}),
+  });
 }
 
 const transientNetwork = new Set([

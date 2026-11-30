@@ -182,6 +182,10 @@ export interface MediaAdapter {
   loudness?(artifact: Artifact, context: AdapterContext): Promise<LoudnessProfile>;
   /** Deletes one chunk artifact early so a long job does not hold every chunk on disk. */
   release?(artifact: Artifact, context: AdapterContext): Promise<void>;
+  /**
+   * Deletes this attempt's workspace and those of the job's earlier attempts. The worker calls it
+   * when an attempt starts, since holding the lease proves earlier attempts ended, and when it ends.
+   */
   cleanup(context: AdapterContext): Promise<void>;
 }
 export interface ProviderAdapter {

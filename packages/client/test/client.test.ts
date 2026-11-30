@@ -115,6 +115,26 @@ describe('HTTP client', () => {
     const failure = client.call('info', {});
     await expect(failure).rejects.toMatchObject({ code: 'timeout' });
     await expect(failure).rejects.toThrow('timed out');
+    // Headers arrived in time, but the deadline expires while the body is still streaming.
+    const slowBody = vi.fn<typeof fetch>(
+      async (_url, init) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"service":'));
+              init!.signal!.addEventListener('abort', () => controller.error(init!.signal!.reason));
+            },
+          }),
+        ),
+    );
+    await expect(
+      new MediaClient({
+        baseUrl: 'https://example.com',
+        token: 'test-secret',
+        fetch: slowBody,
+        timeoutMs: 5,
+      }).call('info', {}),
+    ).rejects.toMatchObject({ code: 'timeout' });
     for (const timeoutMs of [0, -1, 1.5, Number.NaN])
       expect(
         () => new MediaClient({ baseUrl: 'https://example.com', token: 't', timeoutMs }),

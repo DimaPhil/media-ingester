@@ -12,7 +12,7 @@ import type {
 import { MediaError } from '@media-ingest/sdk';
 import { NodeFiles } from './files.js';
 import { runCommand } from './run-command.js';
-import { mediaInputPolicy, photoFrameMs, photoInput } from './media-input.js';
+import { mediaInputPolicy, photoFrameMs, photoInput, unreadable } from './media-input.js';
 import { probeMedia } from './probe.js';
 
 export { runCommand } from './run-command.js';
@@ -106,7 +106,10 @@ export class NodeMedia implements MediaAdapter {
       ],
       context.signal,
       this.options.timeoutMs,
-    );
+    ).catch((error: unknown) => {
+      // The source probed as readable; a decode failure here is corrupt media mid-stream.
+      throw unreadable(error);
+    });
     return {
       ...(await this.options.files.artifact(
         destination,

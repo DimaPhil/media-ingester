@@ -311,7 +311,20 @@ describe('agent-facing CLI output', () => {
             { status: 404 },
           ),
         )
-        .mockResolvedValueOnce(Response.json({ error: { code: 'BAD CODE' } }, { status: 401 })),
+        .mockResolvedValueOnce(Response.json({ error: { code: 'BAD CODE' } }, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ version: RELEASE_VERSION, contractHash }))
+        .mockResolvedValueOnce(
+          Response.json(
+            {
+              error: {
+                code: 'provider_not_configured',
+                message: 'Set OPENAI_API_KEY <script>',
+                retryable: false,
+              },
+            },
+            { status: 503 },
+          ),
+        ),
     );
     const missing = await exec(['get', id]);
     expect(missing.code).toBe(1);
@@ -326,6 +339,18 @@ describe('agent-facing CLI output', () => {
       help: [expect.stringContaining('media setup')],
     });
     expect(missing.out + denied.out).not.toContain('not-printed');
+    // A configuration failure gets a local explanation, the server's retry verdict and a step.
+    const unconfigured = await exec(['transcribe', 'https://example.com/a.mp3']);
+    expect(JSON.parse(unconfigured.out)).toEqual({
+      error: {
+        code: 'provider_not_configured',
+        message: expect.stringContaining('not configured for this provider'),
+        retryable: false,
+        details: { httpStatus: 503 },
+      },
+      help: [expect.stringContaining('media transcribe --provider <another>')],
+    });
+    expect(unconfigured.out).not.toContain('<script>');
   });
 
   it('suggests schema help that exists for the invoked command', async () => {

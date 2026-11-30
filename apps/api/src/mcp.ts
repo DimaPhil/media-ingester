@@ -43,10 +43,14 @@ export function createMediaMcpHandler(
             } catch (thrown) {
               const { error, report: unexpected } = publicError(thrown);
               if (unexpected) report(thrown);
+              // No structuredContent: clients validate it against the tool's output schema even
+              // on errors, so the error object travels as a second, JSON text block.
               return {
                 isError: true,
-                content: [{ type: 'text' as const, text: `${error.code}: ${error.message}` }],
-                structuredContent: { error },
+                content: [
+                  { type: 'text' as const, text: `${error.code}: ${error.message}` },
+                  { type: 'text' as const, text: JSON.stringify({ error }) },
+                ],
               };
             }
           },

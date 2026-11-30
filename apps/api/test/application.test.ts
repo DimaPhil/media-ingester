@@ -343,6 +343,30 @@ describe('catalog-backed REST operations', () => {
     expect(upload).toHaveBeenCalledWith('owner', 'a.wav', 'YWJj');
   });
 
+  it('reports the direct request deadline as source_timeout for resolve and download', async () => {
+    const deadline = vi.spyOn(AbortSignal, 'timeout');
+    // The adapter sees its signal abort with a timeout and rethrows the raw abort reason.
+    const expire = async (_input: unknown, context: { signal: AbortSignal }) => {
+      expect(context.signal).toBe(deadline.mock.results.at(-1)!.value);
+      throw context.signal.reason;
+    };
+    for (const path of ['/v1/sources/resolve', '/v1/downloads']) {
+      const controller = new AbortController();
+      controller.abort(new DOMException('The operation timed out', 'TimeoutError'));
+      deadline.mockReturnValueOnce(controller.signal);
+      resolveSource.mockImplementationOnce(expire as never);
+      const response = await post(path, { source });
+      expect([path, response.status]).toEqual([path, 504]);
+      expect((await response.json()).error).toEqual({
+        code: 'source_timeout',
+        message: 'Source did not finish within 120 s',
+        retryable: true,
+      });
+    }
+    deadline.mockRestore();
+    expect(report).not.toHaveBeenCalled();
+  });
+
   it('maps domain errors and sanitizes backend failures and invalid output', async () => {
     for (const [code, status, retryable] of [
       ['forbidden', 403, false],
@@ -427,7 +451,9 @@ describe('MCP uses the same dispatcher', () => {
     const missingValue = await missing.json();
     expect(missingValue.result.isError).toBe(true);
     expect(missingValue.result.content[0].text).toBe('not_found: Job not found');
-    expect(missingValue.result.structuredContent).toEqual({
+    // Error objects never use structuredContent, which clients check against the output schema.
+    expect(missingValue.result).not.toHaveProperty('structuredContent');
+    expect(JSON.parse(missingValue.result.content[1].text)).toEqual({
       error: { code: 'not_found', message: 'Job not found', retryable: false },
     });
     resolveSource.mockRejectedValueOnce(new MediaError('source_timeout', 'Timed out', true));
@@ -435,7 +461,7 @@ describe('MCP uses the same dispatcher', () => {
       await (await mcp('tools/call', { name: 'media_resolve', arguments: { source } })).json()
     ).result;
     expect(timeout.content[0].text).toBe('source_timeout: Timed out');
-    expect(timeout.structuredContent.error.retryable).toBe(true);
+    expect(JSON.parse(timeout.content[1].text).error.retryable).toBe(true);
     // Routine service-classified failures are not server errors.
     expect(report).not.toHaveBeenCalled();
     resolveSource.mockRejectedValueOnce(new Error('provider password'));
@@ -490,7 +516,7 @@ describe('MCP uses the same dispatcher', () => {
         fileName: 'a.wav',
         data: 'YWJj',
       });
-      expect(value.result.structuredContent.error).toMatchObject({
+      expect(JSON.parse(value.result.content[1].text).error).toMatchObject({
         code: 'invalid_input',
         retryable: false,
         issues: [{ path: ['fileName'], message: 'Required' }],

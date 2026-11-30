@@ -435,6 +435,28 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     },
   );
 
+  it('reports a live lease only for the running attempt, judged by the repository clock', async () => {
+    let now = 30_000;
+    const workers = new PostgresJobRepository(sql, () => now);
+    const pending = await workers.enqueue(job());
+    expect(await workers.holdsLease(pending.ownerId, pending.id, 1)).toBe(false);
+    const lease = (await workers.claim(now, 100))!;
+    expect(await workers.holdsLease(pending.ownerId, pending.id, 1)).toBe(true);
+    expect(await workers.holdsLease(pending.ownerId, pending.id, 2)).toBe(false);
+    expect(await workers.holdsLease('another-owner', pending.id, 1)).toBe(false);
+    expect(await workers.holdsLease(pending.ownerId, 'not-a-job-id', 1)).toBe(false);
+    now = 30_100;
+    expect(await workers.holdsLease(pending.ownerId, pending.id, 1)).toBe(false);
+    // Back inside the lease so the job ends terminal and later claims never pick it up.
+    now = 30_050;
+    await workers.fail(
+      pending.id,
+      lease.token,
+      { code: 'test', message: 'test', retryable: true },
+      now,
+    );
+  });
+
   it('reports the latest applied migration version', async () => {
     const [row] = await sql<{ version: number }[]>`SELECT max(version) AS version
       FROM media_v1.migrations`;

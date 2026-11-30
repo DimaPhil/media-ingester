@@ -30,15 +30,13 @@ const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON;
 const { files, retention } = createUploadStorage(sql, config.MEDIA_WORK_ROOT);
 const repository = new PostgresJobRepository(sql, undefined, retention);
 // Leftovers from an earlier process: attempt workspaces whose lease no process holds, and this
-// host's provably stale credential locks. Another live process keeps its own workspaces.
+// host's provably stale credential locks. Another live process keeps its own workspaces. No
+// subscription call runs yet and one API process owns this container's temporary directory
+// (ADR 0017), so every subscription temporary workspace is a leftover.
 const swept = await removeStaleWorkspaces({
   workRoot: config.MEDIA_WORK_ROOT,
-  isLive: async ({ ownerId, jobId, attempt }) => {
-    const job = await repository.get(ownerId, jobId);
-    return (
-      job?.status === 'running' && job.attempt === attempt && (job.leaseExpiresAt ?? 0) > Date.now()
-    );
-  },
+  isLive: ({ ownerId, jobId, attempt }) => repository.holdsLease(ownerId, jobId, attempt),
+  tmpMinAgeMs: 0,
 });
 if (swept.attempts || swept.temporary)
   console.log(JSON.stringify({ level: 'info', event: 'workspaces_swept', ...swept }));

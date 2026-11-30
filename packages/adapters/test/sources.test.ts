@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -180,6 +180,19 @@ describe('source adapters', () => {
     );
     mocks.run.mockResolvedValueOnce('');
     await expect(sources.materialize(resolved, context)).rejects.toThrow('exactly one');
+    // A failed earlier try left a partial file under its final name (`--no-part`).
+    const directory = files.workspace(context);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'download-00001.webm'), 'partial');
+    mocks.run.mockImplementationOnce(async (_binary: string, args: string[]) => {
+      expect(args).toContain('--no-continue');
+      expect(await readdir(directory)).not.toContain('download-00001.webm');
+      await writeFile(join(directory, 'download-00001.m4a'), 'complete');
+      return '';
+    });
+    expect((await sources.materialize(resolved, context)).uri).toBe(
+      join(directory, 'download-00001.m4a'),
+    );
   });
   it('routes named Instagram/X and generic known hosts with provider-scoped cookies', async () => {
     const { files, context } = await setup();
@@ -383,6 +396,47 @@ describe('source adapters', () => {
       await expect(
         sources.resolve({ kind: 'telegram', uri: 'https://t.me/c/123/42' }, context),
       ).rejects.toMatchObject({ code: 'invalid_source', retryable: false });
+    }
+  });
+  it('names the fix for proxy failures only the owner can resolve and honours Retry-After', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files, telegramBaseUrl: 'https://proxy.test' });
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const problem = (status: number, type: string, headers: Record<string, string> = {}) =>
+      new Response(
+        JSON.stringify({ type: `https://telegram-proxy/errors/${type}`, detail: 'private text' }),
+        { status, headers: { 'content-type': 'application/problem+json', ...headers } },
+      );
+    const source = { kind: 'telegram' as const, uri: 'tg://chat/-100123/42' };
+    for (const [response, expected] of [
+      [
+        problem(401, 'unauthorized'),
+        { code: 'source_not_configured', details: { setting: 'TELEGRAM_PROXY_TOKEN' } },
+      ],
+      [
+        problem(503, 'telegram-auth-required'),
+        { code: 'source_not_configured', details: { reason: 'telegram-auth-required' } },
+      ],
+      [
+        problem(403, 'account-frozen'),
+        { code: 'source_not_configured', details: { reason: 'account-frozen' } },
+      ],
+      [
+        problem(503, 'telegram-connection'),
+        { code: 'source_unavailable', retryable: true, details: { httpStatus: 503 } },
+      ],
+      [
+        problem(429, 'local-rate-limit', { 'retry-after': '30' }),
+        { code: 'source_unavailable', retryable: true, details: { retryAfterMs: 30_000 } },
+      ],
+      [new Response('not json', { status: 404 }), { code: 'source_not_found' }],
+    ] as const) {
+      fetcher.mockResolvedValueOnce(response);
+      const failure = await sources.resolve(source, context).catch((error: unknown) => error);
+      expect(failure).toMatchObject(expected);
+      // Problem details are read for their type only; the body never reaches the error.
+      expect(JSON.stringify(failure)).not.toContain('private text');
     }
   });
   it('qualifies Telegram media IDs by chat so equal message numbers never share a result', async () => {

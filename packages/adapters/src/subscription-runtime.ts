@@ -201,10 +201,20 @@ export async function acquireCredentialLock(
       if (!info) continue;
       if (!info.isDirectory() || info.isSymbolicLink())
         throw new MediaError('subscription_lock_invalid', 'Credential lock is not a directory');
-      if (ownerStopped(await readOwner(lock)))
+      const owner = await readOwner(lock);
+      if (ownerStopped(owner))
         throw new MediaError(
           'subscription_lock_stale',
           `A stopped server process left a credential lock; restart the service to clear it, or verify no process uses ${lockName} and remove it`,
+        );
+      // One server owns a credential home (ADR 0017), so another host name means a server from
+      // before a host-name change, such as an upgrade, or a second server: an operator decides.
+      if (owner?.host !== undefined && owner.host !== hostname())
+        throw new MediaError(
+          'subscription_lock_stale',
+          `Another host holds the credential lock; verify no other server uses this credential home, then remove ${lockName}`,
+          false,
+          { reason: 'other_host' },
         );
       try {
         await delay(100, undefined, { signal });
