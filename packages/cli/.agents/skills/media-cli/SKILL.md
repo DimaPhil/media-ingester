@@ -1,6 +1,6 @@
 ---
 name: media-cli
-description: Submit media transcription or understanding jobs, upload media, inspect sources, and retrieve job results through the Media Ingest API using the media CLI. Use for this service's media workflows; not for editing video or transcribing with unrelated tools.
+description: Use when submitting transcription or media-understanding jobs, uploading media, inspecting sources or fetching results through the Media Ingest `media` CLI. Not for video editing.
 compatibility: Requires the media command, MEDIA_API_URL and MEDIA_API_TOKEN or a saved media setup configuration.
 ---
 
