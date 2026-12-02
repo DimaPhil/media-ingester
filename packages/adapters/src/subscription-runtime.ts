@@ -371,6 +371,14 @@ export function cliExitError(code: number | null, diagnostic: string): MediaErro
       false,
       details,
     );
+  // Codex reports a model outside the account's catalog as HTTP 400 `model_not_found`.
+  if (/model_not_found|model_not_in_accessible_catalog|model is not supported/i.test(diagnostic))
+    return new MediaError(
+      'subscription_model_unavailable',
+      'The selected model is not available to this subscription account',
+      false,
+      details,
+    );
   if (/rate.limit|usage.limit|quota|too many requests/i.test(diagnostic))
     return new MediaError(
       'subscription_rate_limited',

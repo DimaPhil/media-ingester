@@ -101,10 +101,10 @@ export async function transcribeCodexAudio(
         signal: context.signal,
         timeoutMs: 10_000,
       });
-      if (version.stdout.trim() !== 'codex-cli 0.163.0')
+      if (version.stdout.trim() !== 'codex-cli 0.173.0')
         throw new MediaError(
           'subscription_configuration',
-          'Experimental audio requires codex-cli 0.163.0',
+          'Experimental audio requires codex-cli 0.173.0',
         );
       const output = await streamAudio(artifact, context, options, workspace, env, durationMs, {
         // The finally below awaits the same memoized removal and reports its failure.

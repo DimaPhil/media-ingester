@@ -25,6 +25,7 @@ Use `media` for the deployed service. Processing runs on the server; the CLI upl
 | `provider_output_truncated`                                            | Output token limit reached, usually a model repetition loop               | Retry, then another provider                    |
 | `provider_blocked`                                                     | Prompt or answer refused (`finishReason`/`blockReason` in details)        | Another provider, or change the input or prompt |
 | `provider_not_configured`                                              | Server lacks that provider's credential                                   | Another provider; tell the operator             |
+| `subscription_model_unavailable`                                       | The subscription account's CLI does not offer `details.model`             | Submit again without `model`, or another model  |
 | `subscription_*`                                                       | Native Codex/Claude login, limits or timeouts                             | Operator action or retry; no paid fallback      |
 | `invalid_media`, `invalid_source`, `media_too_large`, `source_changed` | Input problem                                                             | Check the source (`resolve`) or submit again    |
 | `processing_failed`                                                    | Unexpected error; `details.errorName` names its class                     | Retry once, then report the job ID              |

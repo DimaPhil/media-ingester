@@ -9,7 +9,7 @@ RUN pnpm --filter @media-ingest/api deploy --legacy --prod /runtime
 
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates tini && python3 -m pip install --no-cache-dir --break-system-packages yt-dlp==2026.11.23 yt-dlp-ejs==0.8.0 && yt-dlp --version && rm -rf /var/lib/apt/lists/*
-RUN npm install -g @openai/codex@0.163.0 @anthropic-ai/claude-code@2.1.309 && codex --version && claude --version
+RUN npm install -g @openai/codex@0.173.0 @anthropic-ai/claude-code@2.1.309 && codex --version && claude --version
 WORKDIR /app
 COPY --from=build --chown=node:node /runtime ./
 RUN mkdir -p /data /auth/codex /auth/claude && chown -R node:node /data /auth

@@ -198,6 +198,37 @@ describe('job stage and next steps', () => {
     expect(failed('payload_too_large', false)).toBeUndefined();
   });
 
+  it('suggests the server default model when a subscription model is unavailable', () => {
+    const view = (model?: string) =>
+      jobView({
+        id: '00000000-0000-4000-8000-000000000001',
+        request: { ...request, provider: 'codex', ...(model ? { model } : {}) },
+        status: 'failed',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        attempt: 1,
+        result: null,
+        completedChunks: 0,
+        totalChunks: 1,
+        error: {
+          code: 'subscription_model_unavailable',
+          message: 'unavailable',
+          retryable: false,
+          details: { stage: 'processing', provider: 'codex', model: model ?? 'gpt-default' },
+        },
+      }).error?.nextSteps;
+    const { model: _model, ...withoutModel } = request;
+    expect(view('gpt-missing')).toEqual([
+      {
+        operation: 'submit',
+        input: { request: { ...withoutModel, provider: 'codex' } },
+        reason: expect.stringContaining('gpt-missing'),
+      },
+    ]);
+    // The server default itself is unavailable: no call can fix it.
+    expect(view()).toBeUndefined();
+  });
+
   it('offers retry before an alternative provider for a truncated chunk', async () => {
     const { sdk, provider } = fixture({ chunkConcurrency: 1 });
     provider.process.mockResolvedValueOnce(structuredClone(output)).mockRejectedValueOnce(

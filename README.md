@@ -44,7 +44,7 @@ Configure only the providers you use. API-backed options use `OPENAI_API_KEY`, `
 
 Subscription options use native CLI login in dedicated persisted credential homes: `MEDIA_CODEX_HOME` and, for Claude, `MEDIA_CLAUDE_HOME`. `codex` supports experimental subscription transcription through app-server WebRTC v3 and understanding; `claude-code` supports understanding only. Both understanding paths receive prepared timestamped frames and a Codex transcript in the initial agent context. Silent video skips ASR. Translation stays on the selected subscription agent, and subscription failures never fall back to paid APIs.
 
-The container pins Codex 0.163.0 and Claude Code 2.1.309. Compose persists their separate auth volumes at `/auth/codex` and `/auth/claude`. Log in through the native CLIs as the owner:
+The container pins Codex 0.173.0 and Claude Code 2.1.309. Compose persists their separate auth volumes at `/auth/codex` and `/auth/claude`. Log in through the native CLIs as the owner:
 
 ```sh
 docker compose run --rm --no-deps -e CODEX_HOME=/auth/codex api codex -c 'cli_auth_credentials_store="file"' login --device-auth
@@ -65,7 +65,7 @@ Gemini preserves video for native video transcription and understanding. Subscri
 # Development CLI:
 pnpm cli --help
 # Released CLI (self-contained, no unpublished workspace dependencies):
-npm install -g ./media-ingest-cli-1.7.1.tgz
+npm install -g ./media-ingest-cli-1.7.2.tgz
 export MEDIA_API_URL=http://localhost:4000
 # Set MEDIA_API_TOKEN securely, or use media setup --token-stdin.
 media transcribe ./recording.mp3 --idempotency-key recording-001

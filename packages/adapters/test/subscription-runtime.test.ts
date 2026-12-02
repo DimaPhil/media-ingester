@@ -229,6 +229,10 @@ it.skipIf(process.platform === 'win32')(
 it.each([
   ['authentication required PRIVATE_FIXTURE', 'subscription_auth_required'],
   ['rate limit PRIVATE_FIXTURE', 'subscription_rate_limited'],
+  [
+    `ERROR: ${JSON.stringify({ type: 'error', status: 400, error: { message: "The 'PRIVATE_FIXTURE' model is not supported when using Codex with a ChatGPT account.", code: 'model_not_found', subreason: 'model_not_in_accessible_catalog' } })}`,
+    'subscription_model_unavailable',
+  ],
   ['unexpected PRIVATE_FIXTURE', 'subscription_failed'],
 ])('classifies failures while redacting child diagnostics: %s', async (diagnostic, code) => {
   const running = runSubscriptionProcess(

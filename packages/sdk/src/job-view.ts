@@ -155,12 +155,18 @@ function failedSteps(
       reason:
         'The job was interrupted repeatedly, for example by restarts or a crash; check server health, then retry, which resets the count and reuses completed chunks',
     });
-  const alternative = alternatives.find((provider) => provider !== job.request.provider);
-  if (providerFailure(error) && alternative) {
-    const { model: _model, ...request } = job.request;
+  const { model, ...withoutModel } = job.request;
+  if (error.code === 'subscription_model_unavailable' && model)
     steps.push({
       operation: 'submit',
-      input: { request: { ...request, provider: alternative } },
+      input: { request: withoutModel },
+      reason: `Model ${model} is not in this subscription account's catalog; submit without a model to use the server default`,
+    });
+  const alternative = alternatives.find((provider) => provider !== job.request.provider);
+  if (providerFailure(error) && alternative) {
+    steps.push({
+      operation: 'submit',
+      input: { request: { ...withoutModel, provider: alternative } },
       reason: `Process with ${alternative} instead; uses that provider's quota`,
     });
   }

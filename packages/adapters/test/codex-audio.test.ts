@@ -89,7 +89,7 @@ const artifact = { uri: '/tmp/clip.wav', fileName: 'clip.wav', fingerprint: 'a' 
 const options = { codexHome: '/tmp/dedicated-codex' };
 function fixture(account = 'chatgpt') {
   mocks.run.mockImplementation(async (_path: string, args: string[]) => ({
-    stdout: args[0] === '--version' ? 'codex-cli 0.163.0' : '{"format":{"duration":"1"}}',
+    stdout: args[0] === '--version' ? 'codex-cli 0.173.0' : '{"format":{"duration":"1"}}',
     stderr: '',
   }));
   const children: any[] = [];
@@ -490,7 +490,7 @@ describe('Codex realtime lifecycle', () => {
       .mockResolvedValueOnce({ stdout: 'codex-cli 9.0.0', stderr: '' });
     await expect(
       transcribeCodexAudio(artifact, { signal: new AbortController().signal } as any, options),
-    ).rejects.toThrow('0.163.0');
+    ).rejects.toThrow('0.173.0');
     expect(mocks.spawn).not.toHaveBeenCalled();
     mocks.run.mockResolvedValueOnce({ stdout: '{"format":{"duration":"61"}}', stderr: '' });
     await expect(
