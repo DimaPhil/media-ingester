@@ -17,6 +17,13 @@ export interface YtDlpOptions extends DownloadOptions {
 }
 /** yt-dlp metadata lookups are short; the download keeps the whole source deadline. */
 const RESOLVE_TIMEOUT_MS = 60_000;
+/**
+ * The fields resolution reads, one JSON line per video, plus one line per enclosing playlist. The
+ * full `--dump-single-json` document can exceed the output buffer: YouTube's auto-translated
+ * caption URLs alone reach 11 MB for a one-minute video.
+ */
+const VIDEO_FIELDS = '%(.{id,title,ext,duration,availability,age_limit,is_live,live_status})j';
+const PLAYLIST_FIELDS = 'playlist:%(.{_type})j';
 
 // yt-dlp skips a file over --max-filesize with this notice, usually still exiting 0.
 const oversized = /larger than max-filesize/i;
@@ -133,7 +140,10 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         '--ignore-config',
         '--no-playlist',
         '--skip-download',
-        '--dump-single-json',
+        '--print',
+        VIDEO_FIELDS,
+        '--print',
+        PLAYLIST_FIELDS,
         '--socket-timeout',
         '30',
         ...args,
@@ -145,34 +155,36 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
     ).catch((error: unknown) => {
       throw ytDlpError(error);
     });
-    let parsed: unknown;
+    let items: unknown[] = [];
     try {
-      parsed = JSON.parse(raw);
+      items = raw
+        .split('\n')
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line) as unknown);
     } catch {
-      parsed = undefined;
+      items = [];
     }
-    if (!parsed || typeof parsed !== 'object')
+    if (!items.length || items.some((item) => !item || typeof item !== 'object'))
       throw new MediaError('source_unavailable', 'yt-dlp returned unreadable metadata', true, {
         tool: 'yt-dlp',
         reason: 'invalid_output',
       });
-    const data = parsed as {
+    // Only the playlist line carries `_type`; a video line never does.
+    if (items.length > 1 || '_type' in (items[0] as object))
+      throw new MediaError(
+        'invalid_input',
+        'Playlists and multi-item posts are not supported; select a single video',
+      );
+    const data = items[0] as {
       id?: string;
       title?: string;
       ext?: string;
-      _type?: string;
-      entries?: unknown;
       duration?: number;
       availability?: string;
       age_limit?: number;
       is_live?: boolean;
       live_status?: string;
     };
-    if (['playlist', 'multi_video'].includes(data._type ?? '') || data.entries !== undefined)
-      throw new MediaError(
-        'invalid_input',
-        'Playlists and multi-item posts are not supported; select a single video',
-      );
     return {
       source: { ...source, uri },
       fileName: safeName(`${data.title ?? 'video'}.${data.ext ?? 'mp4'}`),

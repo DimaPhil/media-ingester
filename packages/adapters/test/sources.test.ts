@@ -159,10 +159,19 @@ describe('source adapters', () => {
     expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
       expect.arrayContaining(['-f', 'bestaudio/best[ext=mp4]/best']),
     );
-    mocks.run.mockResolvedValueOnce(JSON.stringify({ _type: 'playlist' }));
-    await expect(
-      sources.resolve({ kind: 'youtube', uri: 'https://youtu.be/x' }, context),
-    ).rejects.toThrow('Playlists');
+    // Resolution prints only the fields it reads; a full dump can exceed the output buffer.
+    expect(mocks.run.mock.calls[0]![1]).toContain('--print');
+    expect(mocks.run.mock.calls[0]![1]).not.toContain('--dump-single-json');
+    // yt-dlp prints a playlist line after its videos; either shape is rejected.
+    for (const output of [
+      `${JSON.stringify({ _type: 'playlist' })}\n`,
+      `${JSON.stringify({ id: 'a' })}\n${JSON.stringify({ id: 'b' })}\n${JSON.stringify({ _type: 'multi_video' })}\n`,
+    ]) {
+      mocks.run.mockResolvedValueOnce(output);
+      await expect(
+        sources.resolve({ kind: 'youtube', uri: 'https://youtu.be/x' }, context),
+      ).rejects.toThrow('Playlists');
+    }
   });
   it('supports operator-approved yt-dlp hosts and rejects missing downloads', async () => {
     const { files, context } = await setup();
