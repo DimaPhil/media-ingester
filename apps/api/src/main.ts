@@ -132,6 +132,7 @@ const application = createApplication({
   frames,
   authStore,
   publicUrl: config.MEDIA_PUBLIC_URL,
+  internalHosts: config.MEDIA_INTERNAL_HOSTS,
   ownerToken: config.MEDIA_OWNER_TOKEN,
   logger: (error) => console.error(operationalErrorLog('request_failed', error)),
 });
