@@ -266,8 +266,10 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
     const entries = (await readdir(directory)).filter(
       (name) => downloads(name) && !name.endsWith('.ytdl'),
     );
+    // yt-dlp exits 0 after skipping an oversized format. With separate video and audio formats
+    // the other one is still downloaded, which leaves one file that is not the requested media.
+    if (oversized.test(output)) throw mediaTooLarge(maxBytes);
     if (entries.length !== 1) {
-      if (oversized.test(output)) throw mediaTooLarge(maxBytes);
       throw new MediaError(
         'source_unavailable',
         'yt-dlp did not produce exactly one media file',

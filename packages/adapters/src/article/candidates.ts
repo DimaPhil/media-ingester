@@ -97,6 +97,12 @@ export function selectDistinct<T extends { hash: bigint }>(
 }
 
 /**
+ * One frame per second, each the frame on screen at that whole second. The default rounding picks
+ * a frame up to half a second later, which is not the frame the article later renders by seeking.
+ */
+const SAMPLING = 'fps=1:round=up';
+
+/**
  * Finds up to 40 distinct frames worth showing the writer. Pass one samples the video once per
  * second and lists scene changes; pass two writes the chosen seconds as JPEGs of at most 640
  * pixels together with tiny grayscale thumbnails for duplicate detection.
@@ -118,7 +124,7 @@ export async function candidateFrames(
     '-map',
     '0:V:0',
     '-vf',
-    `fps=1,select='gt(scene,${SCENE_THRESHOLD})',metadata=print:file=-`,
+    `${SAMPLING},select='gt(scene,${SCENE_THRESHOLD})',metadata=print:file=-`,
     '-f',
     'null',
     '-',
@@ -135,7 +141,7 @@ export async function candidateFrames(
   const picked = seconds.map((second) => `eq(t\\,${second})`).join('+');
   await run([
     '-filter_complex',
-    `[0:V:0]fps=1,select='${picked}',split[full][small];` +
+    `[0:V:0]${SAMPLING},select='${picked}',split[full][small];` +
       `[full]scale=640:640:force_original_aspect_ratio=decrease[jpeg];` +
       `[small]scale=${HASH_WIDTH}:${HASH_HEIGHT}:flags=area,format=gray[gray]`,
     '-map',

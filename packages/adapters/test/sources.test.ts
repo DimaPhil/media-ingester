@@ -202,6 +202,14 @@ describe('source adapters', () => {
     expect((await sources.materialize(resolved, context)).uri).toBe(
       join(directory, 'download-00001.m4a'),
     );
+    // An oversized video format is skipped with exit 0 while its audio format still downloads.
+    mocks.run.mockImplementationOnce(async () => {
+      await writeFile(join(directory, 'download-00001.f140.m4a'), 'audio only');
+      return '[download] File is larger than max-filesize (2000 bytes > 10 bytes). Aborting.';
+    });
+    await expect(sources.materialize(resolved, context)).rejects.toMatchObject({
+      code: 'media_too_large',
+    });
   });
   it('routes named Instagram/X and generic known hosts with provider-scoped cookies', async () => {
     const { files, context } = await setup();

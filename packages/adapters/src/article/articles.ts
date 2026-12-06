@@ -83,7 +83,11 @@ export class NodeArticles implements ArticleAdapter {
           inspection.durationMs,
           join(this.options.files.workspace(context), 'article-candidates'),
           context.signal,
-          { ffmpegPath: options.ffmpegPath },
+          // Two decode passes over the whole video: allow a quarter of its length on a busy host.
+          {
+            ffmpegPath: options.ffmpegPath,
+            timeoutMs: Math.max(15 * 60_000, inspection.durationMs / 4),
+          },
         )
       : [];
     if (!transcript.text.trim() && !candidates.length)

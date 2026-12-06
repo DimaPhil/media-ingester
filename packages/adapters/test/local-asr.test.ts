@@ -166,6 +166,44 @@ describe('local speech recognition', () => {
     await expect(queued).rejects.toThrow('gave up');
   });
 
+  it('hands a freed slot past a cancelled waiter to the next one', async () => {
+    const fake = recognizer();
+    let release!: () => void;
+    fake.decode.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ tokens: [], timestamps: [] });
+        }),
+    );
+    const transcriber = new LocalTranscriber({ load: async () => fake });
+    const cancelled = new AbortController();
+    const first = transcriber.transcribe(speech, signal, { durationMs: 2000 });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const second = transcriber.transcribe(speech, cancelled.signal, { durationMs: 2000 });
+    const third = transcriber.transcribe(speech, signal, { durationMs: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    cancelled.abort(new Error('gave up'));
+    release();
+    await first;
+    await expect(second).rejects.toThrow('gave up');
+    await expect(third).resolves.toMatchObject({ segments: [expect.anything()] });
+  });
+
+  it('keeps the video timeline when the audio track starts late', async () => {
+    const late = join(root, 'late.mkv');
+    await run('ffmpeg', [
+      ...'-nostdin -v error -y -f lavfi -i testsrc2=size=64x48:rate=5:duration=3'.split(' '),
+      ...'-f lavfi -i sine=f=440:d=2 -filter_complex [1:a]asetpts=PTS+1/TB[a]'.split(' '),
+      ...'-map 0:v -map [a] -c:v mpeg4 -c:a pcm_s16le'.split(' '),
+      late,
+    ]);
+    const fake = recognizer();
+    const output = await new LocalTranscriber({ load: async () => fake }).transcribe(late, signal);
+    // Two seconds of sound after one second of padding; the sentence sits one second in.
+    expect(fake.windows[0]).toBeCloseTo(3, 1);
+    expect(output.segments[0]).toMatchObject({ startMs: 1000 });
+  });
+
   it('groups tokens into sentences, splitting on pauses and long runs', () => {
     expect(
       windowSegments(
