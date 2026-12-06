@@ -9,7 +9,7 @@ import {
 import { runCommand } from './run-command.js';
 import { mediaInputPolicy, unreadable } from './media-input.js';
 import { probeMedia } from './probe.js';
-import { transcribeCodexAudio } from './codex-audio.js';
+import { localAsrNotConfigured } from './local-asr.js';
 import type { Frame, SubscriptionUnderstandingOptions } from './reasoning/reasoner.js';
 
 export const frameIntervalMs = 5_000;
@@ -55,40 +55,11 @@ export async function prepareSubscriptionMedia(
   if (!audio && !video)
     throw new MediaError('subscription_invalid_media', 'No audio or video stream was found');
   // Finish speech recognition before a reasoning process is started or receives any context.
+  // It runs on the local CPU engine; no subscription or paid route is involved (ADR 0018).
   let transcript: ChunkOutput | null = null;
   if (audio) {
-    const audioPath = join(workspace, 'audio.wav');
-    await runCommand(
-      options.ffmpegPath ?? 'ffmpeg',
-      [
-        '-nostdin',
-        '-v',
-        'error',
-        '-y',
-        ...mediaInputPolicy,
-        '-i',
-        artifact.uri,
-        '-t',
-        String(durationMs / 1000),
-        '-vn',
-        '-ac',
-        '1',
-        '-ar',
-        '16000',
-        '-c:a',
-        'pcm_s16le',
-        audioPath,
-      ],
-      context.signal,
-      limitMs,
-    ).catch((error: unknown) => {
-      throw unreadable(error, 'Clip audio');
-    });
-    transcript = await transcribeCodexAudio(
-      { ...artifact, uri: audioPath, fileName: 'audio.wav', mimeType: 'audio/wav', durationMs },
-      context,
-      options,
-    );
+    if (!options.transcriber) throw localAsrNotConfigured();
+    transcript = await options.transcriber.transcribe(artifact.uri, context.signal, { durationMs });
   }
   const frames: Frame[] = [];
   if (video)

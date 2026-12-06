@@ -2,7 +2,12 @@ import { openAsBlob } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import type { ErrorDetails, MediaRequest, ResolvedSource } from '@media-ingest/contracts';
+import type {
+  ChunkedRequest,
+  ErrorDetails,
+  MediaRequest,
+  ResolvedSource,
+} from '@media-ingest/contracts';
 import {
   MediaError,
   type AdapterContext,
@@ -101,7 +106,7 @@ export class GeminiProvider extends ApiProvider {
       : (this.options.transcriptionModel ?? defaultTranscriptionModel);
   }
 
-  override inputFormat(_request: MediaRequest, inspection: MediaInspection): MediaInputFormat {
+  override inputFormat(_request: ChunkedRequest, inspection: MediaInspection): MediaInputFormat {
     return inspection.hasVideo ? 'video' : 'audio';
   }
 
@@ -114,7 +119,7 @@ export class GeminiProvider extends ApiProvider {
    * Gemini fetches public YouTube videos itself, so no bytes are downloaded, re-encoded or
    * uploaded. Private, unlisted, age-restricted and live videos keep the download path.
    */
-  remoteMedia(_request: MediaRequest, source: ResolvedSource): RemoteMedia | null {
+  remoteMedia(_request: ChunkedRequest, source: ResolvedSource): RemoteMedia | null {
     const { mediaId, durationMs, availability, ageLimit, live } = source.metadata;
     if (
       this.options.youtubeUrls === false ||
@@ -135,7 +140,7 @@ export class GeminiProvider extends ApiProvider {
   async processRemote(
     media: RemoteMedia,
     chunk: Chunk,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ): Promise<ChunkOutput> {
     const seconds = (ms: number) => `${ms / 1000}s`;
@@ -168,7 +173,7 @@ export class GeminiProvider extends ApiProvider {
   /** Text-only call with the understanding model over the span analyses. */
   async synthesize(
     input: SynthesisInput,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ): Promise<SynthesisOutput> {
     const model = this.resolveModel(request);
@@ -195,7 +200,7 @@ export class GeminiProvider extends ApiProvider {
 
   async process(
     artifact: Artifact,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ): Promise<ChunkOutput> {
     const model = this.resolveModel(request);
@@ -205,7 +210,7 @@ export class GeminiProvider extends ApiProvider {
 
   private async processUpload(
     artifact: Artifact,
-    request: MediaRequest,
+    request: ChunkedRequest,
     model: string,
     apiKey: string,
     call: ProviderCall,
@@ -451,7 +456,7 @@ function clock(ms: number): string {
  * timeline even when offsets clip it, so timestamps use that timeline and the code converts them.
  * Clip-relative milliseconds drifted past the clip in live runs; this format stayed within it.
  */
-function instructions(request: MediaRequest, clip: Clip): string {
+function instructions(request: ChunkedRequest, clip: Clip): string {
   const task =
     request.kind === 'transcription'
       ? `Transcribe in the source language. ${request.inputLanguage ? `Expected language: ${request.inputLanguage}.` : ''} Return JSON {"text":string,"detectedLanguage":string|null,"segments":[{"start":string,"end":string,"text":string,"speaker"?:string}]}. If segment timing is uncertain, return the full transcript with empty segments.`
@@ -520,7 +525,7 @@ const outputTokenLimit = 65_536;
 /** The provider's chunk length, assumed when a chunk's duration is unknown. */
 const defaultChunkMs = 10 * 60_000;
 
-export function chunkOutputTokens(request: MediaRequest, durationMs: number | undefined): number {
+export function chunkOutputTokens(request: ChunkedRequest, durationMs: number | undefined): number {
   const seconds = (durationMs && durationMs > 0 ? durationMs : defaultChunkMs) / 1000;
   return Math.min(
     outputTokenLimit,
@@ -542,7 +547,7 @@ export function translationOutputTokens(prompt: string): number {
   );
 }
 
-function chunkOutput(request: MediaRequest, durationMs: number | undefined): GeminiOutput {
+function chunkOutput(request: ChunkedRequest, durationMs: number | undefined): GeminiOutput {
   return {
     schema: request.kind === 'transcription' ? schemas.transcription : schemas.understanding,
     maxOutputTokens: chunkOutputTokens(request, durationMs),

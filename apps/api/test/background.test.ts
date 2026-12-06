@@ -97,4 +97,27 @@ describe('background tasks', () => {
     await vi.advanceTimersByTimeAsync(10 * HOUR);
     expect(expireJobs).toHaveBeenCalledTimes(3);
   });
+
+  it('sweeps orphaned article frames at startup and on the timer, reporting failures', async () => {
+    const sweepFrames = vi.fn(async () => 0);
+    const onError = vi.fn();
+    const maintenance = startMaintenance({
+      cleanUploads: async () => 0,
+      expireJobs: async () => 0,
+      pruneAuth: async () => {},
+      sweepFrames,
+      intervalMs: HOUR,
+      onError,
+    });
+    await settle();
+    expect(sweepFrames).toHaveBeenCalledTimes(1);
+    maintenance.workersIdle();
+    await settle();
+    expect(sweepFrames).toHaveBeenCalledTimes(1);
+    sweepFrames.mockRejectedValueOnce(new Error('disk'));
+    await vi.advanceTimersByTimeAsync(HOUR);
+    await settle();
+    expect(onError).toHaveBeenCalledExactlyOnceWith('frames', expect.any(Error));
+    await maintenance.stop();
+  });
 });

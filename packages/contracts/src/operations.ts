@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  frameIdSchema,
   jobSchema,
   remoteRequestSchema,
   remoteSourceSchema,
@@ -12,7 +13,7 @@ import {
   processedMediaSummarySchema,
 } from './media.js';
 
-export const RELEASE_VERSION = '1.7.2';
+export const RELEASE_VERSION = '1.8.0';
 export const API_VERSION = 'v1';
 export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
@@ -31,7 +32,7 @@ export const operations = {
   submit: {
     method: 'POST',
     path: '/v1/jobs',
-    description: 'Queue transcription or media understanding',
+    description: 'Queue transcription, media understanding or an article with video frames',
     scope: 'media:write',
     input: submit,
     output: remoteJobSchema,
@@ -116,6 +117,24 @@ export const operations = {
     input: z.object({ source: remoteSourceSchema }).strict(),
     output: z.object({ fileName: z.string(), data: z.string(), mimeType: z.string().optional() }),
   },
+  frame: {
+    method: 'GET',
+    path: '/v1/frames/:id',
+    description: 'Read an article frame (WebP) by its ID from a result',
+    scope: 'media:read',
+    input: z.object({ id: frameIdSchema }).strict(),
+    output: z.object({
+      id: frameIdSchema,
+      contentType: z.literal('image/webp'),
+      /** Base64 of the image bytes. REST sends the bytes themselves; see `binary`. */
+      data: z.string().min(4),
+    }),
+    /**
+     * REST answers with the decoded `data` as the body and `contentType` as its Content-Type.
+     * MCP and the CLI keep the JSON form.
+     */
+    binary: true,
+  },
   info: {
     method: 'GET',
     path: '/v1/info',
@@ -130,3 +149,8 @@ export type Input<K extends OperationId> = z.input<(typeof operations)[K]['input
 export type Output<K extends OperationId> = z.output<(typeof operations)[K]['output']>;
 export type Dispatch = <K extends OperationId>(id: K, input: Input<K>) => Promise<Output<K>>;
 export const operationIds = Object.keys(operations) as OperationId[];
+/** True when REST returns the operation's `data` as raw bytes instead of JSON. */
+export function isBinaryOperation(id: OperationId): boolean {
+  const operation = operations[id];
+  return 'binary' in operation && operation.binary;
+}

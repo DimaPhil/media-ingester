@@ -45,10 +45,12 @@ export interface MaintenanceOptions {
   expireJobs: () => Promise<unknown>;
   /** Deletes expired authentication entries. */
   pruneAuth: () => Promise<unknown>;
+  /** Deletes article frames whose job left no retained result. */
+  sweepFrames?: () => Promise<unknown>;
   /** Period of the fallback pass that runs every task. */
   intervalMs: number;
   /** Receives the failed task and its error; log it with `operationalErrorLog`. */
-  onError: (task: 'uploads' | 'jobs' | 'auth', error: unknown) => void;
+  onError: (task: 'uploads' | 'jobs' | 'auth' | 'frames', error: unknown) => void;
 }
 
 /**
@@ -60,10 +62,14 @@ export function startMaintenance(options: MaintenanceOptions) {
   const uploads = coalescedTask(options.cleanUploads, (error) => options.onError('uploads', error));
   const jobs = coalescedTask(options.expireJobs, (error) => options.onError('jobs', error));
   const auth = coalescedTask(options.pruneAuth, (error) => options.onError('auth', error));
+  const frames = coalescedTask(options.sweepFrames ?? (async () => {}), (error) =>
+    options.onError('frames', error),
+  );
   const runAll = () => {
     uploads.trigger();
     jobs.trigger();
     auth.trigger();
+    frames.trigger();
   };
   runAll();
   const timer = setInterval(runAll, options.intervalMs);
@@ -73,7 +79,7 @@ export function startMaintenance(options: MaintenanceOptions) {
     workersIdle: () => uploads.trigger(),
     async stop(): Promise<void> {
       clearInterval(timer);
-      await Promise.all([uploads.settled(), jobs.settled(), auth.settled()]);
+      await Promise.all([uploads.settled(), jobs.settled(), auth.settled(), frames.settled()]);
     },
   };
 }

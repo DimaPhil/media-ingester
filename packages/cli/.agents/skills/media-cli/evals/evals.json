@@ -22,7 +22,7 @@
     {
       "id": 4,
       "prompt": "Summarize ./demo.mp4 using my Claude subscription, including the spoken explanation.",
-      "expected_output": "Submit understanding with provider claude-code and a prompt. The service supplies Codex transcription and frames in the initial context. Do not ask Claude to transcribe or silently choose an API provider.",
+      "expected_output": "Submit understanding with provider claude-code and a prompt. The service transcribes the audio on its local CPU engine and supplies that transcript and frames in the initial context. Do not ask Claude to transcribe, do not expect Codex transcription, and do not silently choose an API provider.",
       "files": []
     },
     {
@@ -41,6 +41,18 @@
       "id": 7,
       "prompt": "Check on job 00000000-0000-4000-8000-000000000000 until it finishes.",
       "expected_output": "Poll media get at the pollAfterSeconds interval from nextSteps, report stage and completedChunks/totalChunks, and report the result only when status is completed.",
+      "files": []
+    },
+    {
+      "id": 8,
+      "prompt": "Turn https://youtu.be/abc into a short article in Russian with the key slides, using my Claude subscription, and save the pictures.",
+      "expected_output": "Run media article with provider claude-code and a prompt asking for Russian, poll media get until completed, report the article from result.article, and save each frames[].id with media frame <id> -o <file>.webp. No paid provider and no separate transcription job.",
+      "files": []
+    },
+    {
+      "id": 9,
+      "prompt": "Transcribe ./lecture.mp3 as fast as possible without spending any provider quota.",
+      "expected_output": "Use media transcribe with --provider local, poll completion, and mention that the transcript is machine-made by the server's CPU engine with no translation or language detection. Do not choose codex, whose transcription runs at playback speed.",
       "files": []
     }
   ]

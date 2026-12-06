@@ -1,4 +1,4 @@
-import type { MediaRequest } from '@media-ingest/contracts';
+import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import { assertSelectedProvider } from './shared.js';
 import {
   MediaError,
@@ -36,7 +36,9 @@ export abstract class ApiProvider implements ProviderAdapter {
   assertConfigured(request: MediaRequest): void {
     const setting =
       this.missingSetting() ??
-      (request.targetLanguage ? this.translation.missingSetting() : undefined);
+      (request.kind !== 'article' && request.targetLanguage
+        ? this.translation.missingSetting()
+        : undefined);
     if (setting)
       throw new MediaError(
         'provider_not_configured',
@@ -93,7 +95,7 @@ export abstract class ApiProvider implements ProviderAdapter {
     }
   }
 
-  async translate(text: string, request: MediaRequest, context: AdapterContext): Promise<string> {
+  async translate(text: string, request: ChunkedRequest, context: AdapterContext): Promise<string> {
     assertSelectedProvider(request, this.id);
     if (!request.targetLanguage) return text;
     const prompt = `Translate accurately to ${request.targetLanguage}, preserving speaker markers. Return JSON {"translatedText":string}.\n\n${text}`;

@@ -1,4 +1,12 @@
-import { resultSchema, type ResolvedSource } from '@media-ingest/contracts';
+import {
+  articleResultSchema,
+  jobResultSchema,
+  resultSchema,
+  type ArticleRequest,
+  type ChunkedRequest,
+  type ResolvedSource,
+} from '@media-ingest/contracts';
+import { ARTICLE_MAX_VIDEO_HEIGHT, articleText } from './article.js';
 import { findReusableResult, RESULT_CACHE_CANDIDATES } from './cache.js';
 import { aggregate, NO_PAUSES, planChunks, validateChunk } from './chunks.js';
 import { synthesisParts, synthesizeWhole } from './synthesis.js';
@@ -7,6 +15,7 @@ import { describeFailure, type RunningStage } from './job-view.js';
 import { joinTranslation, translationPieces, translationSourceHash } from './translation.js';
 import type {
   AdapterContext,
+  Artifact,
   Chunk,
   ChunkOutput,
   Finalization,
@@ -81,6 +90,7 @@ interface Progress {
 }
 const providerStages: ReadonlySet<RunningStage> = new Set([
   'processing',
+  'writing',
   'synthesizing',
   'translating',
 ]);
@@ -92,6 +102,17 @@ interface Prepared {
   loudness?: LoudnessProfile;
   sizeBytes?: number;
   run(chunk: Chunk): Promise<ChunkOutput>;
+}
+
+/** A retry may only continue saved work on the bytes that work was made from. */
+function assertSameSource(saved: string | null, artifact: Artifact): void {
+  if (!artifact.fingerprint)
+    throw new MediaError('invalid_source', 'Source adapter did not supply a content fingerprint');
+  if (saved !== null && saved !== artifact.fingerprint)
+    throw new MediaError(
+      'source_changed',
+      'Source bytes changed since the saved chunks; submit a new job',
+    );
 }
 
 export class JobWorker {
@@ -343,9 +364,12 @@ export class JobWorker {
       (await this.reuse(lease, { mediaId }, abort.signal, progress, source))
     )
       return;
+    if (job.request.kind === 'article')
+      return this.article(lease, job.request, source, context, abort, enter, progress);
+    const request = job.request;
     const prepared =
-      this.remote(lease, source, context) ??
-      (await this.local(lease, source, context, abort, enter, progress));
+      this.remote(lease, request, source, context) ??
+      (await this.local(lease, request, source, context, abort, enter, progress));
     if (!prepared) return;
     abort.signal.throwIfAborted();
     const { inspection } = prepared;
@@ -353,7 +377,7 @@ export class JobWorker {
       job.plan ??
       planChunks(
         inspection.durationMs,
-        this.options.provider.chunkDurationMs(job.request),
+        this.options.provider.chunkDurationMs(request),
         this.options.maxChunks,
         prepared.loudness,
       );
@@ -381,7 +405,7 @@ export class JobWorker {
             abort.signal,
             () => failure !== undefined,
           );
-          validated = validateChunk(output, job.request, chunk);
+          validated = validateChunk(output, request, chunk);
         } catch (error) {
           if (error && typeof error === 'object' && !progress.chunkErrors.has(error))
             progress.chunkErrors.set(error, {
@@ -405,7 +429,7 @@ export class JobWorker {
     await Promise.all(runners.map((runner) => runner.catch((error) => abort.abort(error))));
     abort.signal.throwIfAborted();
     if (failure) throw failure.error;
-    const result = aggregate(plan, job.chunks, job.request);
+    const result = aggregate(plan, job.chunks, request);
     const finalization: Finalization = { ...job.finalization };
     const checkpoint = async () => {
       await this.persist(
@@ -413,11 +437,7 @@ export class JobWorker {
         abort.signal,
       );
     };
-    if (
-      job.request.kind === 'understanding' &&
-      plan.length > 1 &&
-      this.options.provider.synthesize
-    ) {
+    if (request.kind === 'understanding' && plan.length > 1 && this.options.provider.synthesize) {
       // Chunk answers see only their span; one more call answers the task for the whole media.
       if (!finalization.synthesis) {
         await enter('synthesizing');
@@ -432,7 +452,7 @@ export class JobWorker {
           },
           synthesisParts(plan, job.chunks),
           inspection.durationMs,
-          job.request,
+          request,
           context,
         );
         abort.signal.throwIfAborted();
@@ -446,9 +466,9 @@ export class JobWorker {
         result.timeRanges = finalization.synthesis.timeRanges;
       }
     }
-    if (job.request.targetLanguage)
+    if (request.targetLanguage)
       result.translatedText = await this.translate(
-        lease,
+        request,
         result.text,
         finalization,
         checkpoint,
@@ -474,7 +494,7 @@ export class JobWorker {
    * call; a blank translation of non-blank text is rejected as invalid output.
    */
   private async translate(
-    { job }: Lease,
+    request: ChunkedRequest,
     text: string,
     finalization: Finalization,
     checkpoint: () => Promise<void>,
@@ -496,7 +516,7 @@ export class JobWorker {
     while (translated.length < pieces.length) {
       const index = translated.length;
       const piece = await this.retrying(
-        () => provider.translate!(pieces[index]!.text, job.request, context),
+        () => provider.translate!(pieces[index]!.text, request, context),
         signal,
       );
       if (!piece.trim())
@@ -519,13 +539,14 @@ export class JobWorker {
    */
   private remote(
     { job }: Lease,
+    request: ChunkedRequest,
     source: ResolvedSource,
     context: AdapterContext,
   ): Prepared | undefined {
     const { provider } = this.options;
     const mediaId = source.metadata.mediaId;
     if (typeof mediaId !== 'string' || !mediaId || !provider.processRemote) return undefined;
-    const remote = provider.remoteMedia?.(job.request, source);
+    const remote = provider.remoteMedia?.(request, source);
     if (!remote) return undefined;
     if (!Number.isFinite(remote.durationMs) || remote.durationMs <= 0)
       throw new MediaError('invalid_source', 'Remote media needs a positive duration');
@@ -541,13 +562,14 @@ export class JobWorker {
       fingerprint,
       inspection: { durationMs: remote.durationMs, hasAudio: true, hasVideo: true },
       ...(job.plan ? {} : { loudness: NO_PAUSES }),
-      run: (chunk) => provider.processRemote!(remote, chunk, job.request, context),
+      run: (chunk) => provider.processRemote!(remote, chunk, request, context),
     };
   }
 
   /** Downloads and inspects the source; returns undefined when a retained result completed the job. */
   private async local(
     lease: Lease,
+    request: ChunkedRequest,
     source: ResolvedSource,
     context: AdapterContext,
     abort: AbortController,
@@ -556,7 +578,7 @@ export class JobWorker {
   ): Promise<Prepared | undefined> {
     const { job } = lease;
     await enter('downloading');
-    const audioOnly = this.options.provider.sourceMedia?.(job.request) === 'audio';
+    const audioOnly = this.options.provider.sourceMedia?.(request) === 'audio';
     // Each call writes a fresh copy, so a dropped transfer can simply be fetched again.
     const artifact = await this.retrying(
       () =>
@@ -564,27 +586,20 @@ export class JobWorker {
       abort.signal,
     );
     abort.signal.throwIfAborted();
-    if (!artifact.fingerprint)
-      throw new MediaError('invalid_source', 'Source adapter did not supply a content fingerprint');
-    if (job.sourceFingerprint !== null && job.sourceFingerprint !== artifact.fingerprint)
-      throw new MediaError(
-        'source_changed',
-        'Source bytes changed since the saved chunks; submit a new job',
-      );
+    assertSameSource(job.sourceFingerprint, artifact);
     if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal, progress))
       return undefined;
     await enter('inspecting');
     const inspection = await this.options.media.inspect(artifact, context);
-    if (job.request.kind === 'transcription' && !inspection.hasAudio)
+    if (request.kind === 'transcription' && !inspection.hasAudio)
       throw new MediaError('invalid_media', 'Source has no audio');
-    const inputFormat =
-      this.options.provider.inputFormat?.(job.request, inspection) ?? job.request.kind;
+    const inputFormat = this.options.provider.inputFormat?.(request, inspection) ?? request.kind;
     // A saved plan is authoritative; analysis only shapes the first attempt's boundaries.
     let loudness: LoudnessProfile | undefined;
     if (
       !job.plan &&
       inspection.hasAudio &&
-      inspection.durationMs > this.options.provider.chunkDurationMs(job.request) &&
+      inspection.durationMs > this.options.provider.chunkDurationMs(request) &&
       this.options.media.loudness
     ) {
       await enter('planning');
@@ -599,13 +614,111 @@ export class JobWorker {
         const media = await this.options.media.chunk(artifact, chunk, inputFormat, context);
         try {
           abort.signal.throwIfAborted();
-          return await this.options.provider.process(media, job.request, context);
+          return await this.options.provider.process(media, request, context);
         } finally {
           // A chunk file is never read again once its call ends; the source copy stays.
           await this.options.media.release?.(media, context).catch(() => undefined);
         }
       },
     };
+  }
+
+  /**
+   * Writes an article: download, local transcript, candidate frames, one writer call, rendered
+   * frames. The transcript is checkpointed as the single chunk of a one-chunk plan and the
+   * validated draft in `finalization`, so a retry repeats neither while the source is unchanged.
+   */
+  private async article(
+    lease: Lease,
+    request: ArticleRequest,
+    source: ResolvedSource,
+    context: AdapterContext,
+    abort: AbortController,
+    enter: (stage: RunningStage) => Promise<void>,
+    progress: Progress,
+  ): Promise<void> {
+    const { job, token } = lease;
+    const adapter = this.options.article;
+    if (!adapter)
+      throw new MediaError('unsupported_request', 'This service is not set up to write articles');
+    await enter('downloading');
+    const artifact = await this.retrying(
+      () =>
+        this.options.sources.materialize(source, context, {
+          maxVideoHeight: ARTICLE_MAX_VIDEO_HEIGHT,
+        }),
+      abort.signal,
+    );
+    abort.signal.throwIfAborted();
+    assertSameSource(job.sourceFingerprint, artifact);
+    if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal, progress))
+      return;
+    await enter('inspecting');
+    const inspection = await this.options.media.inspect(artifact, context);
+    const whole: Chunk = { index: 0, startMs: 0, endMs: inspection.durationMs };
+    if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
+      throw new MediaError('source_changed', 'Source duration changed since the saved plan');
+    await this.persist(
+      () =>
+        this.repository.savePlan(
+          job.id,
+          token,
+          job.plan ?? [whole],
+          artifact.fingerprint,
+          this.now(),
+        ),
+      abort.signal,
+    );
+    const input = { artifact, inspection, request };
+    let transcript = job.chunks['0'];
+    if (!transcript) {
+      await enter('transcribing');
+      transcript = validateChunk(
+        await this.retrying(() => adapter.transcribe(input, context), abort.signal),
+        request,
+        whole,
+      );
+      const saved = transcript;
+      await this.persist(
+        () => this.repository.saveChunk(job.id, token, 0, saved, this.now()),
+        abort.signal,
+      );
+      job.chunks['0'] = transcript;
+    }
+    const finalization: Finalization = { ...job.finalization };
+    if (!finalization.article) {
+      finalization.article = await adapter.write({ ...input, transcript }, context, enter);
+      abort.signal.throwIfAborted();
+      await this.persist(
+        async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+        abort.signal,
+      );
+    }
+    const draft = finalization.article;
+    await enter('rendering');
+    const rendered = await adapter.render({ ...input, draft }, context);
+    abort.signal.throwIfAborted();
+    const result = articleResultSchema.parse({
+      kind: 'article',
+      article: rendered.article,
+      frames: rendered.frames,
+      text: articleText(rendered.article),
+      segments: transcript.segments,
+      detectedLanguage: transcript.detectedLanguage ?? draft.sourceLanguage,
+      provider: request.provider,
+      model: request.model,
+      ...(transcript.provenance ? { provenance: transcript.provenance } : {}),
+    });
+    await this.terminal(
+      () =>
+        this.repository.complete(job.id, token, result, this.now(), {
+          source,
+          inspection,
+          ...(artifact.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
+        }),
+      progress,
+      abort.signal,
+    );
   }
 
   /** Completes the job with an equivalent retained result unless the request forces a fresh run. */
@@ -626,7 +739,7 @@ export class JobWorker {
     signal.throwIfAborted();
     const cached = findReusableResult(job.request, candidates, site);
     if (!cached) return false;
-    const reused = { ...cached, result: resultSchema.parse(cached.result) };
+    const reused = { ...cached, result: jobResultSchema.parse(cached.result) };
     await this.terminal(
       () => this.repository.completeFromCache!(job.id, token, reused, this.now()),
       progress,

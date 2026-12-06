@@ -77,6 +77,10 @@ const pollAfterSeconds: Record<Exclude<JobStage, 'completed' | 'failed'>, number
   inspecting: 10,
   planning: 15,
   processing: 30,
+  transcribing: 20,
+  framing: 10,
+  writing: 20,
+  rendering: 5,
   synthesizing: 20,
   translating: 15,
 };
@@ -89,7 +93,7 @@ function providerFailure(error: JobError): boolean {
     code.startsWith('subscription_') ||
     code === 'invalid_provider_output' ||
     (code === 'processing_failed' &&
-      ['processing', 'synthesizing', 'translating'].includes(String(details?.stage)))
+      ['processing', 'writing', 'synthesizing', 'translating'].includes(String(details?.stage)))
   );
 }
 /**

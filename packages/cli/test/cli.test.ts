@@ -470,4 +470,91 @@ describe('agent-facing CLI output', () => {
       }
     }
   });
+  it('queues an article with its prompt and offers no language flags', async () => {
+    const cli = await runner();
+    const queued = {
+      id: '64e2f3cb-50ae-4ee4-9d7b-65150ba23488',
+      status: 'queued',
+      request: {
+        kind: 'article',
+        source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
+        provider: 'codex',
+      },
+      createdAt: '2026-10-24T00:00:00.000Z',
+      updatedAt: '2026-10-24T00:00:00.000Z',
+      completedChunks: 0,
+      totalChunks: 0,
+      attempt: 0,
+      result: null,
+      error: null,
+    };
+    const responses = [
+      Response.json({ version: RELEASE_VERSION, contractHash }),
+      Response.json(queued),
+      Response.json({ version: RELEASE_VERSION, contractHash }),
+      Response.json(queued),
+    ];
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => responses.shift()!);
+    vi.stubGlobal('fetch', fetcher);
+    await cli.run([
+      'article',
+      'https://youtu.be/abc',
+      '--provider',
+      'codex',
+      '--prompt',
+      'Write in Russian. Categories: AI, Infra',
+      '--force',
+      '--idempotency-key',
+      'talk-1',
+    ]);
+    expect(JSON.parse(String(fetcher.mock.calls[1]![1]?.body))).toEqual({
+      request: {
+        kind: 'article',
+        source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
+        provider: 'codex',
+        prompt: 'Write in Russian. Categories: AI, Infra',
+        force: true,
+      },
+      idempotencyKey: 'talk-1',
+    });
+    await cli.run(['article', 'https://youtu.be/abc']);
+    expect(JSON.parse(String(fetcher.mock.calls[3]![1]?.body)).request.provider).toBe(
+      'claude-code',
+    );
+    await expect(
+      (await runner()).run(['article', 'https://youtu.be/abc', '--target-language', 'ru']),
+    ).rejects.toMatchObject({ code: 'commander.unknownOption' });
+    await expect(
+      (await runner()).run(['article', 'https://youtu.be/abc', '--provider', 'openai']),
+    ).rejects.toMatchObject({ name: 'ZodError' });
+    expect(complete(['art'])).toEqual(['article']);
+  });
+  it('writes a frame to a file or prints it as base64', async () => {
+    const cli = await runner();
+    const id = 'ab'.repeat(32);
+    const bytes = Buffer.from('RIFF....WEBP frame');
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockImplementation(
+          async () => new Response(bytes, { headers: { 'content-type': 'image/webp' } }),
+        ),
+    );
+    const path = join(cli.home, 'figure.webp');
+    await cli.run(['frame', id, '-o', path]);
+    expect(await readFile(path)).toEqual(bytes);
+    expect(JSON.parse(cli.output.at(-1)!)).toEqual({
+      id,
+      contentType: 'image/webp',
+      bytes: bytes.length,
+      path,
+    });
+    await cli.run(['frame', id]);
+    expect(JSON.parse(cli.output.at(-1)!)).toEqual({
+      id,
+      contentType: 'image/webp',
+      data: bytes.toString('base64'),
+    });
+  });
 });

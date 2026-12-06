@@ -1,4 +1,4 @@
-import type { MediaRequest, ResolvedSource } from '@media-ingest/contracts';
+import type { ChunkedRequest, MediaRequest, ResolvedSource } from '@media-ingest/contracts';
 import {
   MediaError,
   type AdapterContext,
@@ -13,10 +13,18 @@ import { ClaudeCodeProvider } from './providers/claude-code.js';
 import { CodexProvider } from './providers/codex.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { GoogleSpeechProvider } from './providers/google-speech.js';
+import { LocalProvider } from './providers/local.js';
 import { OpenAiProvider } from './providers/openai.js';
 import type { SubscriptionUnderstandingOptions } from './reasoning/reasoner.js';
 
-export { ClaudeCodeProvider, CodexProvider, GeminiProvider, GoogleSpeechProvider, OpenAiProvider };
+export {
+  ClaudeCodeProvider,
+  CodexProvider,
+  GeminiProvider,
+  GoogleSpeechProvider,
+  LocalProvider,
+  OpenAiProvider,
+};
 export { ApiProvider, type ApiTranslation } from './providers/api-provider.js';
 export { SubscriptionProvider } from './providers/subscription-provider.js';
 export type {
@@ -50,6 +58,7 @@ export interface NodeProviderOptions {
   googleCredentials?: Record<string, unknown>;
   googleProject?: string;
   googleRecognizer?: string;
+  /** Also carries the local transcriber that the `local` provider and subscription paths share. */
   subscription?: SubscriptionUnderstandingOptions;
   models?: {
     openai?: string;
@@ -70,6 +79,7 @@ export const BUILTIN_PROVIDER_CAPABILITIES = {
   'google-speech': GoogleSpeechProvider.capabilities,
   codex: CodexProvider.capabilities,
   'claude-code': ClaudeCodeProvider.capabilities,
+  local: LocalProvider.capabilities,
 } as const;
 
 /** Paid API providers, in the order suggested as alternatives. */
@@ -118,6 +128,7 @@ export class NodeProviders implements NodeProviderAdapter {
       'claude-code':
         overrides?.['claude-code'] ??
         new ClaudeCodeProvider(options.subscription, models?.claudeUnderstanding),
+      local: overrides?.local ?? new LocalProvider(options.subscription?.transcriber),
     };
     this.configured = new Set(
       apiProviders.filter(
@@ -137,12 +148,17 @@ export class NodeProviders implements NodeProviderAdapter {
    * subscription work never moves to a paid API, not even as a suggestion.
    */
   alternatives(request: MediaRequest): MediaRequest['provider'][] {
-    if (!(apiProviders as readonly string[]).includes(request.provider)) return [];
+    if (
+      request.kind === 'article' ||
+      !(apiProviders as readonly string[]).includes(request.provider)
+    )
+      return [];
+    const { kind } = request;
     return apiProviders.filter(
       (id) =>
         id !== request.provider &&
         this.configured.has(id) &&
-        BUILTIN_PROVIDER_CAPABILITIES[id][request.kind],
+        BUILTIN_PROVIDER_CAPABILITIES[id][kind],
     );
   }
 
@@ -155,30 +171,30 @@ export class NodeProviders implements NodeProviderAdapter {
     return this.providers[request.provider].resolveModel(request);
   }
 
-  chunkDurationMs(request: MediaRequest) {
+  chunkDurationMs(request: ChunkedRequest) {
     return this.providers[request.provider].chunkDurationMs(request);
   }
 
-  inputFormat(request: MediaRequest, inspection: MediaInspection) {
+  inputFormat(request: ChunkedRequest, inspection: MediaInspection) {
     return this.providers[request.provider].inputFormat(request, inspection);
   }
 
-  sourceMedia(request: MediaRequest): 'audio' | 'video' {
+  sourceMedia(request: ChunkedRequest): 'audio' | 'video' {
     return this.providers[request.provider].sourceMedia?.(request) ?? 'video';
   }
 
-  process(artifact: Artifact, request: MediaRequest, context: AdapterContext) {
+  process(artifact: Artifact, request: ChunkedRequest, context: AdapterContext) {
     return this.providers[request.provider].process(artifact, request, context);
   }
 
-  remoteMedia(request: MediaRequest, source: ResolvedSource): RemoteMedia | null {
+  remoteMedia(request: ChunkedRequest, source: ResolvedSource): RemoteMedia | null {
     return this.providers[request.provider].remoteMedia?.(request, source) ?? null;
   }
 
   async processRemote(
     media: RemoteMedia,
     chunk: Chunk,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ) {
     const provider = this.providers[request.provider];
@@ -187,11 +203,11 @@ export class NodeProviders implements NodeProviderAdapter {
     return provider.processRemote(media, chunk, request, context);
   }
 
-  async synthesize(input: SynthesisInput, request: MediaRequest, context: AdapterContext) {
+  async synthesize(input: SynthesisInput, request: ChunkedRequest, context: AdapterContext) {
     return (await this.providers[request.provider].synthesize?.(input, request, context)) ?? null;
   }
 
-  translate(text: string, request: MediaRequest, context: AdapterContext) {
+  translate(text: string, request: ChunkedRequest, context: AdapterContext) {
     return this.providers[request.provider].translate(text, request, context);
   }
 }

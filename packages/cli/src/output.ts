@@ -86,7 +86,7 @@ function usage(error: CommanderError, program: Command, argv: string[]): ErrorEn
 /** Schema help for the invoked command; only catalog operation IDs have a schema of their own. */
 function inputHelp(command?: string): string[] {
   if (command && operationIds.includes(command as never)) return [`media schema ${command}`];
-  if (command === 'transcribe' || command === 'understand')
+  if (command === 'transcribe' || command === 'understand' || command === 'article')
     return [`media ${command} --help`, 'media schema submit  # the request it queues'];
   return [command ? `media ${command} --help` : 'media schema'];
 }
@@ -193,6 +193,10 @@ export const commandExamples: Record<string, string[]> = {
   download: [
     `media download --input '{"source":{"kind":"http","uri":"https://example.com/audio.mp3"}}'`,
   ],
+  frame: [
+    'media frame 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o figure.webp',
+    `media frame --input '{"id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}'`,
+  ],
   info: ['media info'],
   transcribe: [
     'media transcribe ./recording.mp3 --provider openai',
@@ -202,6 +206,10 @@ export const commandExamples: Record<string, string[]> = {
   understand: [
     "media understand ./demo.mp4 --prompt 'Summarize the demonstration'",
     "media understand https://youtu.be/abc --provider codex --prompt 'List the steps' --force",
+  ],
+  article: [
+    'media article https://youtu.be/abc --provider claude-code',
+    "media article https://youtu.be/abc --provider codex --prompt 'Write in Russian for backend engineers. Categories: AI, Databases, Infra' --force",
   ],
   setup: ['media setup --url https://media.example.com --token-stdin < token.txt'],
   schema: ['media schema submit', 'media schema'],

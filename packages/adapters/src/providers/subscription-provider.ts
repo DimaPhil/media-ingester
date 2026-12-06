@@ -1,4 +1,4 @@
-import type { MediaRequest } from '@media-ingest/contracts';
+import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import {
   MediaError,
   type AdapterContext,
@@ -15,6 +15,7 @@ import {
   type SubscriptionUnderstandingOptions,
 } from '../subscription-understanding.js';
 import type { SubscriptionReasoner } from '../reasoning/reasoner.js';
+import { localAsrNotConfigured } from '../local-asr.js';
 import { assertSelectedProvider } from './shared.js';
 
 export abstract class SubscriptionProvider implements ProviderAdapter {
@@ -25,19 +26,17 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
   ) {}
 
   /**
-   * Codex serves ASR for media with audio as well as Codex reasoning, so its home is always
-   * needed; Claude Code reasoning needs its own home too. Translation runs on the same agent.
+   * The reasoning agent needs its credential home, and media with audio needs the local speech
+   * model. Translation runs on the same agent.
    */
   assertConfigured(_request: MediaRequest): void {
-    const options = this.configuration;
-    if (!options?.codexHome) throw notConfigured(this.reasoner.provider, 'MEDIA_CODEX_HOME');
-    if (!this.reasoner.credentialHome(options))
-      throw notConfigured(this.reasoner.provider, this.reasoner.homeSetting);
+    void this.subscription;
+    if (!this.configuration?.transcriber?.configured) throw localAsrNotConfigured();
   }
 
   protected get subscription(): SubscriptionUnderstandingOptions {
-    if (!this.configuration?.codexHome)
-      throw notConfigured(this.reasoner.provider, 'MEDIA_CODEX_HOME');
+    if (!this.configuration || !this.reasoner.credentialHome(this.configuration))
+      throw notConfigured(this.reasoner.provider, this.reasoner.homeSetting);
     return this.configuration;
   }
 
@@ -50,27 +49,27 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
     return 60_000;
   }
 
-  sourceMedia(request: MediaRequest): 'audio' | 'video' {
+  sourceMedia(request: ChunkedRequest): 'audio' | 'video' {
     return request.kind === 'understanding' ? 'video' : 'audio';
   }
 
-  inputFormat(request: MediaRequest, inspection: MediaInspection): MediaInputFormat {
+  inputFormat(request: ChunkedRequest, inspection: MediaInspection): MediaInputFormat {
     return request.kind === 'understanding' && inspection.hasVideo ? 'video' : 'audio_pcm';
   }
 
-  async process(artifact: Artifact, request: MediaRequest, context: AdapterContext) {
+  async process(artifact: Artifact, request: ChunkedRequest, context: AdapterContext) {
     assertSelectedProvider(request, this.reasoner.provider);
     if (request.kind !== 'understanding')
       throw new MediaError('invalid_request', 'This provider requires an understanding request');
     return understandSubscription(artifact, request, context, this.subscription, this.reasoner);
   }
 
-  async synthesize(input: SynthesisInput, request: MediaRequest, context: AdapterContext) {
+  async synthesize(input: SynthesisInput, request: ChunkedRequest, context: AdapterContext) {
     assertSelectedProvider(request, this.reasoner.provider);
     return synthesizeSubscription(input, request, context, this.subscription, this.reasoner);
   }
 
-  async translate(text: string, request: MediaRequest, context: AdapterContext): Promise<string> {
+  async translate(text: string, request: ChunkedRequest, context: AdapterContext): Promise<string> {
     assertSelectedProvider(request, this.reasoner.provider);
     if (!request.targetLanguage) return text;
     const model =

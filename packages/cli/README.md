@@ -11,7 +11,9 @@ media setup --url https://media.example.com --token-stdin
 media transcribe ./recording.mp3
 media understand https://example.com/video.mp4 --prompt 'Describe the demonstration'
 media understand https://example.com/video.mp4 --prompt 'Describe the demonstration' --force
+media article https://youtu.be/abc --provider claude-code --prompt 'Write in Russian. Categories: AI, Infra'
 media get <job-id>
+media frame <frame-id> -o figure.webp
 media list --input '{"limit":10}'
 media history
 media result <job-id>
@@ -21,11 +23,13 @@ media result <job-id>
 
 Successful outputs and available media metadata remain in processing history after completed/failed execution records expire at 30 days. `history` returns summaries and a `nextBefore` cursor; pass it as `before` to load the next page. `result <id>` returns the complete saved output using the original job ID. Use `get` and `retry` while the execution record is retained.
 
-`transcribe` and `understand` reuse the newest saved result for the same media and settings (understanding also matches the exact prompt). Such jobs complete without processing and report `cachedFrom`. Pass `--force`, or `"force": true` in a `submit` request, to process from scratch.
+`article` queues a short structured article with real video frames, written by one call to `claude-code` (default) or `codex`; `--prompt` carries reader focus, output language and the categories to choose from. Its result lists `frames`; `frame <id> -o <file>` saves one as WebP, and without `-o` it prints base64 in JSON.
+
+`transcribe`, `understand` and `article` reuse the newest saved result for the same media and settings (understanding and articles also match the exact prompt). Such jobs complete without processing and report `cachedFrom`. Pass `--force`, or `"force": true` in a `submit` request, to process from scratch.
 
 Output is JSON on stdout; progress such as upload notices goes to stderr. A failed command prints `{"error":{"code","message","details"?},"help":[...]}` and exits 1; usage and input errors exit 2 and list the valid options. Job views include `stage` and suggested `nextSteps`; the CLI renders those as a top-level `help` list of `media` commands, for example `media get <id>  # after 30s: Job is processing (3/18 chunks done)` or `media retry <id>`. `media <command> --help` shows examples.
 
-`media <operation> --input '<json>'` and `--file request.json` cover every catalog operation. `--file -` reads JSON from stdin. `get` and `retry` also accept a positional job ID; `upload` accepts a local path. Local uploads and inline downloads are limited to 32 MiB. `download` emits base64 in JSON; remote-source processing can handle larger media within server limits. Save the submission's ID and poll `get`; submission does not wait for processing.
+`media <operation> --input '<json>'` and `--file request.json` cover every catalog operation. `--file -` reads JSON from stdin. `get`, `retry`, `result` and `frame` also accept a positional ID; `upload` accepts a local path. Local uploads and inline downloads are limited to 32 MiB. `download` emits base64 in JSON; remote-source processing can handle larger media within server limits. Save the submission's ID and poll `get`; submission does not wait for processing.
 
 ## Completion
 

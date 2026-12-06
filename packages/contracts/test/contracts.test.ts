@@ -7,6 +7,10 @@ import {
   requestSchema,
   resultSchema,
   jobSchema,
+  jobResultSchema,
+  articleResultSchema,
+  isBinaryOperation,
+  jsonSchema,
   operationNameSchema,
 } from '../src/index.js';
 describe('wire contract', () => {
@@ -128,5 +132,140 @@ describe('wire contract', () => {
         nextSteps: [{ operation: 'delete', input: {}, reason: 'x' }],
       }).success,
     ).toBe(false);
+  });
+  it('accepts article requests only for subscription agents and without language fields', () => {
+    const request = {
+      kind: 'article',
+      provider: 'claude-code',
+      source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
+    };
+    expect(requestSchema.safeParse(request).success).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        provider: 'codex',
+        prompt: 'x',
+        model: 'm',
+        force: true,
+      }).success,
+    ).toBe(true);
+    for (const invalid of [
+      { ...request, provider: 'google-gemini' },
+      { ...request, provider: 'local' },
+      { ...request, inputLanguage: 'en' },
+      { ...request, targetLanguage: 'ru' },
+      { ...request, prompt: '' },
+      { ...request, prompt: 'x'.repeat(20_001) },
+    ])
+      expect(requestSchema.safeParse(invalid).success).toBe(false);
+    expect(
+      operations.submit.input.safeParse({
+        request: { ...request, source: { kind: 'local_file', uri: '/tmp/a.mp4' } },
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({ kind: 'transcription', provider: 'local', source: request.source })
+        .success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        kind: 'understanding',
+        provider: 'local',
+        prompt: 'x',
+        source: request.source,
+      }).success,
+    ).toBe(false);
+  });
+  it('keeps the article result shape shared with its consumers', () => {
+    const id = 'c'.repeat(64);
+    const section = { heading: 'Why?', atMs: 0, paragraphs: ['Because `x`.'] };
+    const result = {
+      kind: 'article',
+      article: {
+        title: 'Title',
+        dek: 'Thesis.',
+        takeaways: [
+          { label: 'A', text: 'a', atMs: 0 },
+          { label: 'B', text: 'b', atMs: 10 },
+        ],
+        sections: [
+          { ...section, figure: { frameId: id, atMs: 5, caption: 'c', alt: 'a' } },
+          section,
+          section,
+        ],
+        audience: 'Worth watching if curious.',
+        categories: [],
+        language: 'en',
+      },
+      frames: [{ id, atMs: 5, width: 1280, height: 720, contentType: 'image/webp', bytes: 100 }],
+      text: 'Title',
+      segments: [{ startMs: 0, endMs: 10, text: 'words' }],
+      detectedLanguage: null,
+      provider: 'claude-code',
+      model: 'sonnet',
+      provenance: {
+        transcription: { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet-tdt-0.6b-v3' },
+      },
+    };
+    expect(articleResultSchema.parse(result)).toEqual(result);
+    expect(jobResultSchema.parse(result).kind).toBe('article');
+    expect(Object.keys(articleResultSchema.shape).sort()).toEqual([
+      'article',
+      'detectedLanguage',
+      'frames',
+      'kind',
+      'model',
+      'provenance',
+      'provider',
+      'segments',
+      'text',
+    ]);
+    const article = result.article;
+    for (const invalid of [
+      { ...article, title: 'x'.repeat(121) },
+      { ...article, takeaways: article.takeaways.slice(0, 1) },
+      { ...article, sections: article.sections.slice(0, 2) },
+      { ...article, sections: Array(7).fill(section) },
+      {
+        ...article,
+        sections: [
+          { ...section, figure: { frameId: 'short', atMs: 0, caption: 'c', alt: 'a' } },
+          section,
+          section,
+        ],
+      },
+    ])
+      expect(articleResultSchema.safeParse({ ...result, article: invalid }).success).toBe(false);
+    expect(
+      articleResultSchema.safeParse({
+        ...result,
+        frames: [{ ...result.frames[0], contentType: 'image/png' }],
+      }).success,
+    ).toBe(false);
+    // Earlier results keep parsing, including Codex realtime provenance.
+    expect(
+      jobResultSchema.parse({
+        kind: 'understanding',
+        text: 't',
+        segments: [],
+        timeRanges: [],
+        detectedLanguage: null,
+        provider: 'codex',
+        model: 'm',
+        provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
+      }).kind,
+    ).toBe('understanding');
+  });
+  it('describes the frame operation as binary over REST and JSON elsewhere', () => {
+    expect(isBinaryOperation('frame')).toBe(true);
+    expect(isBinaryOperation('download')).toBe(false);
+    const get = (
+      openApiDocument().paths['/v1/frames/{id}'] as {
+        get: { responses: Record<string, { content: object }> };
+      }
+    ).get;
+    expect(Object.keys(get.responses['200']!.content)).toEqual(['image/webp']);
+    expect(JSON.stringify(jsonSchema(operations.frame.input))).toContain('^[0-9a-f]{64}$');
+    expect(operations.frame.input.safeParse({ id: 'A'.repeat(64) }).success).toBe(false);
   });
 });

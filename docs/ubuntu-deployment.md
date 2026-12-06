@@ -18,6 +18,7 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 - `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry and auth pruning.
 - `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
 - `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
+- `MEDIA_ASR_MODEL_DIR` (set by the image to `/opt/asr/parakeet-tdt-0.6b-v3`), `MEDIA_ASR_THREADS` (default `4`), `MEDIA_ASR_CONCURRENCY` (default `1`) and `MEDIA_ARTICLE_TIMEOUT_MS` (default `1200000`) configure local speech recognition and article jobs; none needs a value in a Compose deployment. See [local speech recognition](media-providers.md#local-speech-recognition). Leave about 2 GB of memory for the loaded model.
 - `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
 At startup the server removes attempt workspaces whose lease no process holds (judged by the database clock), direct resolve and download workspaces older than ten minutes, its container's subscription temporary directories and this host's stale subscription credential locks. Run one API process per container and credential home. A subscription lock left by a container with another host name, such as a 1.6.1 container killed during a subscription call, fails subscription jobs with `subscription_lock_stale` until you confirm no other server uses that credential home and remove its `.media-subscription.lock` directory. The image pins yt-dlp; rebuild deliberately to upgrade it.
@@ -75,6 +76,8 @@ Prepare the private service environment from [the example](../.env.example), bac
 For migration 003, stop every old API/worker before migrating. The migration backfills completed outputs into durable history and adds indexed terminal-job expiry. The new API requires migration 003 and starts bounded cleanup at startup, then on the maintenance timer. Back up the database before enabling the 30-day cleanup policy.
 
 Migration 004 adds an index for result reuse ([ADR 0008](adr/0008-result-reuse.md)). It changes no data and older instances can keep running while it applies; run the explicit migration before or after starting the new version.
+
+Migration 005 adds the `article_frames` table for article jobs ([ADR 0018](adr/0018-local-transcription-and-article-jobs.md)). It changes no existing data; older instances can keep running while it applies, and the 1.8.0 API refuses to start without it. The first 1.8.0 image build downloads the 487 MB speech model once and verifies its SHA-256; later builds reuse the cached layer. Article frames are stored under `/data/frames` in the `media-data` volume, so back that directory up with the database.
 
 ```sh
 docker compose build

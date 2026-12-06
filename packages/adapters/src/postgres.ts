@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Sql, TransactionSql } from 'postgres';
 import type {
   JobError,
-  MediaResult,
+  JobResult,
   ProcessedMedia,
   ProcessedMediaSummary,
   ProcessedMediaDetails,
@@ -208,7 +208,7 @@ export class PostgresJobRepository implements JobRepository {
     _now: number,
   ): Promise<void> {
     await this.fenced(id, token, async (job, _now, transaction) => {
-      const [row] = await transaction<{ result: MediaResult }[]>`
+      const [row] = await transaction<{ result: JobResult }[]>`
         SELECT data->'result' AS result FROM media_v1.processed_media
         WHERE owner_id=${job.ownerId} AND id=${cached.id}`;
       if (!row) throw new MediaError('not_found', 'Cached result not found');
@@ -319,7 +319,7 @@ export class PostgresJobRepository implements JobRepository {
   async complete(
     id: string,
     token: string,
-    result: MediaResult,
+    result: JobResult,
     _now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void> {

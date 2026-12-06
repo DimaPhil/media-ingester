@@ -1,4 +1,4 @@
-import type { MediaRequest } from '@media-ingest/contracts';
+import type { ChunkedRequest } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
 import type {
   AdapterContext,
@@ -89,7 +89,7 @@ export async function synthesizeWhole(
   provider: Pick<ProviderAdapter, 'synthesize'>,
   parts: SynthesisPart[],
   durationMs: number,
-  request: MediaRequest,
+  request: ChunkedRequest,
   context: AdapterContext,
   budget = SYNTHESIS_BUDGET_CHARS,
 ): Promise<SynthesisOutput | null> {

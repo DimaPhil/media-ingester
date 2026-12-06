@@ -52,7 +52,10 @@ export class ClaudeReasoner implements SubscriptionReasoner {
       );
     const content: unknown[] = [{ type: 'text', text: prompt }];
     for (const frame of frames) {
-      content.push({ type: 'text', text: `Frame timestamp: ${frame.timestampMs} ms` });
+      content.push({
+        type: 'text',
+        text: frame.label ?? `Frame timestamp: ${frame.timestampMs} ms`,
+      });
       content.push({
         type: 'image',
         source: {

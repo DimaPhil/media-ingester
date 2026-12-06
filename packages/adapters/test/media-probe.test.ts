@@ -9,8 +9,7 @@ import { NodeMedia } from '../src/media.js';
 import { probeMedia } from '../src/probe.js';
 import { prepareSubscriptionMedia } from '../src/subscription-media.js';
 
-const transcribe = vi.hoisted(() => vi.fn());
-vi.mock('../src/codex-audio.js', () => ({ transcribeCodexAudio: transcribe }));
+const transcribe = vi.fn();
 
 const run = promisify(execFile);
 /** Generates a fixture from space-separated ffmpeg arguments and an output path. */
@@ -30,7 +29,7 @@ afterEach(async () => {
   vi.resetAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
-const subscription = { codexHome: '/credentials/codex' };
+const subscription = { transcriber: { configured: true, transcribe } };
 
 describe('media probing', () => {
   it('treats cover art as no video and still encodes a video-kind chunk', async () => {
