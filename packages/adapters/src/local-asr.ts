@@ -159,6 +159,10 @@ async function* pcmWindows(
       '1',
       '-ar',
       String(SAMPLE_RATE),
+      // Segment times count samples from zero, so an audio track that starts late or has gaps is
+      // padded with silence to the timeline the video uses.
+      '-af',
+      'aresample=async=1:first_pts=0',
       '-f',
       's16le',
       '-',
@@ -185,37 +189,43 @@ async function* pcmWindows(
     offset += count;
     return { samples, startMs, endMs: Math.round((offset / SAMPLE_RATE) * 1000) };
   };
+  // A consumer that stops early (a failed decode) must not leave ffmpeg running.
   try {
-    for await (const data of child.stdout as AsyncIterable<Buffer>) {
-      const bytes = carry ? Buffer.concat([carry, data]) : data;
-      const count = bytes.length >> 1;
-      carry = bytes.length % 2 ? bytes.subarray(count * 2) : undefined;
-      if (held + count > buffer.length) {
-        const grown = new Int16Array(Math.max(buffer.length * 2, held + count));
-        grown.set(buffer.subarray(0, held));
-        buffer = grown;
+    try {
+      for await (const data of child.stdout as AsyncIterable<Buffer>) {
+        const bytes = carry ? Buffer.concat([carry, data]) : data;
+        const count = bytes.length >> 1;
+        carry = bytes.length % 2 ? bytes.subarray(count * 2) : undefined;
+        if (held + count > buffer.length) {
+          const grown = new Int16Array(Math.max(buffer.length * 2, held + count));
+          grown.set(buffer.subarray(0, held));
+          buffer = grown;
+        }
+        for (let index = 0; index < count; index++)
+          buffer[held + index] = bytes.readInt16LE(index * 2);
+        held += count;
+        // More than a window is buffered, so audio follows the cut.
+        while (held > limit)
+          yield take(quietestCut(buffer, limit - samplesIn(CUT_SEARCH_MS), limit));
       }
-      for (let index = 0; index < count; index++)
-        buffer[held + index] = bytes.readInt16LE(index * 2);
-      held += count;
-      // More than a window is buffered, so audio follows the cut.
-      while (held > limit) yield take(quietestCut(buffer, limit - samplesIn(CUT_SEARCH_MS), limit));
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
     }
-  } catch (error) {
-    signal.throwIfAborted();
-    throw error;
-  }
-  const code = await exited.catch((error: unknown) => {
-    signal.throwIfAborted();
-    throw error;
-  });
-  signal.throwIfAborted();
-  if (code !== 0)
-    throw new MediaError('invalid_media', 'Audio could not be decoded for transcription', false, {
-      tool: 'ffmpeg',
-      exitCode: code,
+    const code = await exited.catch((error: unknown) => {
+      signal.throwIfAborted();
+      throw error;
     });
-  if (held) yield take(held);
+    signal.throwIfAborted();
+    if (code !== 0)
+      throw new MediaError('invalid_media', 'Audio could not be decoded for transcription', false, {
+        tool: 'ffmpeg',
+        exitCode: code,
+      });
+    if (held) yield take(held);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 }
 
 /**
@@ -253,7 +263,11 @@ export class LocalTranscriber implements Transcriber {
   private async slot<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     while (this.active >= this.concurrency) {
       await new Promise<void>((resolve) => this.waiting.push(resolve));
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        // This waiter was woken for a free slot it will not use; pass the turn on.
+        if (this.active < this.concurrency) this.waiting.shift()?.();
+        throw signal.reason;
+      }
     }
     this.active++;
     try {

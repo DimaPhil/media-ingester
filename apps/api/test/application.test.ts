@@ -200,6 +200,9 @@ describe('application security boundary', () => {
       (await request('/v1/info', { headers: { host: 'media-ingester-api-1:4000' } })).status,
     ).toBe(200);
     expect(
+      (await request('/v1/info', { headers: { host: 'Media-Ingester-API-1:4000' } })).status,
+    ).toBe(200);
+    expect(
       (await request('/healthz', { headers: { host: 'container-internal' } }, false)).status,
     ).toBe(200);
     expect(

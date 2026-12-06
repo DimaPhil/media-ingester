@@ -36,7 +36,8 @@ export function createApplication(options: ApplicationOptions) {
     // Trust the configured public authority and operator-listed internal names, never arbitrary
     // forwarded host headers. Issuer and consent URLs always derive from the public URL.
     const requestHost = c.req.header('host');
-    if (c.req.path !== '/healthz' && requestHost && !hosts.has(requestHost))
+    // Host names are case-insensitive; the configured ones are lower case.
+    if (c.req.path !== '/healthz' && requestHost && !hosts.has(requestHost.toLowerCase()))
       return c.json({ error: { code: 'invalid_host', message: 'Invalid Host' } }, 403);
     c.header('x-content-type-options', 'nosniff');
     c.header('cache-control', 'no-store');

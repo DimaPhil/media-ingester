@@ -290,6 +290,21 @@ describe('article writer', () => {
     });
     expect(draft.sourceLanguage).toBe('en');
   });
+  it('judges takeaways after cleaning and matches categories as whole names', () => {
+    const markup = written({
+      takeaways: [
+        { label: '>', text: 'Only markup.', atMs: 1000 },
+        { label: 'Verify', text: 'Review artifacts.', atMs: 9000 },
+      ],
+    });
+    expect(() => articleDraft(markup, context, 'codex')).toThrow('fewer than two takeaways');
+    const draft = articleDraft(
+      written({ categories: ['AI', 'Databases'] }),
+      { ...context, prompt: 'Explain the main claims. Categories: Databases' },
+      'codex',
+    );
+    expect(draft.article.categories).toEqual(['Databases']);
+  });
   it('drops a figure that names an unknown or repeated frame or has no caption, and a bad crop', () => {
     const sections = written().sections;
     const draft = articleDraft(
@@ -400,6 +415,9 @@ describe('article writer', () => {
     expect(plainText('## Heading\n> quote __bold__ and `code`')).toBe(
       'Heading\nquote bold and `code`',
     );
+    expect(
+      plainText('See ![a chart](https://x.test/p.png "t") and [this](<https://x.test/a b>).'),
+    ).toBe('See a chart and this.');
     expect(writerSchema.safeParse(written()).success).toBe(true);
   });
 });

@@ -149,12 +149,15 @@ function unusable(provider: string, reason: string, details: ErrorDetails = {}):
 
 /** Removes the markdown a model adds out of habit; inline backticks stay. */
 export function plainText(value: string): string {
-  return value
-    .replace(/\[([^\]]+)\]\((?:[^)\s]+)\)/g, '$1')
-    .replace(/(\*\*|__)(.+?)\1/g, '$2')
-    .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?)/gm, '')
-    .replace(/[ \t]+/g, ' ')
-    .trim();
+  return (
+    value
+      // Links and images, also with a title or an angle-bracket target: only the label stays.
+      .replace(/!?\[([^\]]*)\]\((?:<[^>\n]*>|[^)\n]*)\)/g, '$1')
+      .replace(/(\*\*|__)(.+?)\1/g, '$2')
+      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?)/gm, '')
+      .replace(/[ \t]+/g, ' ')
+      .trim()
+  );
 }
 
 function shortTitle(value: string): string {
@@ -204,12 +207,14 @@ export function articleDraft(
     if (!clean) throw unusable(provider, 'a required field is empty', { field });
     return clean;
   };
+  // Cleaned before the check: a label of only markup is empty afterwards.
   const takeaways = value.takeaways
-    .filter((item) => item.label.trim() && item.text.trim())
+    .map((item) => ({ ...item, label: plainText(item.label), text: plainText(item.text) }))
+    .filter((item) => item.label && item.text)
     .slice(0, 4)
     .map((item, index) => ({
-      label: plainText(item.label),
-      text: plainText(item.text),
+      label: item.label,
+      text: item.text,
       atMs: within(item.atMs, `takeaways.${index}.atMs`),
     }));
   if (takeaways.length < 2)
@@ -253,12 +258,14 @@ export function articleDraft(
     .map((name) => name.trim())
     .filter((name) => {
       const key = name.toLowerCase();
-      if (!name || seen.has(key) || !listed.includes(key)) return false;
+      if (!name || seen.has(key) || !mentions(listed, key)) return false;
       seen.add(key);
       return true;
     });
   const tag = (raw: string | null) =>
-    raw && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(raw.trim()) ? raw.trim() : undefined;
+    raw && raw.trim().length <= 35 && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(raw.trim())
+      ? raw.trim()
+      : undefined;
   return {
     article: {
       title: shortTitle(required(value.title, 'title')),
@@ -271,4 +278,11 @@ export function articleDraft(
     },
     sourceLanguage: tag(value.sourceLanguage) ?? null,
   };
+}
+
+/** Whether `text` names `name` as whole words, so "AI" is not found inside "explain". */
+function mentions(text: string, name: string): boolean {
+  const edge = '[\\p{L}\\p{N}]';
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!${edge})${escaped}(?!${edge})`, 'u').test(text);
 }
