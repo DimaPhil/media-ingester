@@ -140,6 +140,7 @@ beforeEach(async () => {
     files: { upload, readArtifact },
     frames: { read: readFrame },
     publicUrl,
+    internalHosts: ['media-ingester-api-1:4000'],
     ownerToken,
     authStore,
     logger: report,
@@ -195,6 +196,9 @@ describe('application security boundary', () => {
 
   it('enforces host/origin, permits health and discovery without credentials, and emits security headers', async () => {
     expect((await request('/v1/info', { headers: { host: 'evil.example' } })).status).toBe(403);
+    expect(
+      (await request('/v1/info', { headers: { host: 'media-ingester-api-1:4000' } })).status,
+    ).toBe(200);
     expect(
       (await request('/healthz', { headers: { host: 'container-internal' } }, false)).status,
     ).toBe(200);

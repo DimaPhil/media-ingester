@@ -18,6 +18,20 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   MEDIA_OWNER_TOKEN: z.string().min(32),
   MEDIA_PUBLIC_URL: z.url().default('http://localhost:4000'),
+  // Comma-separated `host[:port]` values also accepted as `Host`, for callers on a shared Docker
+  // network that cannot resolve the public origin (e.g. `media-ingester-api-1:4000`).
+  MEDIA_INTERNAL_HOSTS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean),
+    )
+    .refine((items) => items.every((item) => /^[a-z0-9.-]+(:\d{1,5})?$/.test(item)), {
+      message: 'MEDIA_INTERNAL_HOSTS must be comma-separated host[:port] values',
+    }),
   MEDIA_HOST: z.string().default('0.0.0.0'),
   MEDIA_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   MEDIA_WORK_ROOT: z.string().default('./.media'),

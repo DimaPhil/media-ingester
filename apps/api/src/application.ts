@@ -12,6 +12,8 @@ export { contractHash };
 export interface ApplicationOptions extends OperationDependencies {
   authStore: AuthStore;
   publicUrl: string;
+  /** Extra `Host` values accepted besides the public one: names other containers reach this API by. */
+  internalHosts?: readonly string[];
   ownerToken: string;
   /** Receives failures that are not service-classified; log them with `operationalErrorLog`. */
   logger?: (error: unknown) => void;
@@ -19,6 +21,7 @@ export interface ApplicationOptions extends OperationDependencies {
 
 export function createApplication(options: ApplicationOptions) {
   const { origin, host } = new URL(options.publicUrl);
+  const hosts = new Set([host, ...(options.internalHosts ?? [])]);
   const auth = createAuth({
     publicUrl: options.publicUrl,
     ownerToken: options.ownerToken,
@@ -30,9 +33,10 @@ export function createApplication(options: ApplicationOptions) {
   const mcp = createMediaMcpHandler(dispatch, report);
 
   app.use('*', async (c, next) => {
-    // Trust the configured public authority, never arbitrary forwarded host headers.
+    // Trust the configured public authority and operator-listed internal names, never arbitrary
+    // forwarded host headers. Issuer and consent URLs always derive from the public URL.
     const requestHost = c.req.header('host');
-    if (c.req.path !== '/healthz' && requestHost && requestHost !== host)
+    if (c.req.path !== '/healthz' && requestHost && !hosts.has(requestHost))
       return c.json({ error: { code: 'invalid_host', message: 'Invalid Host' } }, 403);
     c.header('x-content-type-options', 'nosniff');
     c.header('cache-control', 'no-store');

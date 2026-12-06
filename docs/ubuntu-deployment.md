@@ -18,6 +18,7 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 - `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry and auth pruning.
 - `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
 - `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
+- `MEDIA_INTERNAL_HOSTS` (Compose default `media-ingester-api-1:4000`): comma-separated `host[:port]` values accepted as `Host` besides the public origin, for services on a shared Docker network that cannot resolve the public name. Any other `Host` is refused with `invalid_host`.
 - `MEDIA_ASR_MODEL_DIR` (set by the image to `/opt/asr/parakeet-tdt-0.6b-v3`), `MEDIA_ASR_THREADS` (default `4`), `MEDIA_ASR_CONCURRENCY` (default `1`) and `MEDIA_ARTICLE_TIMEOUT_MS` (default `1200000`) configure local speech recognition and article jobs; none needs a value in a Compose deployment. See [local speech recognition](media-providers.md#local-speech-recognition). Leave about 2 GB of memory for the loaded model.
 - `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
