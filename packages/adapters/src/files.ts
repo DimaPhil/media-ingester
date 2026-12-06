@@ -272,6 +272,7 @@ export const subscriptionWorkspacePrefixes = [
   'media-understanding-',
   'media-synthesis-',
   'media-translation-',
+  'media-article-',
 ] as const;
 
 async function directories(path: string): Promise<string[]> {

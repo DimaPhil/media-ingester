@@ -1,6 +1,6 @@
 # ADR 0012 · Lock Codex ASR only while a session starts
 
-**Status** Accepted. Refines the credential locking of [ADR 0004](0004-subscription-clients.md).
+**Status** Accepted. Refines the credential locking of [ADR 0004](0004-subscription-clients.md). Since [ADR 0018](0018-local-transcription-and-article-jobs.md) this applies only to the explicitly selected `codex` transcription provider.
 
 ## Context
 

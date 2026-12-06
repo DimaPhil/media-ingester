@@ -1,5 +1,10 @@
 import { Hono } from 'hono';
-import { openApiDocument, operationIds, operations } from '@media-ingest/contracts';
+import {
+  isBinaryOperation,
+  openApiDocument,
+  operationIds,
+  operations,
+} from '@media-ingest/contracts';
 import type { Identity } from './auth/index.js';
 import { contractHash, type OperationDispatcher } from './operations.js';
 
@@ -54,6 +59,11 @@ export function createRestRoutes(dispatch: OperationDispatcher) {
       }
       const output = await dispatch(identity.ownerId, identity.scopes, id, data);
       c.header('x-media-contract', contractHash);
+      if (isBinaryOperation(id)) {
+        // The dispatcher validated the JSON form; REST sends the bytes themselves.
+        const { data: encoded, contentType } = output as { data: string; contentType: string };
+        return c.body(Buffer.from(encoded, 'base64'), 200, { 'content-type': contentType });
+      }
       return c.json(output as Record<string, unknown>);
     });
   }

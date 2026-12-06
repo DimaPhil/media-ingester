@@ -6,7 +6,11 @@ import {
   PostgresJobRetention,
   PostgresAuthStore,
   NodeMedia,
+  NodeArticles,
   NodeSources,
+  LocalTranscriber,
+  PostgresFrameStore,
+  loadSherpaRecognizer,
   NodeProviders,
   LATEST_MIGRATION_VERSION,
   removeStaleCredentialLocks,
@@ -68,6 +72,24 @@ const sources = new NodeSources({
   ytDlpAuth: config.YT_DLP_AUTH_JSON,
   ytDlpSites: config.YT_DLP_SITES_JSON,
 });
+// One recognizer per process, loaded by the first local transcription. Subscription
+// understanding, article jobs and the `local` provider share it and its decode limit.
+const asrModelDir = config.MEDIA_ASR_MODEL_DIR;
+const transcriber = new LocalTranscriber({
+  ...(asrModelDir
+    ? { load: () => loadSherpaRecognizer(asrModelDir, config.MEDIA_ASR_THREADS) }
+    : {}),
+  concurrency: config.MEDIA_ASR_CONCURRENCY,
+});
+const subscription = {
+  codexHome: config.MEDIA_CODEX_HOME,
+  claudeHome: config.MEDIA_CLAUDE_HOME,
+  codexPath: config.MEDIA_CODEX_PATH,
+  claudePath: config.MEDIA_CLAUDE_PATH,
+  timeoutMs: config.MEDIA_SUBSCRIPTION_TIMEOUT_MS,
+  articleTimeoutMs: config.MEDIA_ARTICLE_TIMEOUT_MS,
+  transcriber,
+};
 const provider = new NodeProviders({
   timeoutMs: config.MEDIA_PROVIDER_TIMEOUT_MS,
   openaiApiKey: config.OPENAI_API_KEY,
@@ -76,15 +98,7 @@ const provider = new NodeProviders({
   googleCredentials: credentials,
   googleProject: config.GOOGLE_PROJECT_ID,
   googleRecognizer: config.GOOGLE_SPEECH_RECOGNIZER,
-  subscription: config.MEDIA_CODEX_HOME
-    ? {
-        codexHome: config.MEDIA_CODEX_HOME,
-        claudeHome: config.MEDIA_CLAUDE_HOME,
-        codexPath: config.MEDIA_CODEX_PATH,
-        claudePath: config.MEDIA_CLAUDE_PATH,
-        timeoutMs: config.MEDIA_SUBSCRIPTION_TIMEOUT_MS,
-      }
-    : undefined,
+  subscription,
   models: {
     openai: config.MEDIA_OPENAI_MODEL,
     geminiTranscription: config.MEDIA_GEMINI_TRANSCRIPTION_MODEL,
@@ -95,11 +109,13 @@ const provider = new NodeProviders({
     claudeUnderstanding: config.MEDIA_CLAUDE_MODEL,
   },
 });
+const frames = new PostgresFrameStore(sql, config.MEDIA_WORK_ROOT);
 const sdk = new MediaSdk({
   repository,
   sources,
   media,
   provider,
+  article: new NodeArticles({ files, frames, subscription }),
   chunkConcurrency: config.MEDIA_CHUNK_CONCURRENCY,
   onCleanupError: (error) => console.error(operationalErrorLog('workspace_cleanup_failed', error)),
   onProcessingError: (jobId, error, failure) => console.error(jobFailureLog(jobId, error, failure)),
@@ -107,11 +123,13 @@ const sdk = new MediaSdk({
 const authStore = new PostgresAuthStore(sql);
 const UPLOAD_BATCH = 32;
 const JOB_EXPIRY_BATCH = 100;
+const FRAME_SWEEP_BATCH = 100;
 const application = createApplication({
   sdk,
   sources,
   media,
   files,
+  frames,
   authStore,
   publicUrl: config.MEDIA_PUBLIC_URL,
   ownerToken: config.MEDIA_OWNER_TOKEN,
@@ -122,6 +140,7 @@ const maintenance = startMaintenance({
   cleanUploads: drainAll(() => retention.drain(UPLOAD_BATCH), UPLOAD_BATCH),
   expireJobs: drainAll(() => jobRetention.drain(), JOB_EXPIRY_BATCH),
   pruneAuth: () => authStore.prune(),
+  sweepFrames: drainAll(() => frames.sweep(FRAME_SWEEP_BATCH), FRAME_SWEEP_BATCH),
   intervalMs: config.MEDIA_MAINTENANCE_INTERVAL_MS,
   onError: (task, error) =>
     console.error(operationalErrorLog('maintenance_failed', error, { task })),

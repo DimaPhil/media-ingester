@@ -11,9 +11,6 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
 }));
 vi.mock('../src/run-command.js', () => ({ runCommand: mocks.command }));
-vi.mock('../src/codex-audio.js', () => ({
-  transcribeCodexAudio: mocks.transcribe,
-}));
 vi.mock('../src/subscription-runtime.js', async (original) => ({
   ...(await original<typeof import('../src/subscription-runtime.js')>()),
   withCredentialLock: (_home: string, _signal: AbortSignal, fn: () => Promise<unknown>) => fn(),
@@ -40,7 +37,12 @@ const request: MediaRequest = {
   prompt: 'Describe evidence',
   source: { kind: 'local_file', uri: '/clip.mp4' },
 };
-const options = { codexHome: '/credentials/codex', claudeHome: '/credentials/claude' };
+const options = {
+  codexHome: '/credentials/codex',
+  claudeHome: '/credentials/claude',
+  transcriber: { configured: true, transcribe: mocks.transcribe },
+};
+const localAsr = { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet-tdt-0.6b-v3' };
 const claude = new ClaudeReasoner();
 const codex = new CodexReasoner();
 const output = { text: 'Evidence summary', segments: [], timeRanges: [], detectedLanguage: null };
@@ -64,7 +66,7 @@ beforeEach(() => {
     segments: [{ startMs: 0, endMs: 1000, text: 'Full spoken words' }],
     timeRanges: [],
     detectedLanguage: 'en',
-    provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
+    provenance: { transcription: localAsr },
   });
   mocks.process.mockImplementation(async (_binary, args) => {
     if (args.includes('-o')) await writeFile(args[args.indexOf('-o') + 1], JSON.stringify(output));
@@ -171,9 +173,10 @@ describe('subscription understanding', () => {
       options,
       codex,
     );
-    const extraction = mocks.command.mock.calls.find(([, args]) => args.includes('pcm_s16le'))![1];
-    expect(extraction[extraction.indexOf('-t') + 1]).toBe('60');
-    expect(mocks.transcribe.mock.calls[0]![0].durationMs).toBe(60_000);
+    // The local engine reads the clip itself, limited to the planned span.
+    expect(mocks.transcribe).toHaveBeenCalledWith('/clip.mp4', expect.any(AbortSignal), {
+      durationMs: 60_000,
+    });
     expect(mocks.process.mock.calls[0]![1].filter((arg: string) => arg === '--image')).toHaveLength(
       12,
     );
@@ -294,9 +297,9 @@ describe('subscription understanding', () => {
     expect(invocation.input).toContain('[0,5000,10000]');
     expect(args).toContain('features.shell_tool=false');
     expect(args).toContain('chosen-model');
-    expect(result.provenance?.transcription?.model).toBeNull();
+    expect(result.provenance).toEqual({ transcription: localAsr, frameIntervalMs: 5000 });
   });
-  it('omits transcription provenance when a video audio track contains only zero samples', async () => {
+  it('passes an empty transcript through when the audio track holds no speech', async () => {
     mocks.transcribe.mockResolvedValue({
       text: '',
       segments: [],
@@ -330,12 +333,28 @@ describe('subscription understanding', () => {
     expect(JSON.parse(invocation.input).message.content[2].type).toBe('image');
     expect(result.provenance?.transcription).toBeUndefined();
   });
+  it('fails before reasoning when audio needs the local model and none is configured', async () => {
+    await expect(
+      understandSubscription(
+        artifact,
+        request,
+        context,
+        { codexHome: '/credentials/codex' },
+        codex,
+      ),
+    ).rejects.toMatchObject({
+      code: 'provider_not_configured',
+      retryable: false,
+      details: { provider: 'local', setting: 'MEDIA_ASR_MODEL_DIR' },
+    });
+    expect(mocks.process).not.toHaveBeenCalled();
+  });
   it('supports audio-only clips with no frame extraction', async () => {
     mocks.command.mockResolvedValue(
       JSON.stringify({ format: { duration: '10' }, streams: [{ codec_type: 'audio' }] }),
     );
     await understandSubscription(artifact, request, context, options, codex);
-    expect(mocks.command).toHaveBeenCalledTimes(2);
+    expect(mocks.command).toHaveBeenCalledTimes(1);
     expect(mocks.process.mock.calls[0]![1]).not.toContain('--image');
   });
   it.each([

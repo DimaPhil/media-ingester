@@ -1,6 +1,6 @@
 # Media Ingest
 
-Private media transcription and understanding service. The `media` CLI calls the API; the SDK runs the same processing logic inside another Node application with replaceable storage, source, media and provider adapters.
+Private media transcription, understanding and article-writing service. The `media` CLI calls the API; the SDK runs the same processing logic inside another Node application with replaceable storage, source, media and provider adapters.
 
 ## Layout
 
@@ -8,7 +8,7 @@ Private media transcription and understanding service. The `media` CLI calls the
 | -------------------- | ---------------------------------------------------------------------------- |
 | `packages/contracts` | Zod models, operation catalog and OpenAPI                                    |
 | `packages/sdk`       | Job lifecycle, leases, chunk checkpoints, aggregation; in-memory persistence |
-| `packages/adapters`  | PostgreSQL, filesystem uploads, ffmpeg, sources and model providers          |
+| `packages/adapters`  | PostgreSQL, filesystem uploads, ffmpeg, sources, model providers, local ASR  |
 | `packages/client`    | Validated HTTP client; no execution logic                                    |
 | `packages/cli`       | Bundled `media` executable, completion and agent skill                       |
 | `apps/api`           | REST/MCP, private-owner OAuth, worker composition                            |
@@ -17,7 +17,7 @@ Start with the [agent map](docs/agent-context.md) for owning files and tests. Re
 
 ## Run
 
-Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe and yt-dlp. Docker includes the media tools.
+Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe (with libwebp for article frames) and yt-dlp. Docker includes the media tools and the local speech model; for a host run, `scripts/fetch-asr-model.sh <dir>` downloads the model and `MEDIA_ASR_MODEL_DIR=<dir>` enables it.
 
 ```sh
 pnpm install
@@ -40,9 +40,9 @@ docker compose up -d
 
 Attach your Neon URL in `.env`. Migrations explicitly create only `media_v1`. Startup checks the schema but never migrates it. The API binds to loopback on the host through Compose. Back up PostgreSQL for jobs, results and checkpoints, and the `media-data` volume for inputs still needed. After successful processing, background cleanup deletes the server's uploaded copy once every job referencing it has succeeded. Queued, running and failed jobs retain the bytes for retries. Standalone uploads and uploads used only by historical completions stay on disk. To submit a new job after cleanup, upload the file again. Your original local file and completed results are preserved. Multiple API processes need the same media volume and synchronized clocks.
 
-Configure only the providers you use. API-backed options use `OPENAI_API_KEY`, `GEMINI_API_KEY`, or Google service account/ADC with `GOOGLE_SPEECH_RECOGNIZER`. Models can be overridden with `MEDIA_OPENAI_MODEL`, `MEDIA_GEMINI_TRANSCRIPTION_MODEL`, `MEDIA_GEMINI_UNDERSTANDING_MODEL`, `MEDIA_GOOGLE_SPEECH_MODEL`, and `MEDIA_TRANSLATION_MODEL`. Google Speech uses the v2 API and short synchronous chunks. Gemini reads public YouTube videos by URL without downloading them; set `MEDIA_GEMINI_YOUTUBE_URLS=false` to always download. Gemini supports both operations; OpenAI and Google Speech support transcription.
+Configure only the providers you use. API-backed options use `OPENAI_API_KEY`, `GEMINI_API_KEY`, or Google service account/ADC with `GOOGLE_SPEECH_RECOGNIZER`. Models can be overridden with `MEDIA_OPENAI_MODEL`, `MEDIA_GEMINI_TRANSCRIPTION_MODEL`, `MEDIA_GEMINI_UNDERSTANDING_MODEL`, `MEDIA_GOOGLE_SPEECH_MODEL`, and `MEDIA_TRANSLATION_MODEL`. Google Speech uses the v2 API and short synchronous chunks. Gemini reads public YouTube videos by URL without downloading them; set `MEDIA_GEMINI_YOUTUBE_URLS=false` to always download. Gemini supports both operations; OpenAI and Google Speech support transcription. The `local` provider transcribes on the server's CPU with NVIDIA Parakeet TDT 0.6b v3 (about 25 times faster than playback, no account, no translation); `MEDIA_ASR_THREADS` and `MEDIA_ASR_CONCURRENCY` tune it.
 
-Subscription options use native CLI login in dedicated persisted credential homes: `MEDIA_CODEX_HOME` and, for Claude, `MEDIA_CLAUDE_HOME`. `codex` supports experimental subscription transcription through app-server WebRTC v3 and understanding; `claude-code` supports understanding only. Both understanding paths receive prepared timestamped frames and a Codex transcript in the initial agent context. Silent video skips ASR. Translation stays on the selected subscription agent, and subscription failures never fall back to paid APIs.
+Subscription options use native CLI login in dedicated persisted credential homes: `MEDIA_CODEX_HOME` and, for Claude, `MEDIA_CLAUDE_HOME`. `codex` supports experimental subscription transcription through app-server WebRTC v3, understanding and articles; `claude-code` supports understanding and articles. Both understanding paths receive prepared timestamped frames and a transcript from the local CPU engine in the initial agent context; Codex realtime transcription runs only for a transcription request that names `codex` ([ADR 0018](docs/adr/0018-local-transcription-and-article-jobs.md)). Silent video skips ASR. Translation stays on the selected subscription agent, and subscription failures never fall back to paid APIs.
 
 The container pins Codex 0.173.0 and Claude Code 2.1.309. Compose persists their separate auth volumes at `/auth/codex` and `/auth/claude`. Log in through the native CLIs as the owner:
 
@@ -65,7 +65,7 @@ Gemini preserves video for native video transcription and understanding. Subscri
 # Development CLI:
 pnpm cli --help
 # Released CLI (self-contained, no unpublished workspace dependencies):
-npm install -g ./media-ingest-cli-1.7.2.tgz
+npm install -g ./media-ingest-cli-1.8.0.tgz
 export MEDIA_API_URL=http://localhost:4000
 # Set MEDIA_API_TOKEN securely, or use media setup --token-stdin.
 media transcribe ./recording.mp3 --idempotency-key recording-001
@@ -73,7 +73,10 @@ media transcribe ./recording.mp3 --provider codex
 media understand ./recording.mp4 --provider claude-code --prompt 'Summarize the demonstration'
 # Same media and settings return the retained result; --force processes from scratch.
 media understand ./recording.mp4 --provider claude-code --prompt 'Summarize the demonstration' --force
+# A short article with real video frames, written by one subscription agent call:
+media article https://youtu.be/abc --provider claude-code --prompt 'Write in Russian. Categories: AI, Infra'
 media get <job-id>
+media frame <frame-id> -o figure.webp
 media completion zsh
 ```
 
@@ -81,9 +84,13 @@ Package installation installs the bundled skill into `~/.agents/skills/media-cli
 
 Connect MCP clients to `https://your-media-host/mcp`. The official SDK implements protocol `2026-07-28` and its legacy compatibility transport. OAuth advertises client metadata documents and DCR fallback; authorize through the server's owner-consent page. Tokens are short-lived, resource-bound and scope-checked. See [authentication details](apps/api/src/auth/README.md) for supported grants and limits.
 
-Uploads/downloads through JSON are capped at 32 MiB; URL processing defaults to a 1 GiB download cap. Source/provider timeouts and chunk concurrency are bounded. Chunk boundaries fall in speech pauses, overlapping and stitching only where audio never pauses. Subscription chunks are at most 60 seconds, with frames sampled every 5 seconds; Codex ASR streams at playback speed, with chunks in parallel up to `MEDIA_CHUNK_CONCURRENCY`. Understanding of multi-chunk media returns one synthesized answer for the whole media. Submission is asynchronous: save the returned job ID and poll `get`. Job views report `stage` (`queued`, `resolving`, `downloading`, `inspecting`, `planning`, `processing`, `synthesizing`, `translating`, `completed`, `failed`) and, while active, a `get` step in `nextSteps` with `pollAfterSeconds`. A failed job's `error` has a specific `code` such as `provider_http_error`, `provider_timeout`, `provider_invalid_output`, `provider_output_truncated`, `provider_blocked`, `source_unavailable`, `source_not_found`, `source_auth_required`, `source_timeout`, `media_too_large`, `invalid_media` or `attempts_exhausted`, `retryable`, flat `details` (stage, chunk range, provider, model, finish reason, HTTP status) and `nextSteps`: retry, an alternative configured provider, or a source check. REST and MCP return steps as data; the CLI also prints them as `help` commands. Failed CLI commands print `{"error":…,"help":[…]}` to stdout and exit 1, or 2 for usage errors. See [ADR 0014](docs/adr/0014-agent-facing-errors-and-progress.md). Transient provider and source failures are retried inside the job before it fails. Failed jobs can be retried; successful chunk checkpoints, the synthesis and translated pieces are reused only when the source fingerprint is unchanged. An interrupted provider call can consume usage again on recovery—execution is at least once.
+Uploads/downloads through JSON are capped at 32 MiB; URL processing defaults to a 1 GiB download cap. Source/provider timeouts and chunk concurrency are bounded. Chunk boundaries fall in speech pauses, overlapping and stitching only where audio never pauses. Subscription chunks are at most 60 seconds, with frames sampled every 5 seconds; their speech is recognized locally in a second or two per chunk. The explicit `codex` transcription provider streams at playback speed, with chunks in parallel up to `MEDIA_CHUNK_CONCURRENCY`. Understanding of multi-chunk media returns one synthesized answer for the whole media. Submission is asynchronous: save the returned job ID and poll `get`. Job views report `stage` (`queued`, `resolving`, `downloading`, `inspecting`, `planning`, `processing`, `transcribing`, `framing`, `writing`, `rendering`, `synthesizing`, `translating`, `completed`, `failed`) and, while active, a `get` step in `nextSteps` with `pollAfterSeconds`. A failed job's `error` has a specific `code` such as `provider_http_error`, `provider_timeout`, `provider_invalid_output`, `provider_output_truncated`, `provider_blocked`, `source_unavailable`, `source_not_found`, `source_auth_required`, `source_timeout`, `media_too_large`, `invalid_media` or `attempts_exhausted`, `retryable`, flat `details` (stage, chunk range, provider, model, finish reason, HTTP status) and `nextSteps`: retry, an alternative configured provider, or a source check. REST and MCP return steps as data; the CLI also prints them as `help` commands. Failed CLI commands print `{"error":…,"help":[…]}` to stdout and exit 1, or 2 for usage errors. See [ADR 0014](docs/adr/0014-agent-facing-errors-and-progress.md). Transient provider and source failures are retried inside the job before it fails. Failed jobs can be retried; successful chunk checkpoints, the synthesis and translated pieces are reused only when the source fingerprint is unchanged. An interrupted provider call can consume usage again on recovery—execution is at least once.
 
-Repeated requests reuse saved results indefinitely. A job for the same owner and media (same site media ID, or identical content bytes) with the same kind, provider, resolved model and languages completes from the newest retained output without downloading or calling the provider; understanding also requires the exact same prompt, while transcription ignores its prompt hint. The job's `cachedFrom` names the reused result. Set `force: true` in the request (CLI `--force`) to process from scratch, for example while iterating on prompts; the fresh output becomes the one later requests reuse. See [ADR 0008](docs/adr/0008-result-reuse.md).
+Repeated requests reuse saved results indefinitely. A job for the same owner and media (same site media ID, or identical content bytes) with the same kind, provider, resolved model and languages completes from the newest retained output without downloading or calling the provider; understanding and articles also require the exact same prompt, while transcription ignores its prompt hint. The job's `cachedFrom` names the reused result. Set `force: true` in the request (CLI `--force`) to process from scratch, for example while iterating on prompts; the fresh output becomes the one later requests reuse. See [ADR 0008](docs/adr/0008-result-reuse.md).
+
+## Articles
+
+An `article` job turns a video into a short structured article: a title, a one- or two-sentence dek, about three takeaways, three to six sections with timestamps, an audience line, categories picked from those the prompt lists, and figures that are real frames of the video. The server downloads the video at up to 720p, transcribes it locally, offers the writer at most 40 distinct scene-change frames and makes one call to `claude-code` or `codex`; nothing falls back to a paid API. The result lists the frames its figures use; `GET /v1/frames/{id}` with the bearer token (`media frame <id> -o file`) returns each as WebP, and frames are kept as long as the result. The writer follows [one style guide file](packages/adapters/prompts/article-style-guide.md). `MEDIA_ARTICLE_TIMEOUT_MS` (default 20 minutes) bounds the writer call. See [article jobs](docs/media-providers.md#article-jobs) for the result fields and failure codes.
 
 ## Admin and retained history
 
@@ -97,7 +104,7 @@ media result <original-job-id>
 media history --input '{"limit":20,"before":"<last-result-id>"}'
 ```
 
-Migration 003 preserves existing successful outputs before enabling expiry. Historical results retain their original request and fingerprint but may lack filenames or inspection metadata. Stop older API/worker instances before applying this migration. Migration 004 only adds the result-reuse fingerprint index and can be applied while older instances run.
+Migration 003 preserves existing successful outputs before enabling expiry. Historical results retain their original request and fingerprint but may lack filenames or inspection metadata. Stop older API/worker instances before applying this migration. Migration 004 only adds the result-reuse fingerprint index and can be applied while older instances run. Migration 005 adds the article frame table, changes no existing data and must be applied before 1.8.0 starts.
 
 ## Verification
 

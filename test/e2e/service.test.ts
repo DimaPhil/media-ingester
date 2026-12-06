@@ -14,10 +14,12 @@ import {
   PostgresJobRepository,
 } from '../../packages/adapters/src/postgres.js';
 import { createUploadStorage } from '../../apps/api/src/upload-storage.js';
+import { PostgresFrameStore } from '../../packages/adapters/src/frame-store.js';
 import { jobSchema, operationIds, type JobView } from '../../packages/contracts/src/index.js';
 import { requireDisposableDatabase, verifyDisposableDatabase } from '../support/database.js';
 import {
   MediaSdk,
+  type ArticleAdapter,
   type MediaAdapter,
   type ProviderAdapter,
   type SourceAdapter,
@@ -80,12 +82,77 @@ const provider: ProviderAdapter = {
     };
   },
 };
+let frames: PostgresFrameStore;
+const frameBytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 e2e frame', 'latin1');
+const articleCalls = { transcribe: 0, write: 0 };
+/** Deterministic article pipeline; the frame goes through the real store. */
+const article: ArticleAdapter = {
+  async transcribe() {
+    articleCalls.transcribe++;
+    return {
+      text: 'Spoken words.',
+      segments: [{ startMs: 0, endMs: 900, text: 'Spoken words.' }],
+      timeRanges: [],
+      detectedLanguage: null,
+      provenance: { transcription: { provider: 'local', engine: 'fixture', model: 'fixture' } },
+    };
+  },
+  async write({ request }, _context, stage) {
+    await stage('framing');
+    await stage('writing');
+    articleCalls.write++;
+    const section = (heading: string) => ({ heading, atMs: 0, paragraphs: [`About ${heading}.`] });
+    return {
+      article: {
+        title: 'A fixture article',
+        dek: `Written for: ${request.prompt ?? 'nobody'}`,
+        takeaways: [
+          { label: 'One', text: 'First.', atMs: 0 },
+          { label: 'Two', text: 'Second.', atMs: 500 },
+        ],
+        sections: [
+          { ...section('Does it work?'), figure: { atMs: 1000, caption: 'A chart', alt: 'Bars' } },
+          section('It works'),
+          section('What next?'),
+        ],
+        audience: 'Worth watching if you test.',
+        categories: ['AI'],
+        language: 'en',
+      },
+      sourceLanguage: 'en',
+    };
+  },
+  async render({ draft }, context) {
+    const id = await frames.put(context.ownerId, context.jobId, frameBytes);
+    return {
+      article: {
+        ...draft.article,
+        sections: draft.article.sections.map(({ figure, ...rest }) =>
+          figure
+            ? { ...rest, figure: { frameId: id, atMs: 1000, caption: 'A chart', alt: 'Bars' } }
+            : rest,
+        ),
+      },
+      frames: [
+        {
+          id,
+          atMs: 1000,
+          width: 2,
+          height: 2,
+          contentType: 'image/webp',
+          bytes: frameBytes.length,
+        },
+      ],
+    };
+  },
+};
 function newSdk() {
   return new MediaSdk({
     repository: new PostgresJobRepository(sql, undefined, storage.retention),
     sources,
     media,
     provider,
+    article,
     chunkConcurrency: 1,
   });
 }
@@ -143,6 +210,7 @@ beforeAll(async () => {
   await readFile(cliPath); // Fail early if the build step was omitted.
   directory = await mkdtemp(join(tmpdir(), 'media-e2e-'));
   storage = createUploadStorage(sql, join(directory, 'storage'));
+  frames = new PostgresFrameStore(sql, join(directory, 'storage'));
   await applyMigrations(sql);
   await new Promise<void>((done) => {
     server = serve(
@@ -158,6 +226,7 @@ beforeAll(async () => {
           ownerToken: token,
           authStore: new PostgresAuthStore(sql),
           files: storage.files,
+          frames,
         });
         done();
       },
@@ -166,8 +235,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
+  await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`;
   processed.length = 0;
+  articleCalls.transcribe = articleCalls.write = 0;
   failSecondChunk = false;
 });
 
@@ -236,6 +306,67 @@ describe('real HTTP, CLI and durable worker', () => {
     };
     expect(history.items.map((item) => item.id)).toEqual([queued.id]);
     expect(await sdk.runNext()).toBe(false);
+  });
+
+  it('writes an article through the CLI, serves its frame as WebP and reuses the retained result', async () => {
+    const args = [
+      'article',
+      'https://youtu.be/fixture',
+      '--provider',
+      'codex',
+      '--prompt',
+      'Categories: AI',
+    ];
+    const queued = jobSchema.parse(await cliJson(args));
+    expect(queued.request).toMatchObject({ kind: 'article', provider: 'codex' });
+    expect(await sdk.runNext()).toBe(true);
+    const done = jobSchema.parse(await cliJson(['get', queued.id]));
+    expect(done).toMatchObject({ status: 'completed', stage: 'completed', totalChunks: 1 });
+    if (done.result?.kind !== 'article') throw new Error('Expected an article result');
+    const { article: written, frames: listed } = done.result;
+    expect(written.dek).toBe('Written for: Categories: AI');
+    expect(listed).toHaveLength(1);
+    expect(written.sections[0]!.figure!.frameId).toBe(listed[0]!.id);
+    expect(done.result.text).toContain('A fixture article');
+    expect(done.result.segments).toEqual([{ startMs: 0, endMs: 900, text: 'Spoken words.' }]);
+    expect(done.result.provenance?.transcription).toMatchObject({ provider: 'local' });
+    const frameId = listed[0]!.id;
+    const response = await fetch(`${baseUrl}/v1/frames/${frameId}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(frameBytes);
+    expect((await fetch(`${baseUrl}/v1/frames/${frameId}`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/v1/frames/${'0'.repeat(64)}`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(404);
+    const saved = join(directory, 'figure.webp');
+    expect(await cliJson(['frame', frameId, '-o', saved])).toMatchObject({
+      id: frameId,
+      contentType: 'image/webp',
+      bytes: frameBytes.length,
+    });
+    expect(await readFile(saved)).toEqual(frameBytes);
+    const tool = await rpc('tools/call', { name: 'media_frame', arguments: { id: frameId } });
+    expect((await tool.json()).result.structuredContent.data).toBe(frameBytes.toString('base64'));
+    // The same request completes from the retained result; its frame stays readable.
+    const again = jobSchema.parse(await cliJson(args));
+    await sdk.runNext();
+    expect(jobSchema.parse(await cliJson(['get', again.id]))).toMatchObject({
+      status: 'completed',
+      cachedFrom: queued.id,
+    });
+    expect(articleCalls).toEqual({ transcribe: 1, write: 1 });
+    await sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - interval '40 days'`;
+    expect(await frames.sweep()).toBe(0);
+    const history = (await cliJson(['history'])) as { items: { id: string; preview: string }[] };
+    expect(history.items).toHaveLength(1);
+    expect(history.items[0]!.preview).toContain('A fixture article');
   });
 
   it('resumes completed chunks after a provider failure and a fresh worker instance', async () => {

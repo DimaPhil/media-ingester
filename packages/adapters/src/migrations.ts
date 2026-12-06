@@ -6,6 +6,7 @@ const MIGRATIONS = [
   [2, '002_upload_retention.sql'],
   [3, '003_processed_media.sql'],
   [4, '004_result_reuse.sql'],
+  [5, '005_article_frames.sql'],
 ] as const;
 
 /** Schema version this code requires; the server should refuse to start on an older one. */

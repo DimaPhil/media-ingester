@@ -10,6 +10,8 @@ services:
       MEDIA_WORK_ROOT: /data
       MEDIA_CODEX_HOME: /auth/codex
       MEDIA_CLAUDE_HOME: /auth/claude
+      # The image carries the local speech model; article frames live under /data/frames.
+      MEDIA_ASR_MODEL_DIR: /opt/asr/parakeet-tdt-0.6b-v3
     ports:
       - '127.0.0.1:4000:4000'
     volumes:

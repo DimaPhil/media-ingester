@@ -47,21 +47,31 @@ export function registerMediaCommands(
   for (const [name, kind] of [
     ['transcribe', 'transcription'],
     ['understand', 'understanding'],
+    ['article', 'article'],
   ] as const) {
-    program
+    const article = kind === 'article';
+    const command = program
       .command(name)
-      .description(`Upload if local, then queue ${kind} through the API`)
+      .description(
+        article
+          ? 'Upload if local, then queue a short article with video frames through the API'
+          : `Upload if local, then queue ${kind} through the API`,
+      )
       .argument('<source>', 'File path or remote URI')
       .option('--source-kind <kind>', 'Explicit source kind')
       .option(
         '--provider <provider>',
-        'Provider',
-        kind === 'understanding' ? 'google-gemini' : 'openai',
+        article ? 'Subscription agent that writes the article: claude-code or codex' : 'Provider',
+        article ? 'claude-code' : kind === 'understanding' ? 'google-gemini' : 'openai',
       )
       .option('--model <model>')
-      .option('--prompt <prompt>')
-      .option('--input-language <language>')
-      .option('--target-language <language>')
+      .option(
+        '--prompt <prompt>',
+        article ? 'Reader focus, output language and categories to choose from' : undefined,
+      );
+    if (!article)
+      command.option('--input-language <language>').option('--target-language <language>');
+    command
       .option('--idempotency-key <key>')
       .option('--force', 'Process from scratch instead of reusing a retained result')
       .action(
@@ -86,8 +96,12 @@ export function registerMediaCommands(
             provider: options.provider,
             model: options.model,
             prompt: options.prompt,
-            inputLanguage: options.inputLanguage,
-            targetLanguage: options.targetLanguage,
+            ...(article
+              ? {}
+              : {
+                  inputLanguage: options.inputLanguage,
+                  targetLanguage: options.targetLanguage,
+                }),
             ...(options.force ? { force: true } : {}),
           });
           if (source.kind === 'local_file')

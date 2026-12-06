@@ -1,11 +1,11 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import type { Command } from 'commander';
 import type { MediaClient } from '@media-ingest/client';
-import { operations, operationIds } from '@media-ingest/contracts';
+import { isBinaryOperation, operations, operationIds } from '@media-ingest/contracts';
 import { uploadFile } from './media-commands.js';
 import { UsageError } from './output.js';
 
-type JsonOptions = { input?: string; file?: string };
+type JsonOptions = { input?: string; file?: string; output?: string };
 
 async function inputJSON(
   options: JsonOptions,
@@ -43,7 +43,10 @@ export function registerCatalogCommands(
       .option('--input <json>', 'JSON request object')
       .option('--file <path>', 'Read JSON request from file; - reads stdin');
     const hasId = operation.path.includes(':id');
-    if (hasId) command.argument('[id]', 'Job UUID');
+    const binary = isBinaryOperation(id);
+    if (hasId) command.argument('[id]', binary ? 'ID from a result' : 'Job UUID');
+    if (binary)
+      command.option('-o, --output <path>', 'Write the bytes to a file instead of printing base64');
     if (id === 'upload') command.argument('[path]', 'Local file to upload');
     command.action(async (...args: unknown[]) => {
       const positional = hasId || id === 'upload';
@@ -62,7 +65,15 @@ export function registerCatalogCommands(
         input.id = value;
       }
       // Runtime catalog validation remains authoritative, including newly added commands.
-      print(await (await client()).call(id, input as never));
+      const result = await (await client()).call(id, input as never);
+      if (binary && options.output) {
+        const { data, ...summary } = result as { data: string };
+        const bytes = Buffer.from(data, 'base64');
+        await writeFile(options.output, bytes);
+        print({ ...summary, bytes: bytes.length, path: options.output });
+        return;
+      }
+      print(result);
     });
   }
 }

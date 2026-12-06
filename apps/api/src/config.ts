@@ -85,6 +85,18 @@ const schema = z.object({
     .min(90_000)
     .max(30 * 60_000)
     .default(10 * 60_000),
+  // Unpacked local speech model (encoder/decoder/joiner .onnx and tokens.txt). The image sets it.
+  MEDIA_ASR_MODEL_DIR: z.string().min(1).optional(),
+  // CPU threads of one local decode, and decodes running at once; one decode peaks near 2 GB.
+  MEDIA_ASR_THREADS: z.coerce.number().int().min(1).max(64).default(4),
+  MEDIA_ASR_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
+  // Deadline of the one writer call of an article job.
+  MEDIA_ARTICLE_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(2 * 60_000)
+    .max(60 * 60_000)
+    .default(20 * 60_000),
   TELEGRAM_PROXY_URL: z.url().optional(),
   TELEGRAM_PROXY_TOKEN: z.string().optional(),
   YT_DLP_ALLOWED_HOSTS: z.string().optional(),

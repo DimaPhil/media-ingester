@@ -170,4 +170,29 @@ describe('HTTP client', () => {
       expect(() => validateBaseUrl(url)).toThrow();
     expect(() => new MediaClient({ baseUrl: 'https://example.com', token: '' })).toThrow();
   });
+  it('returns a binary operation as the catalog JSON form and rejects another content type', async () => {
+    const id = 'ab'.repeat(32);
+    const bytes = Buffer.from('RIFF....WEBP');
+    const { client, fetcher } = mockClient([
+      new Response(bytes, { headers: { 'content-type': 'image/webp' } }),
+      new Response(bytes, { headers: { 'content-type': 'text/html; charset=utf-8' } }),
+      Response.json({ error: { code: 'not_found' } }, { status: 404 }),
+    ]);
+    expect(await client.call('frame', { id })).toEqual({
+      id,
+      contentType: 'image/webp',
+      data: bytes.toString('base64'),
+    });
+    expect(String(fetcher.mock.calls[0]![0])).toBe(`https://example.com/v1/frames/${id}`);
+    expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get('accept')).toContain('image/webp');
+    await expect(client.call('frame', { id })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.call('frame', { id })).rejects.toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    await expect(client.call('frame', { id: 'short' })).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
 });

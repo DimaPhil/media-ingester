@@ -1,6 +1,6 @@
 # ADR 0004 · Run subscriptions through isolated native clients
 
-**Status** Accepted
+**Status** Accepted. Its speech-recognition choice is superseded by [ADR 0018](0018-local-transcription-and-article-jobs.md): transcripts for subscription understanding now come from the local CPU engine, not Codex realtime.
 
 ## Context
 

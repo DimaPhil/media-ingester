@@ -85,4 +85,21 @@ describe('deployment configuration', () => {
       for (const value of ['0', '1000', 'soon'])
         expect(() => loadConfig({ ...env, [name]: value })).toThrow(name);
   });
+  it('defaults local speech recognition to four threads, one decode and a 20-minute writer call', () => {
+    const config = loadConfig(env);
+    expect(config.MEDIA_ASR_MODEL_DIR).toBeUndefined();
+    expect(config.MEDIA_ASR_THREADS).toBe(4);
+    expect(config.MEDIA_ASR_CONCURRENCY).toBe(1);
+    expect(config.MEDIA_ARTICLE_TIMEOUT_MS).toBe(20 * 60_000);
+    expect(
+      loadConfig({ ...env, MEDIA_ASR_MODEL_DIR: '/opt/asr', MEDIA_ASR_THREADS: '8' }),
+    ).toMatchObject({ MEDIA_ASR_MODEL_DIR: '/opt/asr', MEDIA_ASR_THREADS: 8 });
+    for (const [name, value] of [
+      ['MEDIA_ASR_THREADS', '0'],
+      ['MEDIA_ASR_CONCURRENCY', '9'],
+      ['MEDIA_ARTICLE_TIMEOUT_MS', '1000'],
+      ['MEDIA_ASR_MODEL_DIR', ''],
+    ])
+      expect(() => loadConfig({ ...env, [name!]: value })).toThrow(name!);
+  });
 });

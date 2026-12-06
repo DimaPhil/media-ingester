@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type {
-  MediaResult,
+  JobResult,
   JobError,
   ProcessedMedia,
   ProcessedMediaDetails,
@@ -225,7 +225,7 @@ export class MemoryJobRepository implements JobRepository {
   async complete(
     id: string,
     token: string,
-    result: MediaResult,
+    result: JobResult,
     now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void> {

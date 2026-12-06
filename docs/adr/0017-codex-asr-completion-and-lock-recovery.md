@@ -1,6 +1,6 @@
 # ADR 0017 · Finish Codex ASR on final text and recover locks after a restart
 
-**Status** Accepted. Refines the session completion and credential locking of [ADR 0012](0012-parallel-codex-asr.md) and the stale-lock rule of [ADR 0004](0004-subscription-clients.md); subscription failures keep the codes of [ADR 0014](0014-agent-facing-errors-and-progress.md) and become retryable where a new call can succeed.
+**Status** Accepted. Its ASR completion rules apply only to the explicitly selected `codex` transcription provider since [ADR 0018](0018-local-transcription-and-article-jobs.md). Refines the session completion and credential locking of [ADR 0012](0012-parallel-codex-asr.md) and the stale-lock rule of [ADR 0004](0004-subscription-clients.md); subscription failures keep the codes of [ADR 0014](0014-agent-facing-errors-and-progress.md) and become retryable where a new call can succeed.
 
 ## Context
 

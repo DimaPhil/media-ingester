@@ -1,4 +1,4 @@
-import type { MediaRequest } from '@media-ingest/contracts';
+import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import { MediaError, type AdapterContext, type Artifact } from '@media-ingest/sdk';
 import { transcribeCodexAudio } from '../codex-audio.js';
 import { CodexReasoner } from '../reasoning/codex.js';
@@ -28,12 +28,22 @@ export class CodexProvider extends SubscriptionProvider {
     return 'codex-realtime-v3';
   }
 
-  override async process(artifact: Artifact, request: MediaRequest, context: AdapterContext) {
+  /** The explicit Codex transcription route needs only the Codex login, not the local model. */
+  override assertConfigured(request: MediaRequest): void {
+    if (request.kind === 'transcription') void this.subscription;
+    else super.assertConfigured(request);
+  }
+
+  /**
+   * Codex realtime transcription runs only when a request names `codex` as its transcription
+   * provider. Understanding and article jobs never route here (ADR 0018).
+   */
+  override async process(artifact: Artifact, request: ChunkedRequest, context: AdapterContext) {
     if (request.kind !== 'transcription') return super.process(artifact, request, context);
     this.resolveModel(request);
-    const options = this.subscription;
+    const { codexHome, ...options } = this.subscription;
     return withSubscriptionDeadline(context.signal, options.timeoutMs ?? 120_000, (signal) =>
-      transcribeCodexAudio(artifact, { ...context, signal }, options),
+      transcribeCodexAudio(artifact, { ...context, signal }, { ...options, codexHome: codexHome! }),
     );
   }
 }

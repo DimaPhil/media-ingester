@@ -1,6 +1,6 @@
 import {
   processedMediaSchema,
-  type MediaResult,
+  type JobResult,
   type ProcessedMedia,
   type ProcessedMediaDetails,
   type ProcessedMediaSummary,
@@ -9,7 +9,7 @@ import type { JobRecord } from './ports.js';
 
 export function makeProcessedMedia(
   job: JobRecord,
-  result: MediaResult,
+  result: JobResult,
   now: number,
   media?: ProcessedMediaDetails,
 ): ProcessedMedia {

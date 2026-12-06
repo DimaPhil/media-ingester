@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   contractDocument,
+  isBinaryOperation,
   operations,
   type Input,
   type OperationId,
@@ -83,7 +84,11 @@ async function serverError(response: Response): Promise<{ code?: string; retryab
   }
 }
 
-async function readResponse<K extends OperationId>(id: K, response: Response): Promise<Output<K>> {
+async function readResponse<K extends OperationId>(
+  id: K,
+  input: Record<string, unknown>,
+  response: Response,
+): Promise<Output<K>> {
   if (!response.ok) {
     // Never reflect arbitrary server response bodies: they may contain credentials or upstream
     // payloads. Only a strictly shaped code and retry flag are kept; the message is chosen locally.
@@ -98,7 +103,14 @@ async function readResponse<K extends OperationId>(id: K, response: Response): P
   }
   let value: unknown;
   try {
-    value = await response.json();
+    // A binary operation's REST body is the bytes; the client returns the catalog's JSON form.
+    value = isBinaryOperation(id)
+      ? {
+          ...input,
+          contentType: response.headers.get('content-type')?.split(';')[0]?.trim(),
+          data: Buffer.from(await response.arrayBuffer()).toString('base64'),
+        }
+      : await response.json();
   } catch {
     throw new MediaClientError('API returned invalid JSON', response.status, 'invalid_response');
   }
@@ -188,7 +200,7 @@ export class MediaClient {
         method: operation.method,
         headers: {
           authorization: `Bearer ${this.token}`,
-          accept: 'application/json',
+          accept: isBinaryOperation(id) ? 'image/webp, application/json' : 'application/json',
           'content-type': 'application/json',
           'x-media-contract': this.contractHash,
         },
@@ -206,7 +218,7 @@ export class MediaClient {
       );
     }
     try {
-      return await readResponse(id, response);
+      return await readResponse(id, data, response);
     } catch (error) {
       if (signal.aborted) throw timedOut();
       throw error;

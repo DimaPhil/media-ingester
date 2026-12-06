@@ -23,7 +23,8 @@ const context = {
 const artifact = { uri: '/tmp/clip', fileName: 'clip.mp4', fingerprint: 'hash' };
 const source = { kind: 'upload' as const, uri: 'clip' };
 const output = { text: 'spoken words', segments: [], timeRanges: [], detectedLanguage: null };
-const subscription = { codexHome: '/auth/codex', claudeHome: '/auth/claude' };
+const transcriber = { configured: true, transcribe: vi.fn() };
+const subscription = { codexHome: '/auth/codex', claudeHome: '/auth/claude', transcriber };
 beforeEach(() => vi.resetAllMocks());
 
 describe('subscription provider dispatch', () => {
@@ -82,8 +83,10 @@ describe('subscription provider dispatch', () => {
     expect(transcribeCodexAudio).toHaveBeenCalledWith(
       artifact,
       { ...context, signal: expect.any(AbortSignal) },
-      subscription,
+      expect.objectContaining({ codexHome: '/auth/codex' }),
     );
+    // The explicit Codex route never touches the local engine.
+    expect(transcriber.transcribe).not.toHaveBeenCalled();
     vi.mocked(transcribeCodexAudio).mockResolvedValue({ ...output, text: '' });
     expect((await provider.process(artifact, request, context)).provenance).toBeUndefined();
     vi.mocked(transcribeCodexAudio).mockRejectedValue(new Error('Native auth required'));
@@ -108,27 +111,75 @@ describe('subscription provider dispatch', () => {
     ).rejects.toMatchObject({ code: 'subscription_timeout', retryable: true });
   });
   it.each([
-    ['codex', {}, 'MEDIA_CODEX_HOME'],
-    ['claude-code', { codexHome: '/auth/codex' }, 'MEDIA_CLAUDE_HOME'],
-    ['claude-code', { claudeHome: '/auth/claude' }, 'MEDIA_CODEX_HOME'],
-  ] as const)('reports the missing %s setting before any work', (providerId, homes, setting) => {
-    const request: MediaRequest = {
-      kind: 'understanding',
-      provider: providerId,
-      prompt: 'Describe',
-      source,
-    };
+    ['codex', { transcriber }, 'codex', 'MEDIA_CODEX_HOME'],
+    ['claude-code', { codexHome: '/auth/codex', transcriber }, 'claude-code', 'MEDIA_CLAUDE_HOME'],
+    ['codex', { codexHome: '/auth/codex' }, 'local', 'MEDIA_ASR_MODEL_DIR'],
+    [
+      'claude-code',
+      { claudeHome: '/auth/claude', transcriber: { ...transcriber, configured: false } },
+      'local',
+      'MEDIA_ASR_MODEL_DIR',
+    ],
+  ] as const)(
+    'reports the setting %s understanding lacks before any work',
+    (providerId, settings, provider, setting) => {
+      const request: MediaRequest = {
+        kind: 'understanding',
+        provider: providerId,
+        prompt: 'Describe',
+        source,
+      };
+      expect(() => new NodeProviders({ subscription: settings }).assertConfigured(request)).toThrow(
+        expect.objectContaining({
+          code: 'provider_not_configured',
+          details: { provider, setting },
+        }),
+      );
+      expect(() =>
+        new NodeProviders({ subscription }).assertConfigured({ ...request, targetLanguage: 'fr' }),
+      ).not.toThrow();
+    },
+  );
+  it('needs no Codex login for Claude understanding and no local model for Codex transcription', () => {
+    const claudeOnly = new NodeProviders({
+      subscription: { claudeHome: '/auth/claude', transcriber },
+    });
     expect(() =>
-      new NodeProviders({ subscription: homes as typeof subscription }).assertConfigured(request),
-    ).toThrow(
-      expect.objectContaining({
-        code: 'provider_not_configured',
-        details: { provider: providerId, setting },
+      claudeOnly.assertConfigured({
+        kind: 'understanding',
+        provider: 'claude-code',
+        prompt: 'Describe',
+        source,
       }),
+    ).not.toThrow();
+    expect(() =>
+      claudeOnly.assertConfigured({
+        kind: 'article',
+        provider: 'claude-code',
+        source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
+      }),
+    ).not.toThrow();
+    expect(claudeOnly.alternatives({ kind: 'article', provider: 'claude-code', source })).toEqual(
+      [],
     );
     expect(() =>
-      new NodeProviders({ subscription }).assertConfigured({ ...request, targetLanguage: 'fr' }),
+      new NodeProviders({ subscription: { codexHome: '/auth/codex' } }).assertConfigured({
+        kind: 'transcription',
+        provider: 'codex',
+        source,
+      }),
     ).not.toThrow();
+  });
+  it('never routes subscription understanding to Codex transcription', async () => {
+    vi.mocked(understandSubscription).mockResolvedValue(output);
+    const provider = new NodeProviders({ subscription });
+    for (const id of ['codex', 'claude-code'] as const)
+      await provider.process(
+        artifact,
+        { kind: 'understanding', provider: id, prompt: 'Describe', source },
+        context,
+      );
+    expect(transcribeCodexAudio).not.toHaveBeenCalled();
   });
   it.each(['codex', 'claude-code'] as const)(
     'passes %s clips and translations to its native adapter',

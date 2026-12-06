@@ -27,6 +27,8 @@ export interface OperationDependencies {
     upload(ownerId: string, fileName: string, data: string): Promise<unknown>;
     readArtifact(artifact: Artifact, maxBytes: number, signal: AbortSignal): Promise<Uint8Array>;
   };
+  /** Stored article frames; without it the `frame` operation reports every frame as missing. */
+  frames?: { read(ownerId: string, id: string): Promise<Uint8Array | null> };
 }
 
 const DIRECT_SOURCE_TIMEOUT_MS = 120_000;
@@ -92,6 +94,17 @@ export function createDispatcher(options: OperationDependencies) {
       case 'result':
         output = await options.sdk.getResult(ownerId, operations.result.input.parse(input).id);
         break;
+      case 'frame': {
+        const { id: frameId } = operations.frame.input.parse(input);
+        const bytes = await options.frames?.read(ownerId, frameId);
+        if (!bytes) throw new MediaError('not_found', 'Frame not found');
+        output = {
+          id: frameId,
+          contentType: 'image/webp',
+          data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+        };
+        break;
+      }
       case 'info':
         operations.info.input.parse(input);
         output = { version: RELEASE_VERSION, contractHash };

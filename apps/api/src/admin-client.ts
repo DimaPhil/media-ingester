@@ -445,13 +445,15 @@ function renderResult(record: ProcessedMedia) {
     node('h3', 'Output'),
     node('pre', record.result.text, 'result-text'),
   );
-  if (record.result.translatedText) {
-    container.append(
-      node('h3', 'Translation'),
-      node('pre', record.result.translatedText, 'result-text'),
-    );
+  // An article has neither a translation nor time ranges; its text and transcript show as usual.
+  const translated = record.result.kind === 'article' ? undefined : record.result.translatedText;
+  if (translated) {
+    container.append(node('h3', 'Translation'), node('pre', translated, 'result-text'));
   }
-  const timing = [...record.result.segments, ...record.result.timeRanges];
+  const timing = [
+    ...record.result.segments,
+    ...(record.result.kind === 'article' ? [] : record.result.timeRanges),
+  ];
   if (timing.length) {
     const details = node('details');
     details.append(node('summary', 'Timestamps · ' + timing.length));

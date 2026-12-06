@@ -26,6 +26,8 @@ export interface DownloadTarget {
   maxBytes: number;
   /** Only the audio stream is needed; a subclass may download less. */
   audioOnly: boolean;
+  /** Tallest video the caller needs; a subclass with several renditions picks one within it. */
+  maxVideoHeight?: number;
 }
 
 /** Template for a bounded, attempt-local download through the SDK source port. */
@@ -93,6 +95,7 @@ export abstract class DownloadSource<
         path: join(directory, 'source-media'),
         maxBytes,
         audioOnly: options.audioOnly === true,
+        ...(options.maxVideoHeight === undefined ? {} : { maxVideoHeight: options.maxVideoHeight }),
       });
       attempt.signal.throwIfAborted();
       const sizeBytes = (await stat(path)).size;

@@ -98,6 +98,20 @@ export function ytDlpError(error: unknown, maxBytes?: number): unknown {
   });
 }
 
+const heightLimit = (value?: number) =>
+  value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+/**
+ * yt-dlp format expression. Audio-only formats are far smaller; muxed formats remain the
+ * fallback. A height limit takes the best separate video and audio within it, which sites such as
+ * YouTube offer well above their muxed 360p file; the last alternative covers audio-only media.
+ */
+export function formatSelector(audioOnly: boolean, maxVideoHeight?: number): string {
+  if (audioOnly) return 'bestaudio/best[ext=mp4]/best';
+  const height = heightLimit(maxVideoHeight);
+  return height ? `bv*[height<=${height}]+ba/b[height<=${height}]/b` : 'best[ext=mp4]/best';
+}
+
 export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
   constructor(
     options: YtDlpOptions,
@@ -211,7 +225,7 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
   protected async download(
     { source }: ResolvedSource,
     { signal }: AdapterContext,
-    { directory, maxBytes, audioOnly }: DownloadTarget,
+    { directory, maxBytes, audioOnly, maxVideoHeight }: DownloadTarget,
   ) {
     const { uri, args } = await this.socialSource(source);
     // A retried download shares the attempt workspace; `--no-part` leaves a failed try's partial
@@ -235,8 +249,10 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         String(maxBytes),
         ...args,
         '-f',
-        // Audio-only formats are far smaller; muxed formats remain the fallback.
-        audioOnly ? 'bestaudio/best[ext=mp4]/best' : 'best[ext=mp4]/best',
+        formatSelector(audioOnly, maxVideoHeight),
+        // Merging separate video and audio must give the same bytes on every download: a retry
+        // compares the file's fingerprint with the one its checkpoints were made from.
+        ...(heightLimit(maxVideoHeight) ? ['--ppa', 'Merger+ffmpeg_o:-fflags +bitexact'] : []),
         '-o',
         join(directory, 'download-%(autonumber)05d.%(ext)s'),
         '--',

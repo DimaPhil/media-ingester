@@ -5,16 +5,20 @@ export const RESULT_CACHE_CANDIDATES = 100;
 
 /**
  * Request fields that define an equivalent output. Source identity is matched separately.
- * Transcription ignores its optional prompt hint; understanding requires the exact prompt.
+ * Transcription ignores its optional prompt hint; understanding and articles require the exact
+ * prompt, and an article without a prompt only matches another without one.
  */
 export function resultCacheKey(request: MediaRequest): string {
+  const languages =
+    request.kind === 'article'
+      ? [null, null]
+      : [request.inputLanguage ?? null, request.targetLanguage ?? null];
   return JSON.stringify([
     request.kind,
     request.provider,
     request.model ?? null,
-    request.inputLanguage ?? null,
-    request.targetLanguage ?? null,
-    request.kind === 'understanding' ? request.prompt : null,
+    ...languages,
+    request.kind === 'transcription' ? null : (request.prompt ?? null),
   ]);
 }
 

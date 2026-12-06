@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { operationIds, operations, RELEASE_VERSION } from './operations.js';
+import { isBinaryOperation, operationIds, operations, RELEASE_VERSION } from './operations.js';
 
 export function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   return z.toJSONSchema(schema, { unrepresentable: 'any' }) as Record<string, unknown>;
@@ -51,7 +51,9 @@ export function openApiDocument() {
         responses: {
           '200': {
             description: 'Success',
-            content: { 'application/json': { schema: jsonSchema(op.output) } },
+            content: isBinaryOperation(id)
+              ? { 'image/webp': { schema: { type: 'string', format: 'binary' } } }
+              : { 'application/json': { schema: jsonSchema(op.output) } },
           },
         },
       },

@@ -59,6 +59,11 @@ const provider: ProviderAdapter = {
 };
 const upload = vi.fn(async () => ({ source: { kind: 'upload', uri: randomUUID() }, size: 3 }));
 const report = vi.fn();
+const frameId = 'ab'.repeat(32);
+const frameBytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 fixture', 'latin1');
+const readFrame = vi.fn(async (ownerId: string, id: string) =>
+  ownerId === 'owner' && id === frameId ? frameBytes : null,
+);
 
 function request(path: string, init: RequestInit = {}, authenticated = true) {
   return application.app.request(`${publicUrl}${path}`, {
@@ -133,6 +138,7 @@ beforeEach(async () => {
     sources,
     media,
     files: { upload, readArtifact },
+    frames: { read: readFrame },
     publicUrl,
     ownerToken,
     authStore,
@@ -404,6 +410,73 @@ describe('catalog-backed REST operations', () => {
     const invalidOutput = await post('/v1/uploads', { fileName: 'a', data: 'YQ==' });
     expect(invalidOutput.status).toBe(500);
     expect((await invalidOutput.json()).error.code).toBe('internal_error');
+  });
+});
+
+describe('article frames', () => {
+  it('serves WebP bytes over REST and base64 through MCP and the typed client, for the owner only', async () => {
+    const response = await request(`/v1/frames/${frameId}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(frameBytes);
+    expect(readFrame).toHaveBeenCalledWith('owner', frameId);
+    const tool = await mcp('tools/call', { name: 'media_frame', arguments: { id: frameId } });
+    expect((await tool.json()).result.structuredContent).toEqual({
+      id: frameId,
+      contentType: 'image/webp',
+      data: frameBytes.toString('base64'),
+    });
+    const client = new MediaClient({
+      baseUrl: publicUrl,
+      token: ownerToken,
+      fetch: ((url: URL, init: RequestInit) =>
+        application.app.request(url, {
+          ...init,
+          headers: { ...(init.headers as Record<string, string>), host: 'localhost:4000' },
+        })) as typeof fetch,
+    });
+    expect(await client.call('frame', { id: frameId })).toEqual({
+      id: frameId,
+      contentType: 'image/webp',
+      data: frameBytes.toString('base64'),
+    });
+  });
+  it('answers 404 for an unknown frame, 400 for a malformed id and 401 without a token', async () => {
+    const missing = await request(`/v1/frames/${'cd'.repeat(32)}`);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ error: { code: 'not_found' } });
+    expect((await request('/v1/frames/not-a-hash')).status).toBe(400);
+    expect((await request(`/v1/frames/${frameId}`, {}, false)).status).toBe(401);
+    await application.close();
+    application = createApplication({
+      sdk,
+      sources,
+      media,
+      files: { upload, readArtifact },
+      publicUrl,
+      ownerToken,
+      authStore,
+    });
+    expect((await request(`/v1/frames/${frameId}`)).status).toBe(404);
+  });
+  it('accepts article requests and rejects providers and fields an article does not take', async () => {
+    const article = { kind: 'article', source: { kind: 'youtube', uri: 'https://youtu.be/abc' } };
+    const accepted = await post('/v1/jobs', {
+      request: { ...article, provider: 'claude-code', prompt: 'Categories: AI' },
+    });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({
+      status: 'queued',
+      request: { kind: 'article', provider: 'claude-code', model: 'fixture-model' },
+    });
+    for (const invalid of [
+      { ...article, provider: 'google-gemini' },
+      { ...article, provider: 'codex', targetLanguage: 'ru' },
+      { ...article, provider: 'codex', prompt: '' },
+      { ...article, provider: 'codex', source: { kind: 'local_file', uri: '/etc/passwd' } },
+    ])
+      expect((await post('/v1/jobs', { request: invalid })).status).toBe(400);
   });
 });
 

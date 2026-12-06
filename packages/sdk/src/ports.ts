@@ -1,4 +1,9 @@
 import type {
+  Article,
+  ArticleFrame,
+  ArticleRequest,
+  ChunkedRequest,
+  JobResult,
   JobView,
   MediaRequest,
   MediaResult,
@@ -44,6 +49,8 @@ export interface Finalization {
   synthesis?: SynthesisOutput;
   /** Translated pieces of the final text, in order, for the text and split identified by `sourceHash`. */
   translation?: { sourceHash: string; pieces: string[] };
+  /** The validated writer output of an article job, saved before its frames are rendered. */
+  article?: ArticleDraft;
 }
 export interface JobRecord extends JobView {
   ownerId: string;
@@ -118,7 +125,7 @@ export interface JobRepository {
   complete(
     id: string,
     token: string,
-    result: MediaResult,
+    result: JobResult,
     now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void>;
@@ -153,6 +160,8 @@ export interface MaterializeOptions {
    * with `media_too_large`.
    */
   maxBytes?: number;
+  /** Tallest video worth fetching. Sources that offer several renditions pick one within it. */
+  maxVideoHeight?: number;
 }
 export interface SourceAdapter {
   resolve(source: Source, context: AdapterContext): Promise<ResolvedSource>;
@@ -169,7 +178,7 @@ export interface MediaInspection {
 }
 export type MediaInputFormat = 'audio' | 'audio_pcm' | 'video';
 /** Request kinds remain accepted for existing adapters and embedding providers. */
-export type MediaChunkKind = MediaRequest['kind'] | MediaInputFormat;
+export type MediaChunkKind = ChunkedRequest['kind'] | MediaInputFormat;
 export interface MediaAdapter {
   inspect(artifact: Artifact, context: AdapterContext): Promise<MediaInspection>;
   chunk(
@@ -190,34 +199,38 @@ export interface MediaAdapter {
 }
 export interface ProviderAdapter {
   resolveModel(request: MediaRequest): string;
-  chunkDurationMs(request: MediaRequest): number;
+  chunkDurationMs(request: ChunkedRequest): number;
   /** Select the representation supplied to this provider. Omission preserves request-kind behavior. */
-  inputFormat?(request: MediaRequest, inspection: MediaInspection): MediaInputFormat;
+  inputFormat?(request: ChunkedRequest, inspection: MediaInspection): MediaInputFormat;
   /**
    * Media the provider can read straight from the source site, skipping download and local
    * processing. Requires a site media ID; null keeps the download path.
    */
-  remoteMedia?(request: MediaRequest, source: ResolvedSource): RemoteMedia | null;
+  remoteMedia?(request: ChunkedRequest, source: ResolvedSource): RemoteMedia | null;
   /** Processes one chunk of remote media; timestamps are relative to the chunk start. */
   processRemote?(
     media: RemoteMedia,
     chunk: Chunk,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ): Promise<ChunkOutput>;
   /** Streams this provider reads from the source. `audio` lets sources skip video bytes. */
-  sourceMedia?(request: MediaRequest): 'audio' | 'video';
-  process(artifact: Artifact, request: MediaRequest, context: AdapterContext): Promise<ChunkOutput>;
+  sourceMedia?(request: ChunkedRequest): 'audio' | 'video';
+  process(
+    artifact: Artifact,
+    request: ChunkedRequest,
+    context: AdapterContext,
+  ): Promise<ChunkOutput>;
   /**
    * Combines per-chunk understanding into one answer for a span. Returns null when the provider
    * cannot synthesize, which keeps the concatenated chunk answers.
    */
   synthesize?(
     input: SynthesisInput,
-    request: MediaRequest,
+    request: ChunkedRequest,
     context: AdapterContext,
   ): Promise<SynthesisOutput | null>;
-  translate?(text: string, request: MediaRequest, context: AdapterContext): Promise<string>;
+  translate?(text: string, request: ChunkedRequest, context: AdapterContext): Promise<string>;
   /**
    * Configured providers that can serve this request instead, suggested to callers when a
    * failure is provider-specific. Never executed automatically.
@@ -229,6 +242,55 @@ export interface ProviderAdapter {
    * calls it before accepting a job.
    */
   assertConfigured?(request: MediaRequest): void;
+}
+/** Part of a frame to keep, as fractions of its width and height from the top-left corner. */
+export interface CropBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** A figure the writer chose: a moment of the video, not yet a stored frame. */
+export interface DraftFigure {
+  atMs: number;
+  caption: string;
+  alt: string;
+  crop?: CropBox;
+}
+/** A validated article whose figures still point at video timestamps. */
+export interface ArticleDraft {
+  article: Omit<Article, 'sections'> & {
+    sections: (Omit<Article['sections'][number], 'figure'> & { figure?: DraftFigure })[];
+  };
+  /** Language of the speech as the writer read it; null when unknown or silent. */
+  sourceLanguage: string | null;
+}
+export interface ArticleInput {
+  artifact: Artifact;
+  inspection: MediaInspection;
+  request: ArticleRequest;
+}
+/**
+ * The article pipeline behind an `article` job. Speech recognition and frames are local; `write`
+ * makes exactly one model call. The worker checkpoints the transcript and the draft between steps.
+ */
+export interface ArticleAdapter {
+  /** Transcribes the whole audio; an empty transcript for media without audio. Timestamps are absolute. */
+  transcribe(input: ArticleInput, context: AdapterContext): Promise<ChunkOutput>;
+  /**
+   * Selects candidate frames, then asks the writer once. `stage` reports each step before it
+   * starts. An unusable article fails with retryable `provider_invalid_output`.
+   */
+  write(
+    input: ArticleInput & { transcript: ChunkOutput },
+    context: AdapterContext,
+    stage: (stage: 'framing' | 'writing') => Promise<void>,
+  ): Promise<ArticleDraft>;
+  /** Renders and stores the chosen frames, returning the final article that references them. */
+  render(
+    input: ArticleInput & { draft: ArticleDraft },
+    context: AdapterContext,
+  ): Promise<{ article: Article; frames: ArticleFrame[] }>;
 }
 export interface RemoteMedia {
   /** Canonical address the provider fetches. */
@@ -260,6 +322,8 @@ export interface SdkOptions {
   sources: SourceAdapter;
   media: MediaAdapter;
   provider: ProviderAdapter;
+  /** Required for `article` jobs; without it they fail with `unsupported_request`. */
+  article?: ArticleAdapter;
   chunkConcurrency?: number;
   leaseMs?: number;
   heartbeatMs?: number;

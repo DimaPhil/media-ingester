@@ -7,3 +7,7 @@ export * from './sources.js';
 export * from './source-registry.js';
 export * from './providers.js';
 export * from './safe-fetch.js';
+export * from './local-asr.js';
+export * from './sherpa-recognizer.js';
+export * from './frame-store.js';
+export * from './article/articles.js';

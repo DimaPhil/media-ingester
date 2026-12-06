@@ -5,6 +5,7 @@ export const commandNames = [
   ...operationIds,
   'transcribe',
   'understand',
+  'article',
   'setup',
   'schema',
   'completion',

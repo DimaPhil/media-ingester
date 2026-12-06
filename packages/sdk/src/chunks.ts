@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { resultSchema, type MediaRequest, type MediaResult } from '@media-ingest/contracts';
+import {
+  resultSchema,
+  type ChunkedRequest,
+  type MediaRequest,
+  type MediaResult,
+} from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
 import type { Chunk, ChunkOutput, LoudnessProfile } from './ports.js';
 
@@ -189,7 +194,7 @@ function mergeProvenanceField<K extends keyof Provenance>(
 export function aggregate(
   plan: Chunk[],
   outputs: Record<string, ChunkOutput>,
-  request: MediaRequest,
+  request: ChunkedRequest,
 ): MediaResult {
   const ordered = [...plan].sort((a, b) => a.index - b.index);
   const result: MediaResult = {
@@ -252,7 +257,8 @@ export function validateChunk(output: ChunkOutput, request: MediaRequest, chunk:
   // Validate provider output through the public result schema before checkpointing.
   const parsed = resultSchema.safeParse({
     ...output,
-    kind: request.kind,
+    // An article's single chunk is its transcript.
+    kind: request.kind === 'article' ? 'transcription' : request.kind,
     provider: request.provider,
     model: request.model,
   });
