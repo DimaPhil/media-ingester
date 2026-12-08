@@ -17,18 +17,18 @@ Use `media` for the deployed service. Processing runs on the server; the CLI upl
 
 ## Errors
 
-| Code                                                                   | Meaning                                                                                                         | Usual next step                                                |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `provider_http_error`                                                  | Provider HTTP status in `details.httpStatus`; retryable for 408, 429, 5xx                                       | Retry later, or another provider                               |
-| `provider_timeout`, `provider_unavailable`                             | Provider deadline passed or network failed                                                                      | Retry                                                          |
-| `provider_invalid_output`, `invalid_provider_output`                   | Model output unusable after three calls, timestamps outside the chunk, or an unusable article                   | Retry; completed chunks and an article's transcript are reused |
-| `provider_output_truncated`                                            | Output token limit reached, usually a model repetition loop                                                     | Retry, then another provider                                   |
-| `provider_blocked`                                                     | Prompt or answer refused (`finishReason`/`blockReason` in details)                                              | Another provider, or change the input or prompt                |
-| `provider_not_configured`                                              | Server lacks that provider's credential or, for `details.setting` `MEDIA_ASR_MODEL_DIR`, the local speech model | Another provider; tell the operator                            |
-| `subscription_model_unavailable`                                       | The subscription account's CLI does not offer `details.model`                                                   | Submit again without `model`, or another model                 |
-| `subscription_*`                                                       | Native Codex/Claude login, limits or timeouts                                                                   | Operator action or retry; no paid fallback                     |
-| `invalid_media`, `invalid_source`, `media_too_large`, `source_changed` | Input problem                                                                                                   | Check the source (`resolve`) or submit again                   |
-| `processing_failed`                                                    | Unexpected error; `details.errorName` names its class                                                           | Retry once, then report the job ID                             |
+| Code | Meaning | Usual next step |
+| --- | --- | --- |
+| `provider_http_error` | Provider HTTP status in `details.httpStatus`; retryable for 408, 429, 5xx | Retry later, or another provider |
+| `provider_timeout`, `provider_unavailable` | Provider deadline passed or network failed | Retry |
+| `provider_invalid_output`, `invalid_provider_output` | Model output unusable after three calls, timestamps outside the chunk, or an unusable article | Retry; completed chunks and an article's transcript are reused |
+| `provider_output_truncated` | Output token limit reached, usually a model repetition loop | Retry, then another provider |
+| `provider_blocked` | Prompt or answer refused (`finishReason`/`blockReason` in details) | Another provider, or change the input or prompt |
+| `provider_not_configured` | Server lacks that provider's credential or, for `details.setting` `MEDIA_ASR_MODEL_DIR`, the local speech model | Another provider; tell the operator |
+| `subscription_model_unavailable` | The subscription account's CLI does not offer `details.model` | Submit again without `model`, or another model |
+| `subscription_*` | Native Codex/Claude login, limits or timeouts | Operator action or retry; no paid fallback |
+| `invalid_media`, `invalid_source`, `media_too_large`, `source_changed` | Input problem | Check the source (`resolve`) or submit again |
+| `processing_failed` | Unexpected error; `details.errorName` names its class | Retry once, then report the job ID |
 
 `details` is flat diagnostic context: `stage` where it failed, `attempt`, `provider`, `model`, `chunkIndex` with `chunkStartMs`/`chunkEndMs` on the media timeline, and provider facts such as `finishReason`, token counts or `parseErrorPosition`. Report the code, chunk and suggested steps instead of guessing a cause. CLI command failures print `{"error":{...},"help":[...]}` to stdout with exit code 1; exit code 2 means a usage error, and its `help` lists valid options.
 

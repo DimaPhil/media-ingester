@@ -15,6 +15,16 @@ export function requireDisposableDatabase(url: string): string {
   return url;
 }
 
+/** The integration database URL. Skipping the PostgreSQL suites must be an explicit choice. */
+export function testDatabaseUrl(): string | undefined {
+  const url = process.env.TEST_DATABASE_URL;
+  if (url) return requireDisposableDatabase(url);
+  if (process.env.MEDIA_SKIP_DB_TESTS === '1') return undefined;
+  throw new Error(
+    'TEST_DATABASE_URL is unset; see README.md, or set MEDIA_SKIP_DB_TESTS=1 to skip the PostgreSQL suites knowingly',
+  );
+}
+
 export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<void> {
   const expected = decodeURIComponent(new URL(requireDisposableDatabase(url)).pathname.slice(1));
   const [row] = await sql`SELECT current_database() AS name`;

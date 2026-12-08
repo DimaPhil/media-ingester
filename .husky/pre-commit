@@ -1,4 +1,4 @@
 #!/bin/sh
 
 pnpm lint
-pnpm test
+MEDIA_SKIP_DB_TESTS=1 pnpm test

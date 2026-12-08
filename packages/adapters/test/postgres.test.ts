@@ -15,13 +15,9 @@ import {
 import { NodeFiles } from '../src/files.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
 import { PostgresJobRetention } from '../src/job-retention.js';
-import {
-  requireDisposableDatabase,
-  verifyDisposableDatabase,
-} from '../../../test/support/database.js';
+import { testDatabaseUrl, verifyDisposableDatabase } from '../../../test/support/database.js';
 
-const url = process.env.TEST_DATABASE_URL;
-if (url) requireDisposableDatabase(url);
+const url = testDatabaseUrl();
 describe.skipIf(!url)('PostgreSQL persistence integration', () => {
   const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 8 });
   const repository = new PostgresJobRepository(sql);

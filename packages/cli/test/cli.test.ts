@@ -238,6 +238,10 @@ describe('CLI contract', () => {
       expect(
         operations[id as keyof typeof operations].input.safeParse(JSON.parse(text!)).success,
       ).toBe(true);
+    const commands = createProgram().commands.map((command) => command.name());
+    const named = [...skill.matchAll(/(?:`|^ *)media ([a-z][a-z-]*)/gmu)].map(([, name]) => name);
+    expect(named.length).toBeGreaterThanOrEqual(10);
+    expect(named.filter((name) => !commands.includes(name!))).toEqual([]);
   });
 });
 

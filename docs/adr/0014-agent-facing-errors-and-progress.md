@@ -14,17 +14,17 @@ A three-hour Russian YouTube transcription with Gemini 2.5 Flash failed nondeter
 
 **Specific provider codes.** All API providers share the classification in `providers/shared.ts`:
 
-| Code                        | Meaning                                                                                                       | Retryable     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------- |
-| `provider_http_error`       | Non-success status, `details.httpStatus` set. The body is discarded.                                          | 408, 429, 5xx |
-| `provider_unavailable`      | Network failure before any response                                                                           | yes           |
-| `provider_timeout`          | The provider deadline passed. Worker cancellation (shutdown, lost lease) is not reported as a timeout.        | yes           |
-| `provider_invalid_output`   | Unparseable, empty or schema-invalid output after the call budget, with `parseErrorPosition` or `schemaPath`. | yes           |
-| `provider_output_truncated` | Output token limit reached, usually a repetition loop                                                         | Gemini: yes   |
-| `provider_blocked`          | Prompt or answer refused                                                                                      | no            |
-| `provider_not_configured`   | Missing credential                                                                                            | no            |
-| `provider_rejected`         | Gemini could not process the uploaded file                                                                    | no            |
-| `media_too_large`           | Chunk exceeds the provider's request limit                                                                    | no            |
+| Code | Meaning | Retryable |
+| --- | --- | --- |
+| `provider_http_error` | Non-success status, `details.httpStatus` set. The body is discarded. | 408, 429, 5xx |
+| `provider_unavailable` | Network failure before any response | yes |
+| `provider_timeout` | The provider deadline passed. Worker cancellation (shutdown, lost lease) is not reported as a timeout. | yes |
+| `provider_invalid_output` | Unparseable, empty or schema-invalid output after the call budget, with `parseErrorPosition` or `schemaPath`. | yes |
+| `provider_output_truncated` | Output token limit reached, usually a repetition loop | Gemini: yes |
+| `provider_blocked` | Prompt or answer refused | no |
+| `provider_not_configured` | Missing credential | no |
+| `provider_rejected` | Gemini could not process the uploaded file | no |
+| `media_too_large` | Chunk exceeds the provider's request limit | no |
 
 Subscription providers keep their `subscription_*` codes. The SDK's `invalid_provider_output` remains for output that parsed but failed semantic validation (timestamps outside the chunk, empty synthesis); it is now retryable because model output varies between calls. Unknown errors stay `processing_failed`.
 

@@ -4,14 +4,14 @@ Architecture and integration reference, updated 2026-12-06. The subscription ada
 
 ## Provider boundaries
 
-| Provider                    | Transcription                           | Understanding                                               | Authentication                  |
-| --------------------------- | --------------------------------------- | ----------------------------------------------------------- | ------------------------------- |
-| Gemini API                  | Audio or native video                   | Native video/audio                                          | API key                         |
-| OpenAI Audio API            | Extracted audio                         | No native video path in this adapter                        | API key                         |
-| Google Speech               | Extracted audio                         | None                                                        | Google credentials              |
-| Codex (`codex`)             | Experimental native WebRTC v3 audio     | Timestamped frames plus local transcript in initial context | Dedicated ChatGPT login         |
-| Claude Code (`claude-code`) | Not exposed as a transcription provider | Timestamped frames plus local transcript in initial context | Dedicated Claude login          |
-| Local (`local`)             | Parakeet TDT 0.6b v3 on the server CPU  | None                                                        | None; needs the model directory |
+| Provider | Transcription | Understanding | Authentication |
+| --- | --- | --- | --- |
+| Gemini API | Audio or native video | Native video/audio | API key |
+| OpenAI Audio API | Extracted audio | No native video path in this adapter | API key |
+| Google Speech | Extracted audio | None | Google credentials |
+| Codex (`codex`) | Experimental native WebRTC v3 audio | Timestamped frames plus local transcript in initial context | Dedicated ChatGPT login |
+| Claude Code (`claude-code`) | Not exposed as a transcription provider | Timestamped frames plus local transcript in initial context | Dedicated Claude login |
+| Local (`local`) | Parakeet TDT 0.6b v3 on the server CPU | None | None; needs the model directory |
 
 `codex` and `claude-code` also write `article` jobs; see [Article jobs](#article-jobs).
 
@@ -65,12 +65,12 @@ The [Codex provider](../packages/adapters/src/providers/codex.ts) and [Claude Co
 
 The `local` provider and every subscription path use one engine: NVIDIA Parakeet TDT 0.6b v3 (int8, the sherpa-onnx export) through `sherpa-onnx-node` 2.0.3 on the CPU. The Docker image carries the model in `/opt/asr/parakeet-tdt-0.6b-v3`; [`scripts/fetch-asr-model.sh`](../scripts/fetch-asr-model.sh) pins the archive by SHA-256 and also serves a host run (`scripts/fetch-asr-model.sh <dir>`, then `MEDIA_ASR_MODEL_DIR=<dir>`). The model is loaded once per process by the first transcription and stays in memory, about 1.9 GB resident.
 
-| Server setting             | Purpose                                                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `MEDIA_ASR_MODEL_DIR`      | Directory with `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`; set by the image |
-| `MEDIA_ASR_THREADS`        | CPU threads of one decode, default 4 (1 to 64)                                                                 |
-| `MEDIA_ASR_CONCURRENCY`    | Windows decoded at once across all jobs, default 1 (1 to 8); each concurrent decode adds memory                |
-| `MEDIA_ARTICLE_TIMEOUT_MS` | Deadline of the one writer call of an article job, default 1200000 ms (120000 to 3600000)                      |
+| Server setting | Purpose |
+| --- | --- |
+| `MEDIA_ASR_MODEL_DIR` | Directory with `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`; set by the image |
+| `MEDIA_ASR_THREADS` | CPU threads of one decode, default 4 (1 to 64) |
+| `MEDIA_ASR_CONCURRENCY` | Windows decoded at once across all jobs, default 1 (1 to 8); each concurrent decode adds memory |
+| `MEDIA_ARTICLE_TIMEOUT_MS` | Deadline of the one writer call of an article job, default 1200000 ms (120000 to 3600000) |
 
 Audio is decoded in windows of at most 30 seconds, each cut at the quietest point of its last 8 seconds, and token timestamps are grouped into sentence-like segments. The model covers 25 European languages including English and Russian and does not report which one it heard, so `detectedLanguage` is null. It does not translate: a `local` request with `targetLanguage` is rejected at submit. Without `MEDIA_ASR_MODEL_DIR`, `local` requests, subscription understanding and article jobs are rejected at submit with `provider_not_configured` naming the setting. Measured on the 16-core deployment host on 2026-12-06: a 17.5-minute talk in 46 seconds with four threads.
 
@@ -94,14 +94,14 @@ The Telegram proxy repository has a persistent session volume and a separate int
 
 Use a dedicated persistent writable credential directory per CLI, owned by the container UID. The image pins Codex 0.173.0 and Claude Code 2.1.309. Never bind-mount a host shim or bake credentials into image layers. Authenticate each dedicated container identity using the CLI's own flow; do not copy the server's entire agent home, with its unrelated settings, histories and integrations.
 
-| Server setting                          | Purpose                                                                                                                                           |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MEDIA_CODEX_HOME`                      | Dedicated Codex credential directory for `codex` requests; Compose uses `/auth/codex`                                                             |
-| `MEDIA_CLAUDE_HOME`                     | Dedicated Claude credential directory for `claude-code`; Compose uses `/auth/claude`                                                              |
-| `MEDIA_CODEX_PATH`, `MEDIA_CLAUDE_PATH` | Optional native binary overrides; pinned compatible binaries are still required                                                                   |
-| `MEDIA_CODEX_MODEL`                     | Codex understanding/translation model, default `gpt-6.1-sol`                                                                                      |
-| `MEDIA_CLAUDE_MODEL`                    | Claude understanding/translation model, default `sonnet`                                                                                          |
-| `MEDIA_SUBSCRIPTION_TIMEOUT_MS`         | Per chunk/translation operation deadline including credential-lock waits; default 600000 ms, configurable 90000–1800000 ms; not a whole-job limit |
+| Server setting | Purpose |
+| --- | --- |
+| `MEDIA_CODEX_HOME` | Dedicated Codex credential directory for `codex` requests; Compose uses `/auth/codex` |
+| `MEDIA_CLAUDE_HOME` | Dedicated Claude credential directory for `claude-code`; Compose uses `/auth/claude` |
+| `MEDIA_CODEX_PATH`, `MEDIA_CLAUDE_PATH` | Optional native binary overrides; pinned compatible binaries are still required |
+| `MEDIA_CODEX_MODEL` | Codex understanding/translation model, default `gpt-6.1-sol` |
+| `MEDIA_CLAUDE_MODEL` | Claude understanding/translation model, default `sonnet` |
+| `MEDIA_SUBSCRIPTION_TIMEOUT_MS` | Per chunk/translation operation deadline including credential-lock waits; default 600000 ms, configurable 90000–1800000 ms; not a whole-job limit |
 
 The normal host `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are not implicitly reused. Compose mounts dedicated persisted auth volumes separately from `/data`. CLI login operates on those same volumes; auth records must survive container replacement and remain writable for native refresh.
 

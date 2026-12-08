@@ -6,13 +6,9 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresFrameStore } from '../src/frame-store.js';
 import { applyMigrations } from '../src/postgres.js';
-import {
-  requireDisposableDatabase,
-  verifyDisposableDatabase,
-} from '../../../test/support/database.js';
+import { testDatabaseUrl, verifyDisposableDatabase } from '../../../test/support/database.js';
 
-const url = process.env.TEST_DATABASE_URL;
-if (url) requireDisposableDatabase(url);
+const url = testDatabaseUrl();
 describe.skipIf(!url)('article frame store', () => {
   const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 4 });
   const owner = `frames-${randomUUID()}`;

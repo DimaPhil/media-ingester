@@ -37,24 +37,24 @@ flowchart LR
 
 ## Where changes belong
 
-| Area                                                  | Owning source                                                                                                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Wire DTOs, provider IDs, operation catalog            | `packages/contracts/src/media.ts`, `operations.ts`, `documents.ts`                                                                   |
-| Durable jobs, interfaces, chunk planning, aggregation | `packages/sdk/src/ports.ts`, `sdk.ts`, `worker.ts`, `workers.ts`, `chunks.ts`                                                        |
-| Job stage, failure details and next steps             | `packages/sdk/src/job-view.ts`, `packages/adapters/src/providers/shared.ts`, `apps/api/src/logging.ts`, `packages/cli/src/output.ts` |
-| Result reuse policy                                   | `packages/sdk/src/cache.ts`, `worker.ts`, `packages/adapters/src/postgres.ts`                                                        |
-| Retained results, job expiry and admin UI             | `packages/sdk/src/history.ts`, `packages/adapters/src/job-retention.ts`, `apps/api/src/admin-page.ts`, `admin-client.ts`             |
-| Source registration and implementations               | `packages/adapters/src/sources.ts`, `sources/`, `source-registry.ts`                                                                 |
-| Media inspection, model routing and API providers     | `packages/adapters/src/media.ts`, `providers.ts`, `providers/`                                                                       |
-| Local speech recognition                              | `packages/adapters/src/local-asr.ts`, `sherpa-recognizer.ts`, `providers/local.ts`, `scripts/fetch-asr-model.sh`                     |
-| Article jobs and frames                               | `packages/sdk/src/worker.ts`, `article.ts`, `packages/adapters/src/article/`, `frame-store.ts`, `prompts/article-style-guide.md`     |
-| Codex realtime transcription (explicit provider only) | `packages/adapters/src/codex-audio.ts`, `codex-realtime.ts`, `codex-app-server.ts`                                                   |
-| Subscription understanding and process isolation      | `packages/adapters/src/subscription-understanding.ts`, `subscription-media.ts`, `subscription-runtime.ts`                            |
-| Server config and composition                         | `apps/api/src/config.ts`, `main.ts`, `background.ts`                                                                                 |
-| HTTP middleware, REST/MCP and shared dispatch         | `apps/api/src/application.ts`, `rest.ts`, `mcp.ts`, `operations.ts`                                                                  |
-| Owner and OAuth authentication                        | `apps/api/src/auth/`                                                                                                                 |
-| HTTP client and distributable CLI                     | `packages/client`, `packages/cli`                                                                                                    |
-| Release and dependency enforcement                    | `scripts/check-boundaries.ts`, `prepare-release.ts`, `.github/workflows`                                                             |
+| Area | Owning source |
+| --- | --- |
+| Wire DTOs, provider IDs, operation catalog | `packages/contracts/src/media.ts`, `operations.ts`, `documents.ts` |
+| Durable jobs, interfaces, chunk planning, aggregation | `packages/sdk/src/ports.ts`, `sdk.ts`, `worker.ts`, `workers.ts`, `chunks.ts` |
+| Job stage, failure details and next steps | `packages/sdk/src/job-view.ts`, `packages/adapters/src/providers/shared.ts`, `apps/api/src/logging.ts`, `packages/cli/src/output.ts` |
+| Result reuse policy | `packages/sdk/src/cache.ts`, `worker.ts`, `packages/adapters/src/postgres.ts` |
+| Retained results, job expiry and admin UI | `packages/sdk/src/history.ts`, `packages/adapters/src/job-retention.ts`, `apps/api/src/admin-page.ts`, `admin-client.ts` |
+| Source registration and implementations | `packages/adapters/src/sources.ts`, `sources/`, `source-registry.ts` |
+| Media inspection, model routing and API providers | `packages/adapters/src/media.ts`, `providers.ts`, `providers/` |
+| Local speech recognition | `packages/adapters/src/local-asr.ts`, `sherpa-recognizer.ts`, `providers/local.ts`, `scripts/fetch-asr-model.sh` |
+| Article jobs and frames | `packages/sdk/src/worker.ts`, `article.ts`, `packages/adapters/src/article/`, `frame-store.ts`, `prompts/article-style-guide.md` |
+| Codex realtime transcription (explicit provider only) | `packages/adapters/src/codex-audio.ts`, `codex-realtime.ts`, `codex-app-server.ts` |
+| Subscription understanding and process isolation | `packages/adapters/src/subscription-understanding.ts`, `subscription-media.ts`, `subscription-runtime.ts` |
+| Server config and composition | `apps/api/src/config.ts`, `main.ts`, `background.ts` |
+| HTTP middleware, REST/MCP and shared dispatch | `apps/api/src/application.ts`, `rest.ts`, `mcp.ts`, `operations.ts` |
+| Owner and OAuth authentication | `apps/api/src/auth/` |
+| HTTP client and distributable CLI | `packages/client`, `packages/cli` |
+| Release and dependency enforcement | `scripts/check-boundaries.ts`, `prepare-release.ts`, `.github/workflows` |
 
 ## Checks and operating constraints
 
