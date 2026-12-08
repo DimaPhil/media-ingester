@@ -79,5 +79,25 @@ const apiIds = Object.values(openApiDocument().paths)
   .sort();
 if (JSON.stringify(apiIds) !== JSON.stringify([...operationIds].sort()))
   failures.push('OpenAPI operation coverage differs');
+// Claude Code reads AGENTS.md only while no CLAUDE.md applies, so one stray copy, even an
+// ignored one, silently replaces the repository policy for Claude sessions.
+async function claudeInstructionFiles(path: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = resolve(path, entry.name);
+    if (
+      entry.isDirectory() &&
+      !['node_modules', '.git', '.pnpm-store', '.media'].includes(entry.name)
+    )
+      found.push(...(await claudeInstructionFiles(child)));
+    else if (entry.isFile() && ['CLAUDE.md', 'CLAUDE.local.md'].includes(entry.name))
+      found.push(child);
+  }
+  return found;
+}
+for (const path of await claudeInstructionFiles(root))
+  failures.push(
+    `${relative(root, path)}: Claude Code ignores AGENTS.md while it exists; move it into AGENTS.md`,
+  );
 if (failures.length) throw new Error(failures.join('\n'));
 console.log(`Boundaries, ${operationIds.length} operations and release ${RELEASE_VERSION} aligned`);
