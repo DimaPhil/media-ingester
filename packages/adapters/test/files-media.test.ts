@@ -189,7 +189,11 @@ describe('owned media files', () => {
     const sources = new NodeSources({ files });
     const resolved = await sources.resolve({ kind: 'local_file', uri: path }, context);
     expect(resolved.metadata.size).toBe(5);
-    expect((await sources.materialize(resolved, context)).fileName).toBe('file');
+    const artifact = await sources.materialize(resolved, context);
+    expect(artifact.fileName).toBe('file');
+    expect(artifact.uri).not.toBe(path);
+    await rm(files.workspace(context), { recursive: true, force: true });
+    expect(await readFile(path, 'utf8')).toBe('12345');
     await expect(
       new NodeSources({ files, maxDownloadBytes: 2 }).materialize(resolved, context),
     ).rejects.toThrow('limit');

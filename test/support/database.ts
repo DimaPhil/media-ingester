@@ -15,9 +15,43 @@ export function requireDisposableDatabase(url: string): string {
   return url;
 }
 
+/** The integration database URL. Skipping the PostgreSQL suites must be an explicit choice. */
+export function testDatabaseUrl(): string | undefined {
+  const url = process.env.TEST_DATABASE_URL;
+  if (url) return requireDisposableDatabase(url);
+  if (process.env.MEDIA_SKIP_DB_TESTS === '1') return undefined;
+  throw new Error(
+    'TEST_DATABASE_URL is unset; see README.md, or set MEDIA_SKIP_DB_TESTS=1 to skip the PostgreSQL suites knowingly',
+  );
+}
+
 export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<void> {
   const expected = decodeURIComponent(new URL(requireDisposableDatabase(url)).pathname.slice(1));
   const [row] = await sql`SELECT current_database() AS name`;
   if (row?.name !== expected)
     throw new Error('Connected database differs from the disposable test database');
+}
+
+/**
+ * Serializes suites that share the test database: they migrate, truncate and count shared tables,
+ * so running them in parallel workers races. Call first in beforeAll; await the result in afterAll.
+ */
+export async function lockDatabase(sql: Sql): Promise<() => Promise<void>> {
+  const session = await sql.reserve();
+  try {
+    await session`SELECT pg_advisory_lock(7368223)`;
+  } catch (error) {
+    session.release();
+    throw error;
+  }
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    try {
+      await session`SELECT pg_advisory_unlock(7368223)`;
+    } finally {
+      session.release();
+    }
+  };
 }

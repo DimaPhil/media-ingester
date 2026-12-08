@@ -4,14 +4,14 @@ Architecture and integration reference, updated 2026-12-06. The subscription ada
 
 ## Provider boundaries
 
-| Provider                    | Transcription                           | Understanding                                               | Authentication                  |
-| --------------------------- | --------------------------------------- | ----------------------------------------------------------- | ------------------------------- |
-| Gemini API                  | Audio or native video                   | Native video/audio                                          | API key                         |
-| OpenAI Audio API            | Extracted audio                         | No native video path in this adapter                        | API key                         |
-| Google Speech               | Extracted audio                         | None                                                        | Google credentials              |
-| Codex (`codex`)             | Experimental native WebRTC v3 audio     | Timestamped frames plus local transcript in initial context | Dedicated ChatGPT login         |
-| Claude Code (`claude-code`) | Not exposed as a transcription provider | Timestamped frames plus local transcript in initial context | Dedicated Claude login          |
-| Local (`local`)             | Parakeet TDT 0.6b v3 on the server CPU  | None                                                        | None; needs the model directory |
+| Provider | Transcription | Understanding | Authentication |
+| --- | --- | --- | --- |
+| Gemini API | Audio or native video | Native video/audio | API key |
+| OpenAI Audio API | Extracted audio | No native video path in this adapter | API key |
+| Google Speech | Extracted audio | None | Google credentials |
+| Codex (`codex`) | Experimental native WebRTC v3 audio | Timestamped frames plus local transcript in initial context | Dedicated ChatGPT login |
+| Claude Code (`claude-code`) | Not exposed as a transcription provider | Timestamped frames plus local transcript in initial context | Dedicated Claude login |
+| Local (`local`) | Parakeet TDT 0.6b v3 on the server CPU | None | None; needs the model directory |
 
 `codex` and `claude-code` also write `article` jobs; see [Article jobs](#article-jobs).
 
@@ -29,7 +29,7 @@ The Linux server returned: “The copper lantern costs forty-seven dollars. Deli
 
 This was a feasibility probe using a short synthetic sample, not production acceptance. It established a working subscription route, not general ASR accuracy or native video understanding. The integrated adapter retains the experimental label, pins CLI/protocol, streams bounded clips at playback speed, validates finalized input-transcript events, and closes its CLI, encoder, WebRTC and UDP resources. On 2026-11-10 a 4.6-minute English video ran through six consecutive sessions and three concurrent sessions on one account. A session in which Codex opens no speech turn returns an empty transcript instead of failing. Hour-scale recordings, language coverage, account concurrency limits and dedicated-container refresh/restart remain separate live validation work. Faster-than-playback ingestion is not promised.
 
-Completion currently uses a bounded heuristic: append three seconds of silence, then wait at least five seconds after the encoder exits and at least three seconds without a new transcript event. No verified server-side final-transcript acknowledgement is available. This can miss unusually late events and must remain visible as an experimental limitation. PCM extraction and the artifact's canonical `durationMs` exclude codec padding from the 60-second chunk limit and timestamp checks.
+Completion waits for final text from every opened speech turn, with about 15 seconds of grace once some text is final and a one-minute limit when none is ([ADR 0017](adr/0017-codex-asr-completion-and-lock-recovery.md)). It is still inferred from events and timers, not a verified final-transcript acknowledgement, and whether Codex opens exactly one turn per utterance has not been verified live; keep this visible as an experimental limitation. PCM extraction and the artifact's canonical `durationMs` exclude codec padding from the 60-second chunk limit and timestamp checks.
 
 Claude supports native `claude -p` subscription use. Its documented model inputs are text and images, but Claude Code also has a separate subscription-backed [voice dictation service](https://code.claude.com/docs/en/voice-dictation). That documented microphone flow is not a batch audio-file interface. Neither the inspected CLI flags nor public Agent SDK 0.3.310 types establish a file-transcription bridge. Cowork can process files with sandbox tools, so successful video attachment processing must not be dismissed based solely on model modalities. A trace of a successful Cowork task is needed to identify whether it used preprocessing, local ASR or a connector. See [Cowork architecture](https://support.claude.com/en/articles/14479288-claude-cowork-architecture-overview), [subscription usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), and [headless output](https://code.claude.com/docs/en/headless#get-structured-output).
 
@@ -65,12 +65,12 @@ The [Codex provider](../packages/adapters/src/providers/codex.ts) and [Claude Co
 
 The `local` provider and every subscription path use one engine: NVIDIA Parakeet TDT 0.6b v3 (int8, the sherpa-onnx export) through `sherpa-onnx-node` 2.0.3 on the CPU. The Docker image carries the model in `/opt/asr/parakeet-tdt-0.6b-v3`; [`scripts/fetch-asr-model.sh`](../scripts/fetch-asr-model.sh) pins the archive by SHA-256 and also serves a host run (`scripts/fetch-asr-model.sh <dir>`, then `MEDIA_ASR_MODEL_DIR=<dir>`). The model is loaded once per process by the first transcription and stays in memory, about 1.9 GB resident.
 
-| Server setting             | Purpose                                                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `MEDIA_ASR_MODEL_DIR`      | Directory with `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`; set by the image |
-| `MEDIA_ASR_THREADS`        | CPU threads of one decode, default 4 (1 to 64)                                                                 |
-| `MEDIA_ASR_CONCURRENCY`    | Windows decoded at once across all jobs, default 1 (1 to 8); each concurrent decode adds memory                |
-| `MEDIA_ARTICLE_TIMEOUT_MS` | Deadline of the one writer call of an article job, default 1200000 ms (120000 to 3600000)                      |
+| Server setting | Purpose |
+| --- | --- |
+| `MEDIA_ASR_MODEL_DIR` | Directory with `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`; set by the image |
+| `MEDIA_ASR_THREADS` | CPU threads of one decode, default 4 (1 to 64) |
+| `MEDIA_ASR_CONCURRENCY` | Windows decoded at once across all jobs, default 1 (1 to 8); each concurrent decode adds memory |
+| `MEDIA_ARTICLE_TIMEOUT_MS` | Deadline of the one writer call of an article job, default 1200000 ms (120000 to 3600000) |
 
 Audio is decoded in windows of at most 30 seconds, each cut at the quietest point of its last 8 seconds, and token timestamps are grouped into sentence-like segments. The model covers 25 European languages including English and Russian and does not report which one it heard, so `detectedLanguage` is null. It does not translate: a `local` request with `targetLanguage` is rejected at submit. Without `MEDIA_ASR_MODEL_DIR`, `local` requests, subscription understanding and article jobs are rejected at submit with `provider_not_configured` naming the setting. Measured on the 16-core deployment host on 2026-12-06: a 17.5-minute talk in 46 seconds with four threads.
 
@@ -94,14 +94,14 @@ The Telegram proxy repository has a persistent session volume and a separate int
 
 Use a dedicated persistent writable credential directory per CLI, owned by the container UID. The image pins Codex 0.173.0 and Claude Code 2.1.309. Never bind-mount a host shim or bake credentials into image layers. Authenticate each dedicated container identity using the CLI's own flow; do not copy the server's entire agent home, with its unrelated settings, histories and integrations.
 
-| Server setting                          | Purpose                                                                                                                                           |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MEDIA_CODEX_HOME`                      | Dedicated Codex credential directory for `codex` requests; Compose uses `/auth/codex`                                                             |
-| `MEDIA_CLAUDE_HOME`                     | Dedicated Claude credential directory for `claude-code`; Compose uses `/auth/claude`                                                              |
-| `MEDIA_CODEX_PATH`, `MEDIA_CLAUDE_PATH` | Optional native binary overrides; pinned compatible binaries are still required                                                                   |
-| `MEDIA_CODEX_MODEL`                     | Codex understanding/translation model, default `gpt-6.1-sol`                                                                                      |
-| `MEDIA_CLAUDE_MODEL`                    | Claude understanding/translation model, default `sonnet`                                                                                          |
-| `MEDIA_SUBSCRIPTION_TIMEOUT_MS`         | Per chunk/translation operation deadline including credential-lock waits; default 600000 ms, configurable 90000–1800000 ms; not a whole-job limit |
+| Server setting | Purpose |
+| --- | --- |
+| `MEDIA_CODEX_HOME` | Dedicated Codex credential directory for `codex` requests; Compose uses `/auth/codex` |
+| `MEDIA_CLAUDE_HOME` | Dedicated Claude credential directory for `claude-code`; Compose uses `/auth/claude` |
+| `MEDIA_CODEX_PATH`, `MEDIA_CLAUDE_PATH` | Optional native binary overrides; pinned compatible binaries are still required |
+| `MEDIA_CODEX_MODEL` | Codex understanding/translation model, default `gpt-6.1-sol` |
+| `MEDIA_CLAUDE_MODEL` | Claude understanding/translation model, default `sonnet` |
+| `MEDIA_SUBSCRIPTION_TIMEOUT_MS` | Per chunk/translation operation deadline including credential-lock waits; default 600000 ms, configurable 90000–1800000 ms; not a whole-job limit |
 
 The normal host `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are not implicitly reused. Compose mounts dedicated persisted auth volumes separately from `/data`. CLI login operates on those same volumes; auth records must survive container replacement and remain writable for native refresh.
 
@@ -132,6 +132,8 @@ YouTube may require a JavaScript runtime and proof-of-origin token provider in a
 
 ## Remaining acceptance evidence
 
-The selected adapter design is implemented: local CPU speech recognition, then prepared transcript/frames for Codex or Claude understanding and article writing, with no paid fallback. The figures below describe the 2026-10-25 state, before local recognition replaced Codex realtime in these paths; [agent context](agent-context.md) records the 2026-12-06 exercise of the local engine and the article pipeline. On 2026-10-25, `pnpm check` passed with 185 unit/integration tests and 6 end-to-end tests, including typecheck, lint/format, contract/package boundaries and offline CLI installation. Coverage was 97.13% lines, 90.14% branches and 97.82% functions. Docker built successfully; its pinned CLIs, writable credential directories and native missing-login rejection/cleanup were checked. Deterministic tests cover initial-context ordering, provenance, silent video, native auth gating, cancellation (including process descendants), locks and malformed output.
+The selected adapter design is implemented: local CPU speech recognition, then prepared transcript/frames for Codex or Claude understanding and article writing, with no paid fallback. The figures below describe the 2026-10-25 state, before local recognition replaced Codex realtime in these paths; the last paragraph of this section records the 2026-12-06 exercise of the local engine and the article pipeline. On 2026-10-25, `pnpm check` passed with 185 unit/integration tests and 6 end-to-end tests, including typecheck, lint/format, contract/package boundaries and offline CLI installation. Coverage was 97.13% lines, 90.14% branches and 97.82% functions. Docker built successfully; its pinned CLIs, writable credential directories and native missing-login rejection/cleanup were checked. Deterministic tests cover initial-context ordering, provenance, silent video, native auth gating, cancellation (including process descendants), locks and malformed output.
 
 Live acceptance remains distinct: native image-plus-transcript inference, isolated-container login/restart/refresh, representative long recordings/languages and account-limit behavior. Codex ASR has the successful short-recording feasibility probe described above; no Claude-native batch ASR is implemented or required by this design. Site availability requires representative URLs through the deployment's own network/account permissions. Unit tests establish routing/restrictions, not universal download success. Threads remains disabled until a dedicated implementation passes canonical-post checks. No production deployment or Neon attachment is claimed.
+
+The local engine and the article pipeline were exercised on 2026-12-06 on the development host, outside any container: a 17.5-minute English talk was transcribed in 46 seconds with four threads (peak resident size 1.9 GB), frame selection took 28 seconds and returned 40 candidates, and one Claude Code 2.1.332 call (host login, `sonnet`) returned a valid article in 16 seconds with five figures rendered at 1280x720. A whole job then ran through the SDK worker with the real YouTube source (yt-dlp 2026.11.23, 720p AV1 merged with Opus), producing a Russian article with categories taken from a Russian prompt, four figures of which the writer cropped all to the slide area, and a second identical request completed from the retained result. The built image loaded the model and decoded the same audio as the `node` user. Codex as article writer, non-English speech, hour-scale media, the dedicated container logins and the PostgreSQL frame store under a real job have not been exercised.

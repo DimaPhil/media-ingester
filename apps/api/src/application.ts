@@ -43,6 +43,7 @@ export function createApplication(options: ApplicationOptions) {
     c.header('cache-control', 'no-store');
     await next();
   });
+  // No database query here: the image HEALTHCHECK polls every 30 s and would keep Neon awake (ADR 0013).
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
   app.get('/', (c) => c.redirect('/admin'));
   app.get('/admin', (c) => {

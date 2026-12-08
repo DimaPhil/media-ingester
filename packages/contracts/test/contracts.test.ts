@@ -209,17 +209,37 @@ describe('wire contract', () => {
     };
     expect(articleResultSchema.parse(result)).toEqual(result);
     expect(jobResultSchema.parse(result).kind).toBe('article');
-    expect(Object.keys(articleResultSchema.shape).sort()).toEqual([
-      'article',
-      'detectedLanguage',
-      'frames',
-      'kind',
-      'model',
-      'provenance',
-      'provider',
-      'segments',
-      'text',
-    ]);
+    // Another service parses these names: a rename here breaks it, so never edit this list to
+    // make a rename pass.
+    const paths = (node: Record<string, unknown> | undefined, prefix = ''): string[] => {
+      if (!node) return [];
+      const children = [
+        node.items,
+        ...((node.anyOf as []) ?? []),
+        ...((node.oneOf as []) ?? []),
+      ] as Record<string, unknown>[];
+      return [
+        ...Object.entries(
+          (node.properties ?? {}) as Record<string, Record<string, unknown>>,
+        ).flatMap(([key, child]) => [prefix + key, ...paths(child, `${prefix}${key}.`)]),
+        ...children.flatMap((child) => paths(child, prefix)),
+      ];
+    };
+    expect([...new Set(paths(jsonSchema(articleResultSchema)))].sort()).toEqual(
+      (
+        'article article.audience article.categories article.dek article.language ' +
+        'article.sections article.sections.atMs article.sections.figure ' +
+        'article.sections.figure.alt article.sections.figure.atMs article.sections.figure.caption ' +
+        'article.sections.figure.frameId article.sections.heading article.sections.paragraphs ' +
+        'article.takeaways article.takeaways.atMs article.takeaways.label article.takeaways.text ' +
+        'article.title detectedLanguage frames frames.atMs frames.bytes frames.contentType ' +
+        'frames.height frames.id frames.width kind model provenance provenance.frameIntervalMs ' +
+        'provenance.transcription provenance.transcription.engine ' +
+        'provenance.transcription.model provenance.transcription.protocol ' +
+        'provenance.transcription.provider provider segments segments.endMs segments.speaker ' +
+        'segments.startMs segments.text text'
+      ).split(' '),
+    );
     const article = result.article;
     for (const invalid of [
       { ...article, title: 'x'.repeat(121) },

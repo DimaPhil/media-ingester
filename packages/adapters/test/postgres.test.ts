@@ -16,12 +16,12 @@ import { NodeFiles } from '../src/files.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
 import { PostgresJobRetention } from '../src/job-retention.js';
 import {
-  requireDisposableDatabase,
+  lockDatabase,
+  testDatabaseUrl,
   verifyDisposableDatabase,
 } from '../../../test/support/database.js';
 
-const url = process.env.TEST_DATABASE_URL;
-if (url) requireDisposableDatabase(url);
+const url = testDatabaseUrl();
 describe.skipIf(!url)('PostgreSQL persistence integration', () => {
   const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 8 });
   const repository = new PostgresJobRepository(sql);
@@ -57,24 +57,30 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       sourceFingerprint: null,
     };
   }
+  let unlock: (() => Promise<void>) | undefined;
   beforeAll(async () => {
     await verifyDisposableDatabase(sql, url!);
     verified = true;
+    unlock = await lockDatabase(sql);
     // TEST_DATABASE_URL must point to a disposable database. Queue-wide claims require isolation.
     await Promise.all([applyMigrations(sql), applyMigrations(sql)]);
     await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
     workRoot = await mkdtemp(join(tmpdir(), 'media-retention-'));
-  });
+  }, 600_000);
   afterAll(async () => {
     if (!verified) return sql.end();
-    for (const owner of owners) {
-      await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
-      await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+    try {
+      for (const owner of owners) {
+        await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
+        await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+      }
+      await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
+      await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
+    } finally {
+      if (workRoot) await rm(workRoot, { recursive: true, force: true });
+      await unlock?.();
+      await sql.end();
     }
-    await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
-    await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
-    if (workRoot) await rm(workRoot, { recursive: true, force: true });
-    await sql.end();
   });
 
   it('atomically deduplicates concurrent submissions and rejects mismatched requests', async () => {

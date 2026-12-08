@@ -14,3 +14,4 @@ tmp
 release
 .artifact-review/
 .neon
+*.tgz

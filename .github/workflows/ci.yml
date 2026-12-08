@@ -16,8 +16,7 @@ jobs:
           POSTGRES_DB: media_ingest_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       TEST_DATABASE_URL: postgres://postgres:test-only@localhost:5432/media_ingest_test
       MEDIA_SKIP_SKILL_INSTALL: '1'

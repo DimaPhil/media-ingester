@@ -4,16 +4,16 @@ Private media transcription, understanding and article-writing service. The `med
 
 ## Layout
 
-| Module               | Responsibility                                                               |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `packages/contracts` | Zod models, operation catalog and OpenAPI                                    |
-| `packages/sdk`       | Job lifecycle, leases, chunk checkpoints, aggregation; in-memory persistence |
-| `packages/adapters`  | PostgreSQL, filesystem uploads, ffmpeg, sources, model providers, local ASR  |
-| `packages/client`    | Validated HTTP client; no execution logic                                    |
-| `packages/cli`       | Bundled `media` executable, completion and agent skill                       |
-| `apps/api`           | REST/MCP, private-owner OAuth, worker composition                            |
+| Module | Responsibility |
+| --- | --- |
+| `packages/contracts` | Zod models, operation catalog and OpenAPI |
+| `packages/sdk` | Job lifecycle, leases, chunk checkpoints, aggregation; in-memory persistence |
+| `packages/adapters` | PostgreSQL, filesystem uploads, ffmpeg, sources, model providers, local ASR |
+| `packages/client` | Validated HTTP client; no execution logic |
+| `packages/cli` | Bundled `media` executable, completion and agent skill |
+| `apps/api` | REST/MCP, private-owner OAuth, worker composition |
 
-Start with the [agent map](docs/agent-context.md) for owning files and tests. Read [architecture](docs/architecture.md) for the implementation and [decision records](docs/adr/README.md) for the tradeoffs. Operator and client guides cover [provider setup](docs/media-providers.md), [Ubuntu deployment](docs/ubuntu-deployment.md), [SDK embedding](packages/sdk/README.md), and [CLI setup](packages/cli/README.md). This is a fresh schema and API; old database records are not migrated.
+Read [architecture](docs/architecture.md) for the implementation and [decision records](docs/adr/README.md) for the tradeoffs. Operator and client guides cover [provider setup](docs/media-providers.md), [Ubuntu deployment](docs/ubuntu-deployment.md), [SDK embedding](packages/sdk/README.md), and [CLI setup](packages/cli/README.md). This is a fresh schema and API; old database records are not migrated.
 
 ## Run
 
@@ -115,7 +115,7 @@ pnpm check
 docker compose -f compose.test.yml down
 ```
 
-`pnpm check` builds, typechecks, runs oxlint/oxfmt, verifies dependency and release boundaries, runs Vitest with 80% lines/statements/functions and 75% branch gates, runs real HTTP/CLI/MCP/PostgreSQL E2E, and installs the CLI tarball offline in an isolated home. The E2E database must be disposable and named with `test`; suites reset its `media_v1` tables. Run persistence tests and E2E sequentially when sharing a database. Tests use deterministic provider doubles; they do not spend external provider credits. An adapter test invokes real ffmpeg.
+`pnpm check` builds, typechecks, runs oxlint/oxfmt, verifies dependency and release boundaries, runs Vitest with 80% lines/statements/functions and 75% branch gates, runs real HTTP/CLI/MCP/PostgreSQL E2E, and installs the CLI tarball offline in an isolated home. The E2E database must be disposable and named with `test`; suites reset its `media_v1` tables. Run persistence tests and E2E sequentially when sharing a database. `pnpm test` fails without `TEST_DATABASE_URL` unless `MEDIA_SKIP_DB_TESTS=1` skips the PostgreSQL suites explicitly, as the pre-commit hook does. Tests use deterministic provider doubles; they do not spend external provider credits. An adapter test invokes real ffmpeg.
 
 ## Releases
 

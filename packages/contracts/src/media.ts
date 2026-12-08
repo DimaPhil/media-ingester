@@ -133,6 +133,7 @@ const articleFigureSchema = z.object({
   caption: z.string().min(1),
   alt: z.string().min(1),
 });
+/** A downstream service parses these field names and those of articleResultSchema: add fields, never rename or remove them. */
 export const articleSchema = z.object({
   title: z.string().min(1).max(120),
   /** The thesis in one or two sentences. */

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { isBinaryOperation, operationIds, operations, RELEASE_VERSION } from './operations.js';
 
 export function jsonSchema(schema: z.ZodType): Record<string, unknown> {
-  return z.toJSONSchema(schema, { unrepresentable: 'any' }) as Record<string, unknown>;
+  return z.toJSONSchema(schema) as Record<string, unknown>;
 }
 export function contractDocument() {
   return operationIds.map((id) => ({

@@ -16,7 +16,11 @@ import {
 import { createUploadStorage } from '../../apps/api/src/upload-storage.js';
 import { PostgresFrameStore } from '../../packages/adapters/src/frame-store.js';
 import { jobSchema, operationIds, type JobView } from '../../packages/contracts/src/index.js';
-import { requireDisposableDatabase, verifyDisposableDatabase } from '../support/database.js';
+import {
+  lockDatabase,
+  requireDisposableDatabase,
+  verifyDisposableDatabase,
+} from '../support/database.js';
 import {
   MediaSdk,
   type ArticleAdapter,
@@ -205,8 +209,10 @@ function rpc(
   });
 }
 
+let unlock: (() => Promise<void>) | undefined;
 beforeAll(async () => {
   await verifyDisposableDatabase(sql, databaseUrl!);
+  unlock = await lockDatabase(sql);
   await readFile(cliPath); // Fail early if the build step was omitted.
   directory = await mkdtemp(join(tmpdir(), 'media-e2e-'));
   storage = createUploadStorage(sql, join(directory, 'storage'));
@@ -232,7 +238,7 @@ beforeAll(async () => {
       },
     );
   });
-});
+}, 600_000);
 
 beforeEach(async () => {
   await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`;
@@ -247,6 +253,7 @@ afterAll(async () => {
     await new Promise<void>((done, reject) =>
       server.close((error) => (error ? reject(error) : done())),
     );
+  await unlock?.();
   await sql.end();
   if (directory) await rm(directory, { recursive: true, force: true });
 });

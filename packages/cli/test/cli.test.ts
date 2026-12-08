@@ -121,6 +121,7 @@ describe('CLI contract', () => {
       data: Buffer.from('media-bytes').toString('base64'),
     });
     expect(JSON.parse(String(fetcher.mock.calls[3]![1]?.body)).request.source).toEqual(source);
+    expect(await readFile(file, 'utf8')).toBe('media-bytes'); // never delete a caller's file
   });
   it('supports stdin JSON and rejects conflicting input mechanisms', async () => {
     const cli = await runner('{"limit":2}');
@@ -238,6 +239,10 @@ describe('CLI contract', () => {
       expect(
         operations[id as keyof typeof operations].input.safeParse(JSON.parse(text!)).success,
       ).toBe(true);
+    const commands = createProgram().commands.map((command) => command.name());
+    const named = [...skill.matchAll(/(?:`|^ *)media ([a-z][a-z-]*)/gmu)].map(([, name]) => name);
+    expect(named.length).toBeGreaterThanOrEqual(10);
+    expect(named.filter((name) => !commands.includes(name!))).toEqual([]);
   });
 });
 
