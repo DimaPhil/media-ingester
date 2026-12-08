@@ -31,3 +31,16 @@ export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<v
   if (row?.name !== expected)
     throw new Error('Connected database differs from the disposable test database');
 }
+
+/**
+ * Serializes suites that share the test database: they migrate, truncate and count shared tables,
+ * so running them in parallel workers races. Call first in beforeAll; await the result in afterAll.
+ */
+export async function lockDatabase(sql: Sql): Promise<() => Promise<void>> {
+  const session = await sql.reserve();
+  await session`SELECT pg_advisory_lock(7368223)`;
+  return async () => {
+    await session`SELECT pg_advisory_unlock(7368223)`;
+    session.release();
+  };
+}

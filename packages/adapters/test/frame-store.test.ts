@@ -6,7 +6,11 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresFrameStore } from '../src/frame-store.js';
 import { applyMigrations } from '../src/postgres.js';
-import { testDatabaseUrl, verifyDisposableDatabase } from '../../../test/support/database.js';
+import {
+  lockDatabase,
+  testDatabaseUrl,
+  verifyDisposableDatabase,
+} from '../../../test/support/database.js';
 
 const url = testDatabaseUrl();
 describe.skipIf(!url)('article frame store', () => {
@@ -26,19 +30,22 @@ describe.skipIf(!url)('article frame store', () => {
   const age = (jobId: string, days: number) =>
     sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - make_interval(days => ${days})
       WHERE owner_id=${owner} AND job_id=${jobId}`;
+  let unlock: (() => Promise<void>) | undefined;
   beforeAll(async () => {
     await verifyDisposableDatabase(sql, url!);
     verified = true;
+    unlock = await lockDatabase(sql);
     await applyMigrations(sql);
     root = await mkdtemp(join(tmpdir(), 'media-frames-'));
     store = new PostgresFrameStore(sql, root);
-  });
+  }, 120_000);
   afterAll(async () => {
     if (verified) {
       await sql`DELETE FROM media_v1.article_frames WHERE owner_id IN (${owner}, ${other})`;
       await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
       await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
     }
+    await unlock?.();
     await sql.end();
     if (root) await rm(root, { recursive: true, force: true });
   });

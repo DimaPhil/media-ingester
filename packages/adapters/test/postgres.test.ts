@@ -15,7 +15,11 @@ import {
 import { NodeFiles } from '../src/files.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
 import { PostgresJobRetention } from '../src/job-retention.js';
-import { testDatabaseUrl, verifyDisposableDatabase } from '../../../test/support/database.js';
+import {
+  lockDatabase,
+  testDatabaseUrl,
+  verifyDisposableDatabase,
+} from '../../../test/support/database.js';
 
 const url = testDatabaseUrl();
 describe.skipIf(!url)('PostgreSQL persistence integration', () => {
@@ -53,14 +57,16 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       sourceFingerprint: null,
     };
   }
+  let unlock: (() => Promise<void>) | undefined;
   beforeAll(async () => {
     await verifyDisposableDatabase(sql, url!);
     verified = true;
+    unlock = await lockDatabase(sql);
     // TEST_DATABASE_URL must point to a disposable database. Queue-wide claims require isolation.
     await Promise.all([applyMigrations(sql), applyMigrations(sql)]);
     await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
     workRoot = await mkdtemp(join(tmpdir(), 'media-retention-'));
-  });
+  }, 120_000);
   afterAll(async () => {
     if (!verified) return sql.end();
     for (const owner of owners) {
@@ -70,6 +76,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
     await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
     if (workRoot) await rm(workRoot, { recursive: true, force: true });
+    await unlock?.();
     await sql.end();
   });
 
