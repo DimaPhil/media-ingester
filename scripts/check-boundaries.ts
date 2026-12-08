@@ -201,7 +201,7 @@ if (!/yt-dlp==\d+\.\d+\.\d+/.test(dockerfile))
 const [codex, claude] = ['@openai/codex', '@anthropic-ai/claude-code'].map(
   (pkg) => new RegExp(`${pkg}@(\\d+\\.\\d+\\.\\d+)`).exec(dockerfile)?.[1],
 );
-for (const doc of ['README.md', 'docs/media-providers.md'])
+for (const doc of ['README.md', 'docs/ubuntu-deployment.md'])
   if (
     !(await readFile(resolve(root, doc), 'utf8')).includes(
       `pins Codex ${codex} and Claude Code ${claude}`,

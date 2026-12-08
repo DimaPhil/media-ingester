@@ -19,7 +19,7 @@ Neon suspends a compute after five minutes without queries; on the Free plan tha
 - `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
 - `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
 - `MEDIA_INTERNAL_HOSTS` (Compose default `media-ingester-api-1:4000`): comma-separated `host[:port]` values accepted as `Host` besides the public origin, for services on a shared Docker network that cannot resolve the public name. Any other `Host` is refused with `invalid_host`.
-- `MEDIA_ASR_MODEL_DIR` (set by the image to `/opt/asr/parakeet-tdt-0.6b-v3`), `MEDIA_ASR_THREADS` (default `4`), `MEDIA_ASR_CONCURRENCY` (default `1`) and `MEDIA_ARTICLE_TIMEOUT_MS` (default `1200000`) configure local speech recognition and article jobs; none needs a value in a Compose deployment. See [local speech recognition](media-providers.md#local-speech-recognition). Leave about 2 GB of memory for the loaded model.
+- `MEDIA_ASR_MODEL_DIR` (set by the image to `/opt/asr/parakeet-tdt-0.6b-v3`), `MEDIA_ASR_THREADS` (default `4`), `MEDIA_ASR_CONCURRENCY` (default `1`) and `MEDIA_ARTICLE_TIMEOUT_MS` (default `1200000`) configure local speech recognition and article jobs; none needs a value in a Compose deployment. Leave about 2 GB of memory for the loaded model.
 - `GOOGLE_SERVICE_ACCOUNT_JSON` must be a JSON object; an invalid value stops startup with only the variable name.
 
 At startup the server removes attempt workspaces whose lease no process holds (judged by the database clock), direct resolve and download workspaces older than ten minutes, its container's subscription temporary directories and this host's stale subscription credential locks. Run one API process per container and credential home. A subscription lock left by a container with another host name, such as a 1.6.1 container killed during a subscription call, fails subscription jobs with `subscription_lock_stale` until you confirm no other server uses that credential home and remove its `.media-subscription.lock` directory. The image pins yt-dlp; rebuild deliberately to upgrade it.
@@ -44,6 +44,12 @@ The proxy can keep its host port bound to `127.0.0.1`. A port bound to host loop
 docker compose exec -T api node -e 'fetch(new URL("/healthz", process.env.TELEGRAM_PROXY_URL), {signal: AbortSignal.timeout(5000)}).then(r => console.log(r.status))'
 ```
 
+## Subscription logins
+
+The image pins Codex 0.173.0 and Claude Code 2.1.309; `MEDIA_CODEX_PATH` and `MEDIA_CLAUDE_PATH` may point elsewhere only at those versions. Each CLI keeps its login in its own Compose volume (`MEDIA_CODEX_HOME=/auth/codex`, `MEDIA_CLAUDE_HOME=/auth/claude`), owned by the container user and writable so the CLI can refresh it; the host's normal `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are never reused. Log in once as the owner with the commands in the [README](../README.md#run), then verify one representative subscription job.
+
+Never bind-mount a host shim, bake credentials into an image, print or inspect credential files, pass login tokens as shell arguments, or reset a store from an old copy at startup: a refresh rotates the token, so two stores sharing one refresh token break each other ([Codex refresh](https://learn.chatgpt.com/docs/auth/ci-cd-auth)). For Claude, the native `setup-token` flow is an alternative with a finite lifetime; never use `--bare`, which ignores subscription login ([Claude authentication](https://code.claude.com/docs/en/iam)). Revocation or changed login requirements still need the owner. The service is single-owner and must not expose the subscription to other users.
+
 ## Refresh YouTube cookies
 
 YouTube downloads read a YouTube-only cookie jar from the media volume. Set `YT_DLP_COOKIES_PATH=/data/cookies/youtube.txt` (or the YouTube entry of `YT_DLP_AUTH_JSON`) in the deployment environment. Public videos download without cookies; the jar matters for content that needs an account.
@@ -55,6 +61,8 @@ scripts/refresh-youtube-cookies.py --visit         # refresh once
 scripts/refresh-youtube-cookies.py --install-timer # weekly systemd user timer running --visit
 systemctl --user status media-ingest-youtube-cookies.service
 ```
+
+YouTube may also require a JavaScript runtime and a proof-of-origin token provider; pin and validate yt-dlp, the runtime and any plugin together ([PO-token guide](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide)).
 
 The timer needs user lingering (`loginctl enable-linger`) and opens Firefox on the desktop session when one exists, headless otherwise. A failed run means the YouTube session was revoked: sign in again in Firefox and start the service. The script never signs in or answers account challenges.
 
@@ -72,7 +80,7 @@ For Neon, link the desired project and branch with `neon init` and run `neon dep
 
 For the upload retention upgrade, stop every older API/worker instance sharing the database and media volume before starting the new version. Run the explicit migration first. Migration 002 does not backfill cleanup of historical completed jobs.
 
-Prepare the private service environment from [the example](../.env.example), back up the database and media volume, and configure the selected [providers](media-providers.md). Run the following in the reviewed Media Ingest checkout during deployment:
+Prepare the private service environment from [the example](../.env.example), back up the database and media volume, and configure the selected providers (see the [README](../README.md#run)). Run the following in the reviewed Media Ingest checkout during deployment:
 
 For migration 003, stop every old API/worker before migrating. The migration backfills completed outputs into durable history and adds indexed terminal-job expiry. The new API requires migration 003 and starts bounded cleanup at startup, then on the maintenance timer. Back up the database before enabling the 30-day cleanup policy.
 

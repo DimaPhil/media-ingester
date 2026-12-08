@@ -51,4 +51,4 @@ function makeAdapters(workRoot: string, instagram: SourceAdapter, gemini: NodePr
 }
 ```
 
-See the [class hierarchy and extension points](../../docs/architecture.md#changing-a-source).
+Every source kind has one concrete class in [`sources/`](../adapters/src/sources/): `DownloadSource` implements `SourceAdapter` and enforces the kind, deadline, byte limit and fingerprint, while each subclass supplies lookup and download. Instagram, YouTube and X keep their site policy and inherit yt-dlp handling from `YtDlpSourceBase`. Every provider ID has one concrete class in [`providers/`](../adapters/src/providers/) under `ApiProvider`, `SubscriptionProvider` or `LocalProvider`, and `NodeProviders` only selects by ID; `pnpm check:boundaries` enforces both. Article jobs bypass `ProviderAdapter`: the worker calls the `ArticleAdapter` port (`transcribe`, `write`, `render`), which `NodeArticles` implements with the local transcriber, the subscription reasoners and a `FrameStore`.

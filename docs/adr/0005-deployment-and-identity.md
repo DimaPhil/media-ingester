@@ -4,7 +4,7 @@
 
 ## Context
 
-Media jobs can outlive an HTTP request. Workers run ffmpeg, download source media and sometimes launch native CLIs that refresh credentials on disk. Hosting just the request handlers on Vercel would still require a separate worker and persistent storage. The original [deployment decision](../reimplementation-plan.md#resolved-decisions) kept the long-running service and left Neon provisioning to the owner.
+Media jobs can outlive an HTTP request. Workers run ffmpeg, download source media and sometimes launch native CLIs that refresh credentials on disk. Hosting just the request handlers on Vercel would still require a separate worker and persistent storage. The original deployment decision kept the long-running service and left Neon provisioning to the owner.
 
 ## Decision
 
