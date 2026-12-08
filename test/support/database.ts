@@ -38,9 +38,20 @@ export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<v
  */
 export async function lockDatabase(sql: Sql): Promise<() => Promise<void>> {
   const session = await sql.reserve();
-  await session`SELECT pg_advisory_lock(7368223)`;
-  return async () => {
-    await session`SELECT pg_advisory_unlock(7368223)`;
+  try {
+    await session`SELECT pg_advisory_lock(7368223)`;
+  } catch (error) {
     session.release();
+    throw error;
+  }
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    try {
+      await session`SELECT pg_advisory_unlock(7368223)`;
+    } finally {
+      session.release();
+    }
   };
 }

@@ -66,18 +66,21 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await Promise.all([applyMigrations(sql), applyMigrations(sql)]);
     await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
     workRoot = await mkdtemp(join(tmpdir(), 'media-retention-'));
-  }, 120_000);
+  }, 600_000);
   afterAll(async () => {
     if (!verified) return sql.end();
-    for (const owner of owners) {
-      await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
-      await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+    try {
+      for (const owner of owners) {
+        await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
+        await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+      }
+      await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
+      await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
+    } finally {
+      if (workRoot) await rm(workRoot, { recursive: true, force: true });
+      await unlock?.();
+      await sql.end();
     }
-    await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
-    await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
-    if (workRoot) await rm(workRoot, { recursive: true, force: true });
-    await unlock?.();
-    await sql.end();
   });
 
   it('atomically deduplicates concurrent submissions and rejects mismatched requests', async () => {

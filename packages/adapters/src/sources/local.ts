@@ -20,6 +20,7 @@ export class LocalFileSource extends DownloadSource {
   }
 
   protected download({ source }: ResolvedSource, _context: AdapterContext, target: DownloadTarget) {
+    // Copy, never move: attempt cleanup deletes the workspace and must not touch the caller's file.
     return copyToTarget(source.uri, target);
   }
 }

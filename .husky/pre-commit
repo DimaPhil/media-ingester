@@ -1,4 +1,6 @@
 #!/bin/sh
 
 pnpm lint
+pnpm format:check
+pnpm check:boundaries
 MEDIA_SKIP_DB_TESTS=1 pnpm test

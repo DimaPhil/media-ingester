@@ -38,16 +38,19 @@ describe.skipIf(!url)('article frame store', () => {
     await applyMigrations(sql);
     root = await mkdtemp(join(tmpdir(), 'media-frames-'));
     store = new PostgresFrameStore(sql, root);
-  }, 120_000);
+  }, 600_000);
   afterAll(async () => {
-    if (verified) {
-      await sql`DELETE FROM media_v1.article_frames WHERE owner_id IN (${owner}, ${other})`;
-      await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
-      await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
+    try {
+      if (verified) {
+        await sql`DELETE FROM media_v1.article_frames WHERE owner_id IN (${owner}, ${other})`;
+        await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+        await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
+      }
+    } finally {
+      await unlock?.();
+      await sql.end();
+      if (root) await rm(root, { recursive: true, force: true });
     }
-    await unlock?.();
-    await sql.end();
-    if (root) await rm(root, { recursive: true, force: true });
   });
 
   it('stores bytes under their hash and reads them only for their owner', async () => {
