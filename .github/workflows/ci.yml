@@ -3,6 +3,7 @@ on:
   push:
     branches: [main, 'df/**']
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -51,3 +52,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm vitest run packages/adapters
+  mutation:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    env:
+      MEDIA_SKIP_SKILL_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test:mutation

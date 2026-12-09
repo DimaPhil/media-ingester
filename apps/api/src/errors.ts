@@ -11,7 +11,7 @@ export interface PublicError {
 export type ErrorStatus = 400 | 403 | 404 | 409 | 413 | 500 | 501 | 502 | 503 | 504;
 
 /** HTTP status for a service error code; the body's `code` carries the precise cause. */
-export function mediaErrorStatus(code: string): ErrorStatus {
+function mediaErrorStatus(code: string): ErrorStatus {
   if (code === 'not_found' || code === 'source_not_found') return 404;
   if (code === 'forbidden') return 403;
   if (code === 'payload_too_large' || code === 'media_too_large') return 413;

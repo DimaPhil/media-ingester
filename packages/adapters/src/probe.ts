@@ -12,7 +12,7 @@ export interface MediaProbe {
 }
 
 /** Runs a media tool and returns its stdout. */
-export type ProbeRunner = (binary: string, args: string[]) => Promise<string>;
+type ProbeRunner = (binary: string, args: string[]) => Promise<string>;
 
 export interface ProbeOptions {
   signal: AbortSignal;

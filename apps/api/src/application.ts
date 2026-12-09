@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { readFile } from 'node:fs/promises';
@@ -16,8 +17,10 @@ export interface ApplicationOptions extends OperationDependencies {
   internalHosts?: readonly string[];
   ownerToken: string;
   /** Receives failures that are not service-classified; log them with `operationalErrorLog`. */
-  logger?: (error: unknown) => void;
+  logger?: (error: unknown, context?: { requestId: string }) => void;
 }
+
+const safeRequestId = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function createApplication(options: ApplicationOptions) {
   const { origin, host } = new URL(options.publicUrl);
@@ -27,12 +30,16 @@ export function createApplication(options: ApplicationOptions) {
     ownerToken: options.ownerToken,
     store: options.authStore,
   });
-  const app = new Hono<{ Variables: { identity: Identity } }>();
+  const app = new Hono<{ Variables: { identity: Identity; requestId: string } }>();
   const report = options.logger ?? (() => {});
   const dispatch = createDispatcher(options);
-  const mcp = createMediaMcpHandler(dispatch, report);
+  const mcp = createMediaMcpHandler(dispatch, (error) => report(error));
 
   app.use('*', async (c, next) => {
+    const incoming = c.req.header('x-request-id');
+    const requestId = incoming && safeRequestId.test(incoming) ? incoming : randomUUID();
+    c.set('requestId', requestId);
+    c.header('x-request-id', requestId);
     // Trust the configured public authority and operator-listed internal names, never arbitrary
     // forwarded host headers. Issuer and consent URLs always derive from the public URL.
     const requestHost = c.req.header('host');
@@ -42,6 +49,7 @@ export function createApplication(options: ApplicationOptions) {
     c.header('x-content-type-options', 'nosniff');
     c.header('cache-control', 'no-store');
     await next();
+    return;
   });
   // No database query here: the image HEALTHCHECK polls every 30 s and would keep Neon awake (ADR 0013).
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
@@ -60,12 +68,14 @@ export function createApplication(options: ApplicationOptions) {
     const response = await auth.handle(c.req.raw);
     if (response) return response;
     await next();
+    return;
   });
   app.use('*', async (c, next) => {
     const requestOrigin = c.req.header('origin');
     if (requestOrigin && requestOrigin !== origin)
       return c.json({ error: { code: 'invalid_origin', message: 'Invalid Origin' } }, 403);
     await next();
+    return;
   });
   app.use('*', async (c, next) => {
     const resource = c.req.path === '/mcp' ? `${origin}/mcp` : origin;
@@ -73,6 +83,7 @@ export function createApplication(options: ApplicationOptions) {
     if (!identity) return auth.challenge(resource);
     c.set('identity', identity);
     await next();
+    return;
   });
   app.use(
     '*',
@@ -96,7 +107,7 @@ export function createApplication(options: ApplicationOptions) {
   app.route('/', createRestRoutes(dispatch));
   app.onError((thrown, c) => {
     const { status, error, report: unexpected } = publicError(thrown);
-    if (unexpected) report(thrown);
+    if (unexpected) report(thrown, { requestId: c.get('requestId') });
     return c.json({ error }, status);
   });
   return { app, dispatch, close: () => mcp.close() };

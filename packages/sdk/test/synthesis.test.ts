@@ -189,7 +189,21 @@ describe('whole-media synthesis', () => {
   });
 
   it('reports missing chunks and rejects empty synthesized text', async () => {
-    expect(() => synthesisParts([{ index: 0, startMs: 0, endMs: 1 }], {})).toThrow('missing');
+    expect(() => synthesisParts([{ index: 0, startMs: 0, endMs: 1 }], {})).toThrowError(
+      expect.objectContaining({ code: 'missing_chunk' }),
+    );
+    // Unordered plan chunks are sorted by index.
+    const ordered = synthesisParts(
+      [
+        { index: 1, startMs: 1000, endMs: 2000 },
+        { index: 0, startMs: 0, endMs: 1000 },
+      ],
+      {
+        0: { text: 'first', segments: [], timeRanges: [], detectedLanguage: null },
+        1: { text: 'second', segments: [], timeRanges: [], detectedLanguage: null },
+      },
+    );
+    expect(ordered.map((p) => p.text)).toEqual(['first', 'second']);
     const provider: ProviderAdapter = {
       resolveModel: () => 'm',
       chunkDurationMs: () => 1000,
@@ -197,8 +211,91 @@ describe('whole-media synthesis', () => {
       synthesize: async () => ({ text: '  ', timeRanges: [] }),
     };
     await expect(synthesizeWhole(provider, [], 1000, understanding, context)).rejects.toMatchObject(
-      { code: 'invalid_provider_output' },
+      { code: 'invalid_provider_output', retryable: true },
     );
+    // Rejects reversed ranges and ranges before span startMs; trims text and sorts ranges.
+    await expect(
+      synthesizeWhole(
+        { synthesize: async () => ({ text: 'ok', timeRanges: [{ startMs: 500, endMs: 400 }] }) },
+        parts(1, 10),
+        1000,
+        understanding,
+        context,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_provider_output', retryable: true });
+    await expect(
+      synthesizeWhole(
+        {
+          synthesize: async (input) => ({
+            text: 'ok',
+            timeRanges: [{ startMs: Math.max(0, input.startMs - 10), endMs: input.endMs }],
+          }),
+        },
+        parts(4, 40),
+        4000,
+        understanding,
+        context,
+        100,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_provider_output', retryable: true });
+    const normalized = await synthesizeWhole(
+      {
+        synthesize: async () => ({
+          text: '  cleaned answer  ',
+          timeRanges: [
+            { startMs: 800, endMs: 900 },
+            { startMs: 100, endMs: 200 },
+          ],
+        }),
+      },
+      parts(1, 10),
+      1000,
+      understanding,
+      context,
+    );
+    expect(normalized).toEqual({
+      text: 'cleaned answer',
+      timeRanges: [
+        { startMs: 100, endMs: 200 },
+        { startMs: 800, endMs: 900 },
+      ],
+    });
+    // Missing synthesize capability or null intermediate return yields null.
+    expect(await synthesizeWhole({}, parts(2, 10), 2000, understanding, context)).toBeNull();
+    expect(
+      await synthesizeWhole(
+        { synthesize: async () => null },
+        parts(5, 40),
+        5000,
+        understanding,
+        context,
+        100,
+      ),
+    ).toBeNull();
+    // Intermediate group of 3 parts spans from first.startMs to third.endMs (not second.endMs).
+    const threeCalls: SynthesisInput[] = [];
+    await synthesizeWhole(
+      recordingProvider(threeCalls),
+      parts(4, 25),
+      4000,
+      understanding,
+      context,
+      90,
+    );
+    expect(threeCalls[0]).toMatchObject({ final: false, startMs: 0, endMs: 3000 });
+    // Aborted signal stops intermediate reduction before calling provider.
+    const aborted = new AbortController();
+    aborted.abort(new Error('stop'));
+    await expect(
+      synthesizeWhole(
+        recordingProvider([]),
+        parts(5, 40),
+        5000,
+        understanding,
+        { ...context, signal: aborted.signal },
+        100,
+      ),
+    ).rejects.toThrow('stop');
   });
 });
 

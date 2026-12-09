@@ -20,5 +20,14 @@ describe('built-in provider capabilities', () => {
       };
       expect(requestSchema.safeParse(request).success).toBe(capabilities[kind]);
     }
+    // Article jobs are exclusively served by subscription providers (codex, claude-code).
+    const articleAllowed = provider === 'codex' || provider === 'claude-code';
+    expect(
+      requestSchema.safeParse({
+        kind: 'article',
+        provider,
+        source: { kind: 'upload', uri: 'clip' },
+      }).success,
+    ).toBe(articleAllowed);
   });
 });

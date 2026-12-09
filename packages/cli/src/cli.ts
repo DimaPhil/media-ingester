@@ -10,7 +10,7 @@ import { complete, completionScript } from './completion.js';
 import { loadConfig, saveConfig } from './config.js';
 import { addExamples, describeCliError, UsageError, withHelp } from './output.js';
 
-export { inferSource, uploadFile } from './media-commands.js';
+export { inferSource } from './media-commands.js';
 
 export interface CliIO {
   /** Results and errors as JSON. */
@@ -31,7 +31,7 @@ async function standardInput(): Promise<string> {
   }
   return Buffer.concat(parts).toString('utf8');
 }
-export const defaultIO: CliIO = {
+const defaultIO: CliIO = {
   out: (value) => process.stdout.write(value + '\n'),
   err: (value) => process.stderr.write(value + '\n'),
   stdin: standardInput,

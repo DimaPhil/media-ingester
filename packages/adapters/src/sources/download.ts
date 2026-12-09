@@ -10,8 +10,8 @@ import type { ResolvedSource, Source } from '@media-ingest/contracts';
 import type { NodeFiles } from '../files.js';
 import { mediaTooLarge } from '../source-errors.js';
 
-export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
-export const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
 
 export interface DownloadOptions {
   files: NodeFiles;

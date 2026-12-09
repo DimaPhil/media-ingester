@@ -1,0 +1,37 @@
+Usage: media [options] [command]
+
+Authenticated HTTP client for Media Ingest. Prints JSON to stdout.
+
+Options:
+  -V, --version                  output the version number
+  -h, --help                     display help for command
+
+Commands:
+  submit [options]               Queue transcription, media understanding or an
+                                 article with video frames
+  get [options] [id]             Read job status and result
+  list [options]                 List recent jobs
+  retry [options] [id]           Retry a failed job using saved chunk results
+  history [options]              List retained processing results and media
+                                 metadata
+  result [options] [id]          Read a retained result by original job ID
+  resolve [options]              Inspect source metadata
+  upload [options] [path]        Upload a local media file (base64, maximum 32
+                                 MiB)
+  download [options]             Download source bytes (maximum 32 MiB)
+  frame [options] [id]           Read an article frame (WebP) by its ID from a
+                                 result
+  info [options]                 Read server version and contract fingerprint
+  transcribe [options] <source>  Upload if local, then queue transcription
+                                 through the API
+  understand [options] <source>  Upload if local, then queue understanding
+                                 through the API
+  article [options] <source>     Upload if local, then queue a short article
+                                 with video frames through the API
+  setup [options]                Save API URL and token with owner-only
+                                 permissions
+  schema [operation]             Show command request/response JSON schemas
+                                 without network access
+  completion <shell>             Print shell completion script
+  skill                          Manage the bundled agent skill
+  help [command]                 display help for command

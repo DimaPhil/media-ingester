@@ -19,6 +19,7 @@ import type {
   Chunk,
   ChunkOutput,
   Finalization,
+  JobLifecycleEvent,
   JobRepository,
   Lease,
   LoudnessProfile,
@@ -157,6 +158,14 @@ export class JobWorker {
       );
   }
 
+  private emitEvent(event: JobLifecycleEvent): void {
+    try {
+      this.options.onJobEvent?.(event);
+    } catch {
+      /* Observability must not interfere with durable job processing. */
+    }
+  }
+
   /** Processes one durable job. Returns false when no job is claimable. */
   async runNext(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
@@ -164,6 +173,13 @@ export class JobWorker {
     const lease = await this.repository.claim(claimedAt, this.leaseMs);
     if (!lease) return false;
     const { job, token } = lease;
+    this.emitEvent({
+      type: 'claimed',
+      jobId: job.id,
+      attempt: job.attempt,
+      kind: job.request.kind,
+      provider: job.request.provider,
+    });
     const abort = new AbortController();
     const externalAbort = () => abort.abort(signal?.reason);
     signal?.addEventListener('abort', externalAbort, { once: true });
@@ -209,9 +225,18 @@ export class JobWorker {
     }, this.heartbeatMs);
     timer.unref?.();
     try {
-      await this.process(lease, context, abort, progress);
+      await this.process(lease, context, abort, progress, claimedAt);
     } catch (error) {
       if (error instanceof LeaseLostError) leaseLost = true;
+      if (leaseLost) {
+        this.emitEvent({
+          type: 'lease_lost',
+          jobId: job.id,
+          attempt: job.attempt,
+          stage: progress.stage,
+          durationMs: Math.max(0, this.now() - claimedAt),
+        });
+      }
       // A completion the repository could not store is recovered from checkpoints once the
       // lease expires; the error still reaches the caller's log.
       if (progress.writeFailed && !leaseLost) throw error;
@@ -324,6 +349,7 @@ export class JobWorker {
     context: AdapterContext,
     abort: AbortController,
     progress: Progress,
+    claimedAt: number,
   ): Promise<void> {
     const { job, token } = lease;
     const interrupted = job.interruptedAttempts ?? 0;
@@ -345,6 +371,7 @@ export class JobWorker {
      */
     const enter = async (stage: RunningStage) => {
       progress.stage = stage;
+      this.emitEvent({ type: 'stage', jobId: job.id, attempt: job.attempt, stage });
       try {
         await this.repository.saveStage?.(job.id, token, stage, this.now());
       } catch (error) {
@@ -361,15 +388,15 @@ export class JobWorker {
     if (
       typeof mediaId === 'string' &&
       mediaId.length &&
-      (await this.reuse(lease, { mediaId }, abort.signal, progress, source))
+      (await this.reuse(lease, { mediaId }, abort.signal, progress, claimedAt, source))
     )
       return;
     if (job.request.kind === 'article')
-      return this.article(lease, job.request, source, context, abort, enter, progress);
+      return this.article(lease, job.request, source, context, abort, enter, progress, claimedAt);
     const request = job.request;
     const prepared =
       this.remote(lease, request, source, context) ??
-      (await this.local(lease, request, source, context, abort, enter, progress));
+      (await this.local(lease, request, source, context, abort, enter, progress, claimedAt));
     if (!prepared) return;
     abort.signal.throwIfAborted();
     const { inspection } = prepared;
@@ -487,6 +514,16 @@ export class JobWorker {
       progress,
       abort.signal,
     );
+    this.emitEvent({
+      type: 'completed',
+      jobId: job.id,
+      attempt: job.attempt,
+      kind: job.request.kind,
+      provider: job.request.provider,
+      durationMs: Math.max(0, this.now() - claimedAt),
+      cached: false,
+      totalChunks: plan.length,
+    });
   }
 
   /**
@@ -575,6 +612,7 @@ export class JobWorker {
     abort: AbortController,
     enter: (stage: RunningStage) => Promise<void>,
     progress: Progress,
+    claimedAt: number,
   ): Promise<Prepared | undefined> {
     const { job } = lease;
     await enter('downloading');
@@ -587,7 +625,15 @@ export class JobWorker {
     );
     abort.signal.throwIfAborted();
     assertSameSource(job.sourceFingerprint, artifact);
-    if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal, progress))
+    if (
+      await this.reuse(
+        lease,
+        { fingerprint: artifact.fingerprint },
+        abort.signal,
+        progress,
+        claimedAt,
+      )
+    )
       return undefined;
     await enter('inspecting');
     const inspection = await this.options.media.inspect(artifact, context);
@@ -636,6 +682,7 @@ export class JobWorker {
     abort: AbortController,
     enter: (stage: RunningStage) => Promise<void>,
     progress: Progress,
+    claimedAt: number,
   ): Promise<void> {
     const { job, token } = lease;
     const adapter = this.options.article;
@@ -651,7 +698,15 @@ export class JobWorker {
     );
     abort.signal.throwIfAborted();
     assertSameSource(job.sourceFingerprint, artifact);
-    if (await this.reuse(lease, { fingerprint: artifact.fingerprint }, abort.signal, progress))
+    if (
+      await this.reuse(
+        lease,
+        { fingerprint: artifact.fingerprint },
+        abort.signal,
+        progress,
+        claimedAt,
+      )
+    )
       return;
     await enter('inspecting');
     const inspection = await this.options.media.inspect(artifact, context);
@@ -719,6 +774,16 @@ export class JobWorker {
       progress,
       abort.signal,
     );
+    this.emitEvent({
+      type: 'completed',
+      jobId: job.id,
+      attempt: job.attempt,
+      kind: job.request.kind,
+      provider: job.request.provider,
+      durationMs: Math.max(0, this.now() - claimedAt),
+      cached: false,
+      totalChunks: 1,
+    });
   }
 
   /** Completes the job with an equivalent retained result unless the request forces a fresh run. */
@@ -727,6 +792,7 @@ export class JobWorker {
     lookup: ResultLookup,
     signal: AbortSignal,
     progress: Progress,
+    claimedAt: number,
     site?: ResolvedSource,
   ): Promise<boolean> {
     if (job.request.force || !this.repository.findResults || !this.repository.completeFromCache)
@@ -745,6 +811,16 @@ export class JobWorker {
       progress,
       signal,
     );
+    this.emitEvent({
+      type: 'completed',
+      jobId: job.id,
+      attempt: job.attempt,
+      kind: job.request.kind,
+      provider: job.request.provider,
+      durationMs: Math.max(0, this.now() - claimedAt),
+      cached: true,
+      totalChunks: 0,
+    });
     return true;
   }
 }

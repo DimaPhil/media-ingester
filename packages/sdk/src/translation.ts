@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MediaError } from './errors.js';
 
 /**
  * Characters of source text per translation call. A provider's output cap and deadline apply to
@@ -23,6 +24,11 @@ export function translationPieces(
   text: string,
   maxChars = TRANSLATION_PIECE_CHARS,
 ): TranslationPiece[] {
+  if (!Number.isInteger(maxChars) || maxChars < 2)
+    throw new MediaError(
+      'invalid_configuration',
+      'Translation piece size must be an integer of at least 2',
+    );
   const pieces: TranslationPiece[] = [];
   let rest = text.trim();
   while (rest.length > maxChars) {
@@ -31,8 +37,10 @@ export function translationPieces(
     let cut = window.lastIndexOf('\n\n');
     if (cut < floor) {
       cut = -1;
-      for (const match of window.matchAll(sentenceEnd))
-        if (match.index + match[0].length >= floor) cut = match.index + match[0].length;
+      for (const match of window.matchAll(sentenceEnd)) {
+        const end = match.index + match[0].length;
+        if (end >= floor && end <= maxChars) cut = end;
+      }
     }
     if (cut < floor) cut = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\n'));
     if (cut < floor) {

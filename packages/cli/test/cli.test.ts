@@ -562,4 +562,22 @@ describe('agent-facing CLI output', () => {
       data: bytes.toString('base64'),
     });
   });
+
+  it('matches the golden CLI help and completion script outputs', async () => {
+    const cli = await runner();
+    const help = createProgram({
+      out: (line) => cli.output.push(line),
+      stdin: async () => '',
+      env: { HOME: cli.home },
+    }).helpInformation();
+    await expect(help).toMatchFileSnapshot('./__snapshots__/cli-help.golden.txt');
+    const scripts: Record<string, string> = {};
+    for (const shell of ['bash', 'zsh', 'fish']) {
+      await cli.run(['completion', shell]);
+      scripts[shell] = cli.output.at(-1)!;
+    }
+    await expect(JSON.stringify(scripts, null, 2) + '\n').toMatchFileSnapshot(
+      './__snapshots__/cli-completions.golden.json',
+    );
+  });
 });

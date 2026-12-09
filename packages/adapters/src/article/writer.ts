@@ -8,7 +8,7 @@ import type { CandidateFrame } from './candidates.js';
  * Transcript characters the writer is given, roughly 60,000 tokens. A two-hour talk is about
  * half of that. Longer transcripts are condensed so the job still makes one writer call.
  */
-export const TRANSCRIPT_BUDGET_CHARS = 240_000;
+const TRANSCRIPT_BUDGET_CHARS = 240_000;
 /** Lines of a transcript that needs condensing cover at least this long each. */
 const CONDENSED_BLOCK_MS = 30_000;
 /** A timestamp this far past the end is treated as the end; further out is invalid. */
@@ -147,17 +147,20 @@ function unusable(provider: string, reason: string, details: ErrorDetails = {}):
   );
 }
 
-/** Removes the markdown a model adds out of habit; inline backticks stay. */
+/** Removes the markdown a model adds out of habit; inline backticks stay untouched. */
 export function plainText(value: string): string {
-  return (
-    value
-      // Links and images, also with a title or an angle-bracket target: only the label stays.
-      .replace(/!?\[([^\]]*)\]\((?:<[^>\n]*>|[^)\n]*)\)/g, '$1')
-      .replace(/(\*\*|__)(.+?)\1/g, '$2')
-      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?)/gm, '')
-      .replace(/[ \t]+/g, ' ')
-      .trim()
-  );
+  const codeSpans: string[] = [];
+  const masked = value
+    // Links and images, also with a title or an angle-bracket target: only the label stays.
+    .replace(/!?\[([^\]]*)\]\((?:<[^>\n]*>|[^)\n]*)\)/g, '$1')
+    // Protect inline code spans so identifiers like `__init__` or `**kwargs` are not mangled.
+    .replace(/`[^`\n]+`/g, (span) => `\uE000${codeSpans.push(span) - 1}\uE001`)
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?)/gm, '')
+    .replace(/\uE000(\d+)\uE001/g, (_, index: string) => codeSpans[Number(index)]!)
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  return masked;
 }
 
 function shortTitle(value: string): string {

@@ -60,16 +60,12 @@ const translationSchema = z.object({ text: z.string().min(1) }).strict();
  */
 const clipToleranceMs = 1000;
 
-export function invalidOutput(provider: string, message: string, details: ErrorDetails = {}) {
+function invalidOutput(provider: string, message: string, details: ErrorDetails = {}) {
   return new MediaError('subscription_invalid_output', message, true, { provider, ...details });
 }
 
 /** Applies a schema; a mismatch becomes retryable `subscription_invalid_output` with its path. */
-export function conformOutput<T>(
-  value: unknown,
-  parse: (value: unknown) => T,
-  provider: string,
-): T {
+function conformOutput<T>(value: unknown, parse: (value: unknown) => T, provider: string): T {
   try {
     return parse(value);
   } catch (error) {

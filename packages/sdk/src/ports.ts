@@ -4,6 +4,7 @@ import type {
   ArticleRequest,
   ChunkedRequest,
   JobResult,
+  JobStage,
   JobView,
   MediaRequest,
   MediaResult,
@@ -15,7 +16,9 @@ import type {
   HistoryPage,
   JobError,
 } from '@media-ingest/contracts';
-import type { RunningStage } from './job-view.js';
+
+/** Stages a running attempt passes through; `queued` and the terminal stages follow the status. */
+export type RunningStage = Exclude<JobStage, 'queued' | 'completed' | 'failed'>;
 
 /**
  * `startMs`/`endMs` is the extracted media range. When a boundary has no pause, neighboring
@@ -317,6 +320,39 @@ export interface SynthesisOutput {
   text: string;
   timeRanges: MediaResult['timeRanges'];
 }
+/** Structured, content-free job lifecycle event for tracing and metrics. */
+export type JobLifecycleEvent =
+  | {
+      type: 'claimed';
+      jobId: string;
+      attempt: number;
+      kind: MediaRequest['kind'];
+      provider: MediaRequest['provider'];
+    }
+  | {
+      type: 'stage';
+      jobId: string;
+      attempt: number;
+      stage: RunningStage;
+    }
+  | {
+      type: 'completed';
+      jobId: string;
+      attempt: number;
+      kind: MediaRequest['kind'];
+      provider: MediaRequest['provider'];
+      durationMs: number;
+      cached: boolean;
+      totalChunks: number;
+    }
+  | {
+      type: 'lease_lost';
+      jobId: string;
+      attempt: number;
+      stage: RunningStage;
+      durationMs: number;
+    };
+
 export interface SdkOptions {
   repository?: JobRepository;
   sources: SourceAdapter;
@@ -339,4 +375,6 @@ export interface SdkOptions {
   onCleanupError?: (error: unknown) => void;
   /** Receives the raw error and the recorded public failure, including worker context. */
   onProcessingError?: (jobId: string, error: unknown, failure: JobError) => void;
+  /** Receives content-free lifecycle milestones (`claimed`, `stage`, `completed`, `lease_lost`). */
+  onJobEvent?: (event: JobLifecycleEvent) => void;
 }
