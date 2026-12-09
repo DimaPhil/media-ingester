@@ -35,7 +35,10 @@ jobs:
   # ffmpeg 7 changed probe and frame-extraction behavior (see probe.ts); `verify` runs Ubuntu's 6.1.
   adapters-ffmpeg7:
     runs-on: ubuntu-24.04
-    container: node:22-trixie-slim
+    container:
+      image: node:22-trixie-slim
+      # An init reaps killed descendants; the runner's default PID 1 leaves zombies that look alive.
+      options: --init
     env:
       MEDIA_SKIP_DB_TESTS: '1'
       MEDIA_SKIP_SKILL_INSTALL: '1'

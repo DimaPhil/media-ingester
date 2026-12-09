@@ -150,9 +150,10 @@ async function lastPacketStart(
     packets = await run(options.ffprobePath ?? 'ffprobe', [
       '-v',
       'error',
-      ...mediaInputPolicy,
+      // Before the input policy: Debian 13's amd64 ffprobe 7.1 prints no packets the other way round.
       '-read_intervals',
       `${from}%`,
+      ...mediaInputPolicy,
       '-show_entries',
       'packet=pts_time',
       '-of',
