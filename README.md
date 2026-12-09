@@ -17,7 +17,7 @@ Read the [decision records](docs/adr/README.md) for the tradeoffs. Operator and 
 
 ## Run
 
-Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe (with libwebp for article frames) and yt-dlp. Docker includes the media tools and the local speech model; for a host run, `scripts/fetch-asr-model.sh <dir>` downloads the model and `MEDIA_ASR_MODEL_DIR=<dir>` enables it.
+Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe 5.1 or newer (with libwebp for article frames; on macOS Homebrew's `ffmpeg` lacks it, install `ffmpeg-full`) and yt-dlp. Docker includes the media tools and the local speech model; for a host run, `scripts/fetch-asr-model.sh <dir>` downloads the model and `MEDIA_ASR_MODEL_DIR=<dir>` enables it.
 
 ```sh
 pnpm install

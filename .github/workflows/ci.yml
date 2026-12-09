@@ -33,6 +33,25 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: docker build -t media-ingest:ci .
+  # ffmpeg 7 changed probe and frame-extraction behavior (see probe.ts); `verify` runs Ubuntu's 6.1.
+  adapters-ffmpeg7:
+    runs-on: ubuntu-24.04
+    container:
+      image: node:22-trixie-slim
+      # An init reaps killed descendants; the runner's default PID 1 leaves zombies that look alive.
+      options: --init
+    env:
+      MEDIA_SKIP_DB_TESTS: '1'
+      MEDIA_SKIP_SKILL_INSTALL: '1'
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ffmpeg git ca-certificates
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm vitest run packages/adapters
   mutation:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

@@ -85,6 +85,9 @@ export async function prepareSubscriptionMedia(
           '1',
           '-vf',
           'scale=640:640:force_original_aspect_ratio=decrease',
+          // Without a frame, ffmpeg 7+ cannot pick the JPEG pixel format and exits non-zero.
+          '-pix_fmt',
+          'yuvj420p',
           '-q:v',
           '3',
           path,
