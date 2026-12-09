@@ -94,8 +94,10 @@ export async function probeMedia(path: string, options: ProbeOptions): Promise<M
 }
 
 /**
- * Reads every packet without decoding. The last output timestamp is where the last video frame
- * starts, so one frame period is added to include that frame's display time.
+ * Reads every packet without decoding to find where the stream ends, then lists the packets just
+ * before that point and takes the last one's start, adding one frame period for its display time.
+ * The second step exists because `out_time` changed meaning: ffmpeg 6 and older report where the
+ * last packet starts, ffmpeg 7 and newer where it ends.
  */
 async function scannedSeconds(
   path: string,
@@ -128,6 +130,43 @@ async function scannedSeconds(
   } catch (error) {
     throw unreadable(error);
   }
-  const last = Number([...progress.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]);
-  return seconds(last / 1_000_000 + frameMs / 1000);
+  const outTime = Number([...progress.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]) / 1_000_000;
+  if (!Number.isFinite(outTime)) return undefined;
+  const lastStart = await lastPacketStart(path, options, run, outTime, frameMs);
+  return seconds((lastStart ?? outTime) + frameMs / 1000);
+}
+
+/** Start of the last packet, read from a window ending at `outTime` (start or end of that packet). */
+async function lastPacketStart(
+  path: string,
+  options: ProbeOptions,
+  run: ProbeRunner,
+  outTime: number,
+  frameMs: number,
+): Promise<number | undefined> {
+  const from = Math.max(0, outTime - (2 * frameMs) / 1000 - 2);
+  let packets: string;
+  try {
+    packets = await run(options.ffprobePath ?? 'ffprobe', [
+      '-v',
+      'error',
+      ...mediaInputPolicy,
+      '-read_intervals',
+      `${from}%`,
+      '-show_entries',
+      'packet=pts_time',
+      '-of',
+      'csv=p=0',
+      path,
+    ]);
+  } catch (error) {
+    throw unreadable(error);
+  }
+  const starts = packets
+    .split('\n')
+    .map((line) => line.trim().replace(/,$/, ''))
+    .filter((line) => line !== '' && line !== 'N/A')
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  return starts.length > 0 ? Math.max(...starts) : undefined;
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -42,7 +42,8 @@ let slides: string;
 let still: string;
 let audio: string;
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'media-article-'));
+  // Credential homes must be canonical; macOS tmpdir() is under the /var -> /private/var symlink.
+  root = await realpath(await mkdtemp(join(tmpdir(), 'media-article-')));
   slides = join(root, 'slides.mp4');
   still = join(root, 'still.mp4');
   audio = join(root, 'audio.wav');
