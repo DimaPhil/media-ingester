@@ -17,9 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const markerName = '.media-cli-managed.json';
 const linkTarget = '../../.agents/skills/media-cli';
-export const bundledSkillPath = fileURLToPath(
-  new URL('../.agents/skills/media-cli', import.meta.url),
-);
+const bundledSkillPath = fileURLToPath(new URL('../.agents/skills/media-cli', import.meta.url));
 async function entry(path) {
   try {
     return await lstat(path);

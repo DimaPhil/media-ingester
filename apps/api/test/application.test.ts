@@ -606,4 +606,32 @@ describe('MCP uses the same dispatcher', () => {
       await handler.close();
     }
   });
+
+  it('propagates safe x-request-id headers, replaces unsafe ones, and correlates unexpected errors', async () => {
+    const generated = await application.app.request(`${publicUrl}/healthz`);
+    expect(generated.headers.get('x-request-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    const echoed = await application.app.request(`${publicUrl}/healthz`, {
+      headers: { 'x-request-id': 'req_trace-1.2' },
+    });
+    expect(echoed.headers.get('x-request-id')).toBe('req_trace-1.2');
+    const replaced = await application.app.request(`${publicUrl}/healthz`, {
+      headers: { 'x-request-id': 'bad header with spaces' },
+    });
+    expect(replaced.headers.get('x-request-id')).not.toBe('bad header with spaces');
+    resolveSource.mockRejectedValueOnce(new Error('secret failure'));
+    const failed = await application.app.request(`${publicUrl}/v1/sources/resolve`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        'content-type': 'application/json',
+        'x-request-id': 'trace-500',
+      },
+      body: JSON.stringify({ source: { kind: 'http', uri: 'https://example.test/a.mp3' } }),
+    });
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get('x-request-id')).toBe('trace-500');
+    expect(report).toHaveBeenCalledWith(expect.any(Error), { requestId: 'trace-500' });
+  });
 });

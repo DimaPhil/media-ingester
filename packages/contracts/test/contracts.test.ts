@@ -288,4 +288,12 @@ describe('wire contract', () => {
     expect(JSON.stringify(jsonSchema(operations.frame.input))).toContain('^[0-9a-f]{64}$');
     expect(operations.frame.input.safeParse({ id: 'A'.repeat(64) }).success).toBe(false);
   });
+
+  it('matches the golden OpenAPI document snapshot', async () => {
+    const spec = openApiDocument();
+    const normalized = { ...spec, info: { ...spec.info, version: '<RELEASE_VERSION>' } };
+    await expect(JSON.stringify(normalized, null, 2) + '\n').toMatchFileSnapshot(
+      './__snapshots__/openapi.golden.json',
+    );
+  });
 });

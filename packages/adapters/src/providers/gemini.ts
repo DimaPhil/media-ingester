@@ -374,7 +374,7 @@ const chunkRetries: ReadonlySet<string> = new Set([
  * (by default unusable output: invalid JSON, missing fields, empty text) are asked for again and
  * the last one is raised with the number of calls; blocked and HTTP failures are not.
  */
-export async function generateJson<T>(
+async function generateJson<T>(
   generate: () => Promise<GeminiReply>,
   accept: (value: unknown, details: ErrorDetails) => { value: T; retry: boolean },
   retryOn = outputRetries,
@@ -561,7 +561,7 @@ interface GeminiOutput {
 }
 
 /** Response text plus the diagnostics recorded with any failure it causes. */
-export interface GeminiReply {
+interface GeminiReply {
   text: string;
   details: ErrorDetails;
 }
@@ -596,11 +596,7 @@ const enumValue = (value: unknown) =>
  * Extracts the response text, or raises a specific error for a blocked prompt, a refused or
  * truncated candidate, or an empty answer. Records finish reason and token usage, never content.
  */
-export function geminiReply(
-  data: GeminiResponse,
-  model: string,
-  maxOutputTokens?: number,
-): GeminiReply {
+function geminiReply(data: GeminiResponse, model: string, maxOutputTokens?: number): GeminiReply {
   const usage = data.usageMetadata;
   const finishReason = enumValue(data.candidates?.[0]?.finishReason);
   const details: ErrorDetails = {

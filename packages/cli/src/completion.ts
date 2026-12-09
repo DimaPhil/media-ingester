@@ -1,7 +1,7 @@
 import { UsageError } from './output.js';
 import { operationIds } from '@media-ingest/contracts';
 
-export const commandNames = [
+const commandNames = [
   ...operationIds,
   'transcribe',
   'understand',

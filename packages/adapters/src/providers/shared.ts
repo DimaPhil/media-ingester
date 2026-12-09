@@ -1,12 +1,16 @@
 import { z } from 'zod';
-import { rangeSchema, segmentSchema } from '@media-ingest/contracts';
+import {
+  rangeSchema,
+  segmentSchema,
+  type ErrorDetails,
+  type MediaRequest,
+} from '@media-ingest/contracts';
 import {
   MediaError,
   type ChunkOutput,
   type SynthesisInput,
   type SynthesisOutput,
 } from '@media-ingest/sdk';
-import type { ErrorDetails, MediaRequest } from '@media-ingest/contracts';
 import { retryAfterMs } from '../retry-after.js';
 
 export function assertSelectedProvider(request: MediaRequest, provider: MediaRequest['provider']) {

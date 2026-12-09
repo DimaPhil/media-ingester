@@ -10,18 +10,22 @@ import type {
   ListHistory,
   HistoryPage,
 } from '@media-ingest/contracts';
-import { jobSnapshot, LeaseLostError, MediaError, makeProcessedMedia } from '@media-ingest/sdk';
-import type {
-  Chunk,
-  ChunkOutput,
-  Finalization,
-  JobRecord,
-  JobRepository,
-  JobSnapshot,
-  Lease,
-  ListJobs,
-  ResultLookup,
-  RunningStage,
+import {
+  assertJobRecordInvariants,
+  jobSnapshot,
+  LeaseLostError,
+  MediaError,
+  makeProcessedMedia,
+  type Chunk,
+  type ChunkOutput,
+  type Finalization,
+  type JobRecord,
+  type JobRepository,
+  type JobSnapshot,
+  type Lease,
+  type ListJobs,
+  type ResultLookup,
+  type RunningStage,
 } from '@media-ingest/sdk';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
@@ -60,6 +64,7 @@ async function writeJob(
   job: JobRecord,
   fence?: { token: string; clock?: () => number },
 ): Promise<void> {
+  assertJobRecordInvariants(job);
   const guard = fence
     ? sql`AND lease_token=${fence.token} AND lease_expires_at > ${clockExpression(sql, fence.clock)}`
     : sql``;
@@ -81,6 +86,7 @@ export class PostgresJobRepository implements JobRepository {
   ) {}
 
   async enqueue(job: JobRecord): Promise<JobRecord> {
+    assertJobRecordInvariants(job);
     return this.sql.begin(async (transaction) => {
       const inserted = await transaction<JobRow[]>`INSERT INTO media_v1.jobs
         (id, owner_id, idempotency_key, status, lease_token, lease_expires_at, created_at, data)

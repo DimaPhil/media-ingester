@@ -9,6 +9,7 @@ import type {
   HistoryPage,
 } from '@media-ingest/contracts';
 import { LeaseLostError, MediaError } from './errors.js';
+import { assertJobRecordInvariants } from './invariants.js';
 import type {
   Chunk,
   ChunkOutput,
@@ -43,8 +44,10 @@ export class MemoryJobRepository implements JobRepository {
       }
     }
     if (this.jobs.has(job.id)) throw new MediaError('conflict', 'Job ID already exists');
-    this.jobs.set(job.id, structuredClone(job));
-    return structuredClone(job);
+    const copy = structuredClone(job);
+    assertJobRecordInvariants(copy);
+    this.jobs.set(job.id, copy);
+    return structuredClone(copy);
   }
 
   async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
@@ -83,6 +86,7 @@ export class MemoryJobRepository implements JobRepository {
       updatedAt: new Date(now).toISOString(),
       error: null,
     });
+    assertJobRecordInvariants(job);
     return { job: structuredClone(job), token };
   }
 
@@ -146,6 +150,7 @@ export class MemoryJobRepository implements JobRepository {
       leaseToken: null,
       leaseExpiresAt: null,
     });
+    assertJobRecordInvariants(job);
   }
 
   private leased(id: string, token: string, now: number): JobRecord {
@@ -194,6 +199,7 @@ export class MemoryJobRepository implements JobRepository {
     job.sourceFingerprint = sourceFingerprint;
     job.totalChunks = plan.length;
     job.stage = 'processing';
+    assertJobRecordInvariants(job);
   }
 
   async saveChunk(
@@ -209,6 +215,7 @@ export class MemoryJobRepository implements JobRepository {
     if (!job.chunks[String(index)]) job.interruptedAttempts = 0;
     job.chunks[String(index)] = structuredClone(output);
     job.completedChunks = Object.keys(job.chunks).length;
+    assertJobRecordInvariants(job);
   }
 
   async saveFinalization(
@@ -220,6 +227,7 @@ export class MemoryJobRepository implements JobRepository {
     const job = this.fenced(id, token, now);
     job.finalization = structuredClone(finalization);
     job.interruptedAttempts = 0;
+    assertJobRecordInvariants(job);
   }
 
   async complete(
@@ -241,17 +249,20 @@ export class MemoryJobRepository implements JobRepository {
       leaseToken: null,
       leaseExpiresAt: null,
     });
+    assertJobRecordInvariants(job);
     this.results.set(id, { ownerId: job.ownerId, record });
   }
 
   async fail(id: string, token: string, error: JobError, now: number): Promise<void> {
-    Object.assign(this.fenced(id, token, now), {
+    const job = this.fenced(id, token, now);
+    Object.assign(job, {
       status: 'failed',
       stage: 'failed',
       error: structuredClone(error),
       leaseToken: null,
       leaseExpiresAt: null,
     });
+    assertJobRecordInvariants(job);
   }
 
   async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
@@ -269,6 +280,7 @@ export class MemoryJobRepository implements JobRepository {
       leaseExpiresAt: null,
       updatedAt: new Date(now).toISOString(),
     });
+    assertJobRecordInvariants(job);
     return structuredClone(jobSnapshot(job));
   }
 }

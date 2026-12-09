@@ -6,6 +6,7 @@ import {
   type MediaResult,
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
+import { assertChunkPlanInvariants } from './invariants.js';
 import type { Chunk, ChunkOutput, LoudnessProfile } from './ports.js';
 
 /** A boundary is searched for in the last quarter of each chunk. */
@@ -63,6 +64,7 @@ export function planChunks(
     // Split the last two chunks evenly instead of leaving a sliver: both stay within the limit.
     if (last && previous && last.endMs - last.startMs < tailMs)
       previous.endMs = last.startMs = Math.round((previous.startMs + durationMs) / 2);
+    assertChunkPlanInvariants(chunks, durationMs, chunkDurationMs);
     return chunks;
   }
   if (!Number.isFinite(loudness.frameMs) || loudness.frameMs <= 0)
@@ -77,7 +79,10 @@ export function planChunks(
     const chunk: Chunk = { index: chunks.length, startMs, endMs: durationMs };
     if (keepStartMs !== startMs) chunk.keepStartMs = keepStartMs;
     chunks.push(chunk);
-    if (durationMs - startMs <= chunkDurationMs) return chunks;
+    if (durationMs - startMs <= chunkDurationMs) {
+      assertChunkPlanInvariants(chunks, durationMs, chunkDurationMs);
+      return chunks;
+    }
     const limitMs = startMs + chunkDurationMs;
     // A pause too close to the end would leave a sliver; past it, neighbors overlap instead.
     const cut = findPause(

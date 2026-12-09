@@ -16,8 +16,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { AdapterContext, Artifact } from '@media-ingest/sdk';
-import { MediaError } from '@media-ingest/sdk';
+import { MediaError, type AdapterContext, type Artifact } from '@media-ingest/sdk';
 import { MAX_INLINE_MEDIA_BYTES, type Source } from '@media-ingest/contracts';
 
 export function safeName(value: string): string {

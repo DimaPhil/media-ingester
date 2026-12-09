@@ -3,4 +3,5 @@
 pnpm lint
 pnpm format:check
 pnpm check:boundaries
+pnpm check:deadcode
 MEDIA_SKIP_DB_TESTS=1 pnpm test
