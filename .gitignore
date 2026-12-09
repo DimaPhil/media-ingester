@@ -15,3 +15,5 @@ release
 .artifact-review/
 .neon
 *.tgz
+reports
+.stryker-tmp

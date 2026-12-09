@@ -1,0 +1,30 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreDependencies": ["@neon/env", "sherpa-onnx-node"],
+  "workspaces": {
+    ".": {
+      "entry": ["neon.ts", "scripts/*.ts"],
+      "project": ["scripts/**/*.ts", "test/**/*.ts", "vitest*.ts"]
+    },
+    "apps/api": {
+      "entry": ["src/main.ts", "src/migrate.ts", "src/admin-client.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/contracts": {
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/sdk": {
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/adapters": {
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/client": {
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/cli": {
+      "entry": ["scripts/*.mjs"],
+      "project": ["src/**/*.ts", "test/**/*.ts", "scripts/*.mjs"]
+    }
+  }
+}

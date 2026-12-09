@@ -1,6 +1,33 @@
 {
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import"],
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": ["**/dist/**", "coverage/**"]
+  "rules": {
+    "eqeqeq": "error",
+    "no-var": "error",
+    "no-eval": "error",
+    "no-implied-eval": "error",
+    "no-self-compare": "error",
+    "no-duplicate-imports": ["error", { "allowSeparateTypeImports": true }],
+    "no-throw-literal": "error",
+    "no-constructor-return": "error",
+    "no-unreachable-loop": "error",
+    "default-case-last": "error",
+    "guard-for-in": "error",
+    "radix": "error",
+    "import/no-cycle": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/prefer-ts-expect-error": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "scripts/**/*.ts"],
+      "rules": {
+        "typescript/no-explicit-any": "error"
+      }
+    }
+  ],
+  "ignorePatterns": ["**/dist/**", "coverage/**", "reports/**"]
 }

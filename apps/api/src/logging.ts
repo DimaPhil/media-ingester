@@ -1,5 +1,5 @@
 import type { JobError } from '@media-ingest/contracts';
-import { MediaError } from '@media-ingest/sdk';
+import { MediaError, type JobLifecycleEvent } from '@media-ingest/sdk';
 
 /** System, driver and SQLSTATE codes such as ECONNRESET, ENOSPC, CONNECT_TIMEOUT or 57P01. */
 const systemCode = /^[A-Z0-9_]{2,40}$/u;
@@ -66,5 +66,15 @@ export function jobFailureLog(jobId: string, error: unknown, failure: JobError):
     ...(errorCode ? { errorCode } : {}),
     ...(message ? { message } : {}),
     ...failure.details,
+  });
+}
+
+/** One JSON line for a content-free job lifecycle milestone (claimed, stage, completed, lease_lost). */
+export function jobEventLog(event: JobLifecycleEvent): string {
+  const { type, ...fields } = event;
+  return JSON.stringify({
+    level: type === 'lease_lost' ? 'warn' : 'info',
+    event: `job_${type}`,
+    ...fields,
   });
 }

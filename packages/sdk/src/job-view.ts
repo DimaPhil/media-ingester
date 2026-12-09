@@ -9,15 +9,13 @@ import {
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
 import type { JobRecord, JobSnapshot } from './ports.js';
+export type { RunningStage } from './ports.js';
 
 /** Drops the worker-only fields that reads do not return. */
 export function jobSnapshot(job: JobRecord): JobSnapshot {
   const { chunks: _chunks, plan: _plan, finalization: _finalization, ...snapshot } = job;
   return snapshot;
 }
-
-/** Stages a running attempt passes through; `queued` and the terminal stages follow the status. */
-export type RunningStage = Exclude<JobStage, 'queued' | 'completed' | 'failed'>;
 
 const MAX_DETAILS = 24;
 const MAX_DETAIL_STRING = 200;

@@ -1,0 +1,5 @@
+{
+  "bash": "# media completion\n_media_complete() { local IFS=$'\\n'; COMPREPLY=( $(media __complete -- \"${COMP_WORDS[@]:1:$COMP_CWORD}\") ); }\ncomplete -F _media_complete media",
+  "zsh": "#compdef media\n_media_complete() { local -a candidates; candidates=(\"${(@f)$(media __complete -- \"${words[@]:1:$((CURRENT-1))}\")}\"); compadd -- \"${candidates[@]}\"; }\ncompdef _media_complete media",
+  "fish": "function __media_complete\n  set -l words (commandline -opc)\n  set -e words[1]\n  media __complete -- $words (commandline -ct)\nend\ncomplete -c media -f -a \"(__media_complete)\""
+}

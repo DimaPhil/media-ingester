@@ -743,4 +743,39 @@ describe('planning and aggregation', () => {
       aggregate(plan, { 0: first, 1: structuredClone(first) }, modelRequest).provenance,
     ).toEqual(first.provenance);
   });
+
+  it('emits structured lifecycle events without failing when the observer throws', async () => {
+    let now = 5_000;
+    const events: unknown[] = [];
+    const { sdk } = fixture({
+      clock: () => (now += 10),
+      onJobEvent: (event) => {
+        events.push(event);
+        if (event.type === 'claimed') throw new Error('observer boom');
+      },
+    });
+    const first = await sdk.submit('alice', request);
+    await sdk.runNext();
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'claimed', jobId: first.id, attempt: 1 }),
+        expect.objectContaining({ type: 'stage', jobId: first.id, stage: 'downloading' }),
+        expect.objectContaining({
+          type: 'completed',
+          jobId: first.id,
+          cached: false,
+          totalChunks: 2,
+        }),
+      ]),
+    );
+    // Second identical job completes from cache and emits cached: true.
+    events.length = 0;
+    const second = await sdk.submit('alice', request);
+    await sdk.runNext();
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'completed', jobId: second.id, cached: true }),
+      ]),
+    );
+  });
 });

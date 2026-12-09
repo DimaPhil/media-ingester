@@ -20,7 +20,7 @@ import { createApplication } from './application.js';
 import { drainAll, startMaintenance } from './background.js';
 import { loadConfig } from './config.js';
 import { createUploadStorage } from './upload-storage.js';
-import { jobFailureLog, operationalErrorLog } from './logging.js';
+import { jobEventLog, jobFailureLog, operationalErrorLog } from './logging.js';
 
 const config = loadConfig();
 const sql = postgres(config.DATABASE_URL, { max: 10 });
@@ -119,6 +119,9 @@ const sdk = new MediaSdk({
   chunkConcurrency: config.MEDIA_CHUNK_CONCURRENCY,
   onCleanupError: (error) => console.error(operationalErrorLog('workspace_cleanup_failed', error)),
   onProcessingError: (jobId, error, failure) => console.error(jobFailureLog(jobId, error, failure)),
+  onJobEvent: (event) => {
+    if (event.type === 'completed' || event.type === 'lease_lost') console.log(jobEventLog(event));
+  },
 });
 const authStore = new PostgresAuthStore(sql);
 const UPLOAD_BATCH = 32;
@@ -134,7 +137,7 @@ const application = createApplication({
   publicUrl: config.MEDIA_PUBLIC_URL,
   internalHosts: config.MEDIA_INTERNAL_HOSTS,
   ownerToken: config.MEDIA_OWNER_TOKEN,
-  logger: (error) => console.error(operationalErrorLog('request_failed', error)),
+  logger: (error, context) => console.error(operationalErrorLog('request_failed', error, context)),
 });
 const jobRetention = new PostgresJobRetention(sql, retention);
 const maintenance = startMaintenance({

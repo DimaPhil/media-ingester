@@ -1,7 +1,8 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { MediaError } from '@media-ingest/sdk';
 import { CommandError } from '../../../packages/adapters/src/command-error.js';
-import { errorFields, jobFailureLog, operationalErrorLog } from '../src/logging.js';
+import { errorFields, jobEventLog, jobFailureLog, operationalErrorLog } from '../src/logging.js';
 
 describe('job failure log', () => {
   it('writes one JSON line with the recorded failure and no foreign error text', () => {
@@ -107,5 +108,76 @@ describe('job failure log', () => {
     });
     expect(line).not.toContain('pw@db');
     expect(JSON.parse(operationalErrorLog('worker_failed', outage))).not.toHaveProperty('task');
+  });
+
+  it('never leaks arbitrary secret strings from foreign error messages or malformed codes', () => {
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[A-Za-z0-9]{10,32}$/).map((token) => `tok_${token}`),
+        fc.stringMatching(/^[a-z]{3,10}$/),
+        (secret, host) => {
+          const err = Object.assign(
+            new Error(`failed fetching https://user:${secret}@${host}.internal/private`),
+            { code: `secret_${secret}` },
+          );
+          const opLine = operationalErrorLog('request_failed', err);
+          const jobLine = jobFailureLog('job-9', err, {
+            code: 'processing_failed',
+            message: 'Media processing failed',
+            retryable: true,
+          });
+          expect(opLine).not.toContain(secret);
+          expect(opLine).not.toContain('\n');
+          expect(jobLine).not.toContain(secret);
+          expect(jobLine).not.toContain('\n');
+          expect(() => JSON.parse(opLine)).not.toThrow();
+          expect(() => JSON.parse(jobLine)).not.toThrow();
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+
+  it('formats job lifecycle events as structured single-line JSON with warn level on lease loss', () => {
+    const completed = JSON.parse(
+      jobEventLog({
+        type: 'completed',
+        jobId: 'job-1',
+        attempt: 1,
+        kind: 'transcription',
+        provider: 'openai',
+        durationMs: 420,
+        cached: false,
+        totalChunks: 2,
+      }),
+    );
+    expect(completed).toEqual({
+      level: 'info',
+      event: 'job_completed',
+      jobId: 'job-1',
+      attempt: 1,
+      kind: 'transcription',
+      provider: 'openai',
+      durationMs: 420,
+      cached: false,
+      totalChunks: 2,
+    });
+    const lost = JSON.parse(
+      jobEventLog({
+        type: 'lease_lost',
+        jobId: 'job-2',
+        attempt: 2,
+        stage: 'processing',
+        durationMs: 60_000,
+      }),
+    );
+    expect(lost).toEqual({
+      level: 'warn',
+      event: 'job_lease_lost',
+      jobId: 'job-2',
+      attempt: 2,
+      stage: 'processing',
+      durationMs: 60_000,
+    });
   });
 });

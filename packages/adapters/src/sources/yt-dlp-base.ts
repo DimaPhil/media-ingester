@@ -54,7 +54,7 @@ const ytDlpFailures: ReadonlyArray<[RegExp, string, string, string]> = [
  * Classifies a failed yt-dlp run from its exit and error lines. The output itself is never
  * copied into the error: it can contain the URL, titles or cookie paths.
  */
-export function ytDlpError(error: unknown, maxBytes?: number): unknown {
+function ytDlpError(error: unknown, maxBytes?: number): unknown {
   if (!(error instanceof CommandError)) return error;
   const { exitCode } = error;
   if (maxBytes !== undefined && oversized.test(`${error.stdout}\n${error.stderr}`))

@@ -1,15 +1,15 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import type {
-  AdapterContext,
-  Artifact,
-  Chunk,
-  LoudnessProfile,
-  MediaAdapter,
-  MediaChunkKind,
+import {
+  MediaError,
+  type AdapterContext,
+  type Artifact,
+  type Chunk,
+  type LoudnessProfile,
+  type MediaAdapter,
+  type MediaChunkKind,
 } from '@media-ingest/sdk';
-import { MediaError } from '@media-ingest/sdk';
 import { NodeFiles } from './files.js';
 import { runCommand } from './run-command.js';
 import { mediaInputPolicy, photoFrameMs, photoInput, unreadable } from './media-input.js';
