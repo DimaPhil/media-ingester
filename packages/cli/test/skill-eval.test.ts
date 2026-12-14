@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   articleSchema,
   contractDocument,
+  initialDefaults,
   jsonSchema,
   operations,
   RELEASE_VERSION,
@@ -95,10 +96,14 @@ describe('agent-artifact evals: SKILL.md examples and article-style-guide contra
           if (url.pathname === '/v1/uploads') {
             return Response.json({ source: { kind: 'upload', uri: 'u1' }, size: 21 });
           }
+          if (url.pathname === '/v1/methods') {
+            return Response.json({ defaults: initialDefaults, methods: [] });
+          }
           if (url.pathname === '/v1/jobs' && init?.method === 'POST') {
-            const parsed = JSON.parse(String(init.body)) as { request: unknown };
-            expect(operations.submit.input.safeParse(parsed).success).toBe(true);
-            return Response.json(fakeJob(parsed.request));
+            const { request } = operations.submit.input.parse(JSON.parse(String(init.body)));
+            return Response.json(
+              fakeJob({ ...request, provider: request.provider ?? initialDefaults[request.kind] }),
+            );
           }
           if (url.pathname === '/v1/jobs' && init?.method === 'GET') {
             return Response.json({ items: [fakeJob(undefined)] });

@@ -13,6 +13,7 @@ import {
   PostgresJobRepository,
 } from '../src/postgres.js';
 import { NodeFiles } from '../src/files.js';
+import { PostgresDefaults } from '../src/defaults.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
 import { PostgresJobRetention } from '../src/job-retention.js';
 import {
@@ -36,7 +37,6 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       id: randomUUID(),
       ownerId,
       idempotencyKey,
-      requestHash: 'request-a',
       status: 'queued',
       request: {
         kind: 'transcription',
@@ -58,13 +58,27 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     };
   }
   let unlock: (() => Promise<void>) | undefined;
+  it('shares a single set of defaults between service instances', async () => {
+    const store = new PostgresDefaults(sql);
+    await sql`DELETE FROM media_v1.processing_defaults`;
+    try {
+      const initial = await store.read();
+      expect(initial.transcription).toBe('local');
+      await store.save({ ...initial, transcription: 'codex' });
+      expect((await new PostgresDefaults(sql).read()).transcription).toBe('codex');
+      await store.save(initial);
+      expect(await store.read()).toEqual(initial);
+    } finally {
+      await sql`DELETE FROM media_v1.processing_defaults`;
+    }
+  });
   beforeAll(async () => {
     await verifyDisposableDatabase(sql, url!);
     verified = true;
     unlock = await lockDatabase(sql);
     // TEST_DATABASE_URL must point to a disposable database. Queue-wide claims require isolation.
     await Promise.all([applyMigrations(sql), applyMigrations(sql)]);
-    await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
+    await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
     workRoot = await mkdtemp(join(tmpdir(), 'media-retention-'));
   }, 600_000);
   afterAll(async () => {
@@ -89,7 +103,22 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       Array.from({ length: 5 }, () => repository.enqueue({ ...first, id: randomUUID() })),
     );
     expect(new Set(results.map((value) => value.id)).size).toBe(1);
-    await expect(repository.enqueue({ ...first, requestHash: 'request-b' })).rejects.toMatchObject({
+    expect(
+      (
+        await repository.enqueue({
+          ...first,
+          id: randomUUID(),
+          request: { ...first.request, source: { uri: first.request.source.uri, kind: 'http' } },
+        })
+      ).id,
+    ).toBe(results[0]!.id);
+    await expect(
+      repository.enqueue({
+        ...first,
+        id: randomUUID(),
+        request: { ...first.request, prompt: 'different' },
+      }),
+    ).rejects.toMatchObject({
       code: 'idempotency_conflict',
     });
     expect(await repository.get('different-owner', results[0]!.id)).toBeNull();
@@ -112,8 +141,12 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       detectedLanguage: 'en',
     };
     await repository.enqueue(legacy);
+    await sql`DROP TABLE media_v1.job_chunks`;
+    await sql`ALTER TABLE media_v1.jobs DROP CONSTRAINT job_document`;
     const completed = {
       ...legacy,
+      requestHash: 'old',
+      chunks: { 0: result },
       status: 'completed',
       result,
       sourceFingerprint: 'legacy-content',
@@ -123,8 +156,12 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     // Exercise the real upgrade from migration 002 in this verified disposable database.
     await sql`DROP TABLE media_v1.processed_media`;
     await sql`ALTER TABLE media_v1.jobs DROP COLUMN expires_at`;
-    await sql`DELETE FROM media_v1.migrations WHERE version=3`;
+    await sql`DELETE FROM media_v1.migrations WHERE version IN (3,4,6)`;
     await applyMigrations(sql);
+    expect(
+      await sql`SELECT output_text FROM media_v1.job_chunks WHERE job_id=${legacy.id}`,
+    ).toMatchObject([{ output_text: result.text }]);
+    expect(await sql`SELECT id FROM media_v1.jobs WHERE data ? 'requestHash'`).toHaveLength(0);
     expect(await repository.getResult(legacy.ownerId, legacy.id)).toMatchObject({
       mediaId: 'legacy-content',
       media: null,
@@ -134,6 +171,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       FROM media_v1.jobs WHERE id=${legacy.id}`;
     expect(row?.expired).toBe(true);
     await sql`DELETE FROM media_v1.jobs WHERE id=${legacy.id}`;
+    expect(
+      await sql`SELECT job_id FROM media_v1.job_chunks WHERE job_id=${legacy.id}`,
+    ).toHaveLength(0);
     expect(await repository.getResult(legacy.ownerId, legacy.id)).not.toBeNull();
   });
 

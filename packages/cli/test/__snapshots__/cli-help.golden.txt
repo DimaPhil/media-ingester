@@ -7,6 +7,8 @@ Options:
   -h, --help                     display help for command
 
 Commands:
+  methods [options]              List processing providers, billing,
+                                 configuration and defaults
   submit [options]               Queue transcription, media understanding or an
                                  article with video frames
   get [options] [id]             Read job status and result

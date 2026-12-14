@@ -66,6 +66,15 @@ export function assertChunkPlanInvariants(
  * memory and PostgreSQL repositories.
  */
 export function assertJobRecordInvariants(job: JobRecord): void {
+  assertJobHeaderInvariants(job);
+  if (job.plan !== null)
+    invariant(
+      job.completedChunks === Object.keys(job.chunks).length,
+      `Job ${job.id} completedChunks ${job.completedChunks} disagrees with stored chunks`,
+    );
+}
+
+export function assertJobHeaderInvariants(job: Omit<JobRecord, 'chunks'>): void {
   const hasLease =
     job.leaseToken !== null && job.leaseExpiresAt !== null && Number.isFinite(job.leaseExpiresAt);
   const noLease = job.leaseToken === null && job.leaseExpiresAt === null;
@@ -95,10 +104,6 @@ export function assertJobRecordInvariants(job: JobRecord): void {
     invariant(
       job.totalChunks === job.plan.length,
       `Job ${job.id} totalChunks ${job.totalChunks} disagrees with plan length ${job.plan.length}`,
-    );
-    invariant(
-      job.completedChunks === Object.keys(job.chunks).length,
-      `Job ${job.id} completedChunks ${job.completedChunks} disagrees with stored chunks`,
     );
     if (job.plan.length > 0) assertChunkPlanInvariants(job.plan);
   }

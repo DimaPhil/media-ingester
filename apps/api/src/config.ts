@@ -74,6 +74,10 @@ const schema = z.object({
     .default(10 * 60_000),
   OPENAI_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
+  MEDIA_ALLOW_METERED_PROVIDERS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   MEDIA_GEMINI_YOUTUBE_URLS: z
     .enum(['true', 'false'])
     .default('true')

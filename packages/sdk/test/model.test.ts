@@ -16,7 +16,7 @@ interface ModelJob {
   id: string;
   ownerId: string;
   idempotencyKey?: string;
-  requestHash: string;
+  prompt: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
   stage: string;
   attempt: number;
@@ -72,19 +72,13 @@ function isLeaseLive(job: ModelJob | undefined, token: string, now: number): job
   );
 }
 
-function makeJob(
-  ownerId: string,
-  now: number,
-  requestHash: string,
-  idempotencyKey?: string,
-): JobRecord {
+function makeJob(ownerId: string, now: number, prompt: string, idempotencyKey?: string): JobRecord {
   const iso = new Date(now).toISOString();
   return {
     id: randomUUID(),
     ownerId,
     ...(idempotencyKey ? { idempotencyKey } : {}),
-    requestHash,
-    request: sampleRequest,
+    request: { ...sampleRequest, prompt },
     status: 'queued',
     stage: 'queued',
     createdAt: iso,
@@ -106,16 +100,16 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
   constructor(
     readonly ownerIndex: number,
     readonly key: string | undefined,
-    readonly requestHash: string,
+    readonly prompt: string,
   ) {}
   check = () => true;
   async run(model: RepoModel, real: MemoryJobRepository) {
     const ownerId = model.owners[this.ownerIndex]!;
-    const job = makeJob(ownerId, model.now, this.requestHash, this.key);
+    const job = makeJob(ownerId, model.now, this.prompt, this.key);
     const prior = this.key
       ? [...model.jobs.values()].find((j) => j.ownerId === ownerId && j.idempotencyKey === this.key)
       : undefined;
-    if (prior && prior.requestHash !== this.requestHash) {
+    if (prior && prior.prompt !== this.prompt) {
       await expect(real.enqueue(job)).rejects.toMatchObject({ code: 'idempotency_conflict' });
       return;
     }
@@ -129,7 +123,7 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
       id: job.id,
       ownerId,
       ...(this.key ? { idempotencyKey: this.key } : {}),
-      requestHash: this.requestHash,
+      prompt: this.prompt,
       status: 'queued',
       stage: 'queued',
       attempt: 0,
@@ -144,7 +138,7 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
     });
   }
   toString = () =>
-    `enqueue(owner=${this.ownerIndex}, key=${this.key ?? 'none'}, hash=${this.requestHash})`;
+    `enqueue(owner=${this.ownerIndex}, key=${this.key ?? 'none'}, prompt=${this.prompt})`;
 }
 
 class AdvanceClockCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> {

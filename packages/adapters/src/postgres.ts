@@ -11,6 +11,7 @@ import type {
   HistoryPage,
 } from '@media-ingest/contracts';
 import {
+  assertJobHeaderInvariants,
   assertJobRecordInvariants,
   jobSnapshot,
   LeaseLostError,
@@ -33,9 +34,38 @@ export { applyMigrations, LATEST_MIGRATION_VERSION } from './migrations.js';
 export { PostgresAuthStore } from './postgres-auth-store.js';
 
 type Db = Sql | TransactionSql;
-type JobRow = { data: JobRecord };
-function data(rows: JobRow[]): JobRecord | null {
+type Header = Omit<JobRecord, 'chunks'>;
+type JobRow = { data: Header };
+function data(rows: JobRow[]): Header | null {
   return rows[0]?.data ?? null;
+}
+
+async function hydrate(sql: Db, header: Header): Promise<JobRecord> {
+  const job: JobRecord = { ...header, chunks: {} };
+  if (header.completedChunks) {
+    const rows = await sql<{ chunk_index: number; output: ChunkOutput }[]>`
+      SELECT chunk_index, jsonb_build_object('text',output_text,'detectedLanguage',detected_language,
+        'segments',segments,'timeRanges',time_ranges) || CASE WHEN provenance IS NULL THEN '{}'::jsonb
+        ELSE jsonb_build_object('provenance',provenance) END AS output
+      FROM media_v1.job_chunks WHERE job_id=${header.id}`;
+    for (const row of rows) job.chunks[row.chunk_index] = row.output;
+  }
+  assertJobRecordInvariants(job);
+  return job;
+}
+
+async function putChunk(sql: Db, id: string, index: number, output: ChunkOutput) {
+  const json = (value: unknown) => sql.json(JSON.parse(JSON.stringify(value)));
+  const inserted = await sql`INSERT INTO media_v1.job_chunks
+    (job_id,chunk_index,output_text,detected_language,segments,time_ranges,provenance)
+    VALUES (${id},${index},${output.text},${output.detectedLanguage},${json(output.segments)},
+      ${json(output.timeRanges)},${output.provenance ? json(output.provenance) : null})
+    ON CONFLICT (job_id,chunk_index) DO NOTHING`;
+  if (inserted.count) return true;
+  await sql`UPDATE media_v1.job_chunks SET output_text=${output.text}, detected_language=${output.detectedLanguage},
+    segments=${json(output.segments)}, time_ranges=${json(output.timeRanges)},
+    provenance=${output.provenance ? json(output.provenance) : null} WHERE job_id=${id} AND chunk_index=${index}`;
+  return false;
 }
 
 /**
@@ -43,7 +73,7 @@ function data(rows: JobRow[]): JobRecord | null {
  * the column is the current lease expiry.
  */
 function snapshotColumn(sql: Db) {
-  return sql`(data - 'chunks' - 'plan' - 'finalization')
+  return sql`(data - 'plan' - 'plannedMedia' - 'finalization')
     || jsonb_build_object('leaseExpiresAt', lease_expires_at) AS data`;
 }
 
@@ -61,10 +91,10 @@ async function readClock(sql: Db, clock?: () => number): Promise<number> {
 
 async function writeJob(
   sql: Db,
-  job: JobRecord,
+  job: Header,
   fence?: { token: string; clock?: () => number },
 ): Promise<void> {
-  assertJobRecordInvariants(job);
+  assertJobHeaderInvariants(job);
   const guard = fence
     ? sql`AND lease_token=${fence.token} AND lease_expires_at > ${clockExpression(sql, fence.clock)}`
     : sql``;
@@ -87,11 +117,13 @@ export class PostgresJobRepository implements JobRepository {
 
   async enqueue(job: JobRecord): Promise<JobRecord> {
     assertJobRecordInvariants(job);
+    const { chunks, ...header } = job;
+    const document = JSON.parse(JSON.stringify(header));
     return this.sql.begin(async (transaction) => {
       const inserted = await transaction<JobRow[]>`INSERT INTO media_v1.jobs
         (id, owner_id, idempotency_key, status, lease_token, lease_expires_at, created_at, data)
         VALUES (${job.id}, ${job.ownerId}, ${job.idempotencyKey ?? null}, ${job.status},
-          ${job.leaseToken}, ${job.leaseExpiresAt}, ${job.createdAt}, ${transaction.json(JSON.parse(JSON.stringify(job)))})
+          ${job.leaseToken}, ${job.leaseExpiresAt}, ${job.createdAt}, ${transaction.json(document)})
         ON CONFLICT (owner_id, idempotency_key) DO NOTHING RETURNING data`;
       const accepted =
         data(inserted) ??
@@ -99,14 +131,22 @@ export class PostgresJobRepository implements JobRepository {
           await transaction<JobRow[]>`SELECT data FROM media_v1.jobs
           WHERE owner_id=${job.ownerId} AND idempotency_key=${job.idempotencyKey ?? null} FOR SHARE`,
         );
-      if (!accepted || accepted.requestHash !== job.requestHash) {
+      if (
+        !accepted ||
+        (!inserted.length && !isDeepStrictEqual(accepted.request, document.request))
+      ) {
         throw new MediaError(
           'idempotency_conflict',
           'Idempotency key was already used with a different request',
         );
       }
       await this.uploads?.submitted(transaction, accepted, inserted.length > 0);
-      return accepted;
+      if (inserted.length) {
+        for (const [index, output] of Object.entries(chunks))
+          await putChunk(transaction, job.id, Number(index), output);
+        return { ...accepted, chunks };
+      }
+      return hydrate(transaction, accepted);
     });
   }
 
@@ -140,7 +180,7 @@ export class PostgresJobRepository implements JobRepository {
 
   async claim(_now: number, leaseMs: number): Promise<Lease | null> {
     return this.sql.begin(async (transaction) => {
-      const [row] = await transaction<{ data: JobRecord; status: JobRecord['status'] }[]>`
+      const [row] = await transaction<{ data: Header; status: JobRecord['status'] }[]>`
         SELECT data, status FROM media_v1.jobs
         WHERE status='queued' OR (status='running' AND lease_expires_at <= ${clockExpression(transaction, this.clock)})
         ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`;
@@ -160,7 +200,7 @@ export class PostgresJobRepository implements JobRepository {
         error: null,
       });
       await writeJob(transaction, job);
-      return { job, token };
+      return { job: await hydrate(transaction, job), token };
     });
   }
 
@@ -234,7 +274,7 @@ export class PostgresJobRepository implements JobRepository {
   private async fenced(
     id: string,
     token: string,
-    update: (job: JobRecord, now: number, transaction: TransactionSql) => void | Promise<void>,
+    update: (job: Header, now: number, transaction: TransactionSql) => void | Promise<void>,
   ): Promise<void> {
     await this.sql.begin(async (transaction) => {
       const [row] = await transaction<(JobRow & { lease_expires_at: string | null })[]>`
@@ -252,7 +292,6 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
-  /** Renews only the lease column; the document, with its chunk outputs, is not rewritten. */
   async heartbeat(id: string, token: string, _now: number, leaseMs: number): Promise<void> {
     await this.sql.begin(async (transaction) => {
       const [row] = await transaction<{ lease_expires_at: string }[]>`
@@ -278,6 +317,7 @@ export class PostgresJobRepository implements JobRepository {
     plan: Chunk[],
     sourceFingerprint: string,
     _now: number,
+    media?: ProcessedMediaDetails,
   ): Promise<void> {
     await this.fenced(id, token, (job) => {
       if (job.sourceFingerprint !== null && job.sourceFingerprint !== sourceFingerprint) {
@@ -288,6 +328,7 @@ export class PostgresJobRepository implements JobRepository {
       }
       if (job.plan === null) job.interruptedAttempts = 0;
       job.plan = plan;
+      if (media) job.plannedMedia = media;
       job.sourceFingerprint = sourceFingerprint;
       job.totalChunks = plan.length;
       job.stage = 'processing';
@@ -301,12 +342,13 @@ export class PostgresJobRepository implements JobRepository {
     output: ChunkOutput,
     _now: number,
   ): Promise<void> {
-    await this.fenced(id, token, (job) => {
+    await this.fenced(id, token, async (job, _time, transaction) => {
       if (!job.plan?.some((chunk) => chunk.index === index))
         throw new MediaError('invalid_chunk', 'Chunk is absent from the saved plan');
-      if (!job.chunks[String(index)]) job.interruptedAttempts = 0;
-      job.chunks[String(index)] = output;
-      job.completedChunks = Object.keys(job.chunks).length;
+      if (await putChunk(transaction, id, index, output)) {
+        job.interruptedAttempts = 0;
+        job.completedChunks++;
+      }
     });
   }
 
@@ -330,7 +372,7 @@ export class PostgresJobRepository implements JobRepository {
     media?: ProcessedMediaDetails,
   ): Promise<void> {
     await this.fenced(id, token, async (job, now, transaction) => {
-      if (!job.plan || job.plan.length !== Object.keys(job.chunks).length)
+      if (!job.plan || job.plan.length !== job.completedChunks)
         throw new MediaError('incomplete_job', 'Cannot complete a job with missing chunks');
       const record = makeProcessedMedia(job, result, now, media);
       await transaction`INSERT INTO media_v1.processed_media

@@ -5,10 +5,10 @@ import {
   type ProcessedMediaDetails,
   type ProcessedMediaSummary,
 } from '@media-ingest/contracts';
-import type { JobRecord } from './ports.js';
+import type { JobSnapshot } from './ports.js';
 
 export function makeProcessedMedia(
-  job: JobRecord,
+  job: JobSnapshot,
   result: JobResult,
   now: number,
   media?: ProcessedMediaDetails,

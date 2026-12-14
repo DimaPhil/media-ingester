@@ -62,13 +62,16 @@ describe('source network policies', () => {
   it('limits streamed bytes without buffering the whole source', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stream-'));
     try {
-      await saveStream(
+      const saved = await saveStream(
         Readable.from([Buffer.from('123'), Buffer.from('45')]),
         join(root, 'good'),
         5,
         new AbortController().signal,
       );
       expect(await readFile(join(root, 'good'), 'utf8')).toBe('12345');
+      expect(saved.fingerprint).toBe(
+        '5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5',
+      );
       await expect(
         saveStream(
           Readable.from([Buffer.from('123456')]),

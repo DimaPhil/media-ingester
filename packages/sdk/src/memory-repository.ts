@@ -35,7 +35,12 @@ export class MemoryJobRepository implements JobRepository {
         (value) => value.ownerId === job.ownerId && value.idempotencyKey === job.idempotencyKey,
       );
       if (prior) {
-        if (prior.requestHash !== job.requestHash)
+        if (
+          !isDeepStrictEqual(
+            JSON.parse(JSON.stringify(prior.request)),
+            JSON.parse(JSON.stringify(job.request)),
+          )
+        )
           throw new MediaError(
             'idempotency_conflict',
             'Idempotency key was already used for a different request',
@@ -185,6 +190,7 @@ export class MemoryJobRepository implements JobRepository {
     plan: Chunk[],
     sourceFingerprint: string,
     now: number,
+    media?: ProcessedMediaDetails,
   ): Promise<void> {
     const job = this.fenced(id, token, now);
     if (job.sourceFingerprint !== null && job.sourceFingerprint !== sourceFingerprint)
@@ -196,6 +202,7 @@ export class MemoryJobRepository implements JobRepository {
       throw new MediaError('plan_changed', 'Chunk plan changed since it was saved');
     if (job.plan === null) job.interruptedAttempts = 0;
     job.plan = structuredClone(plan);
+    if (media) job.plannedMedia = structuredClone(media);
     job.sourceFingerprint = sourceFingerprint;
     job.totalChunks = plan.length;
     job.stage = 'processing';

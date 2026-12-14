@@ -4,6 +4,7 @@ import {
   resultSchema,
   type ArticleRequest,
   type ChunkedRequest,
+  type ProcessedMediaDetails,
   type ResolvedSource,
 } from '@media-ingest/contracts';
 import { ARTICLE_MAX_VIDEO_HEIGHT, articleText } from './article.js';
@@ -102,7 +103,7 @@ interface Prepared {
   inspection: MediaInspection;
   loudness?: LoudnessProfile;
   sizeBytes?: number;
-  run(chunk: Chunk): Promise<ChunkOutput>;
+  run(chunk: Chunk, stop: () => boolean): Promise<ChunkOutput>;
 }
 
 /** A retry may only continue saved work on the bytes that work was made from. */
@@ -225,6 +226,7 @@ export class JobWorker {
     }, this.heartbeatMs);
     timer.unref?.();
     try {
+      this.options.provider.assertConfigured?.(job.request);
       await this.process(lease, context, abort, progress, claimedAt);
     } catch (error) {
       if (error instanceof LeaseLostError) leaseLost = true;
@@ -378,6 +380,24 @@ export class JobWorker {
         if (error instanceof LeaseLostError) throw error;
       }
     };
+    if (
+      job.request.kind !== 'article' &&
+      job.plannedMedia &&
+      job.plan?.length &&
+      job.plan.every((chunk) => job.chunks[chunk.index])
+    ) {
+      return this.finishChunks(
+        lease,
+        job.request,
+        job.plan,
+        job.plannedMedia,
+        context,
+        abort,
+        enter,
+        progress,
+        claimedAt,
+      );
+    }
     const source = await this.retrying(
       () => this.options.sources.resolve(job.request.source, context),
       abort.signal,
@@ -411,8 +431,13 @@ export class JobWorker {
     if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
       throw new MediaError('source_changed', 'Source duration changed since the saved plan');
     progress.stage = 'processing';
+    const media = {
+      source,
+      inspection,
+      ...(prepared.sizeBytes === undefined ? {} : { sizeBytes: prepared.sizeBytes }),
+    };
     await this.persist(
-      () => this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now()),
+      () => this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now(), media),
       abort.signal,
     );
     let cursor = 0;
@@ -427,11 +452,7 @@ export class JobWorker {
         if (!chunk) break;
         let validated: ChunkOutput;
         try {
-          const output = await this.retrying(
-            () => prepared.run(chunk),
-            abort.signal,
-            () => failure !== undefined,
-          );
+          const output = await prepared.run(chunk, () => failure !== undefined);
           validated = validateChunk(output, request, chunk);
         } catch (error) {
           if (error && typeof error === 'object' && !progress.chunkErrors.has(error))
@@ -456,6 +477,31 @@ export class JobWorker {
     await Promise.all(runners.map((runner) => runner.catch((error) => abort.abort(error))));
     abort.signal.throwIfAborted();
     if (failure) throw failure.error;
+    return this.finishChunks(
+      lease,
+      request,
+      plan,
+      media,
+      context,
+      abort,
+      enter,
+      progress,
+      claimedAt,
+    );
+  }
+
+  private async finishChunks(
+    lease: Lease,
+    request: ChunkedRequest,
+    plan: Chunk[],
+    media: ProcessedMediaDetails,
+    context: AdapterContext,
+    abort: AbortController,
+    enter: (stage: RunningStage) => Promise<void>,
+    progress: Progress,
+    claimedAt: number,
+  ) {
+    const { job, token } = lease;
     const result = aggregate(plan, job.chunks, request);
     const finalization: Finalization = { ...job.finalization };
     const checkpoint = async () => {
@@ -478,7 +524,7 @@ export class JobWorker {
               ),
           },
           synthesisParts(plan, job.chunks),
-          inspection.durationMs,
+          media.inspection.durationMs,
           request,
           context,
         );
@@ -505,12 +551,7 @@ export class JobWorker {
       );
     abort.signal.throwIfAborted();
     await this.terminal(
-      () =>
-        this.repository.complete(job.id, token, resultSchema.parse(result), this.now(), {
-          source,
-          inspection,
-          ...(prepared.sizeBytes === undefined ? {} : { sizeBytes: prepared.sizeBytes }),
-        }),
+      () => this.repository.complete(job.id, token, resultSchema.parse(result), this.now(), media),
       progress,
       abort.signal,
     );
@@ -599,7 +640,12 @@ export class JobWorker {
       fingerprint,
       inspection: { durationMs: remote.durationMs, hasAudio: true, hasVideo: true },
       ...(job.plan ? {} : { loudness: NO_PAUSES }),
-      run: (chunk) => provider.processRemote!(remote, chunk, request, context),
+      run: (chunk, stop) =>
+        this.retrying(
+          () => provider.processRemote!(remote, chunk, request, context),
+          context.signal,
+          stop,
+        ),
     };
   }
 
@@ -656,14 +702,20 @@ export class JobWorker {
       inspection,
       ...(loudness ? { loudness } : {}),
       ...(artifact.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
-      run: async (chunk) => {
-        const media = await this.options.media.chunk(artifact, chunk, inputFormat, context);
+      run: async (chunk, stop) => {
+        let media: Artifact | undefined;
         try {
-          abort.signal.throwIfAborted();
-          return await this.options.provider.process(media, request, context);
+          return await this.retrying(
+            async () => {
+              media ??= await this.options.media.chunk(artifact, chunk, inputFormat, context);
+              abort.signal.throwIfAborted();
+              return this.options.provider.process(media, request, context);
+            },
+            abort.signal,
+            stop,
+          );
         } finally {
-          // A chunk file is never read again once its call ends; the source copy stays.
-          await this.options.media.release?.(media, context).catch(() => undefined);
+          if (media) await this.options.media.release?.(media, context).catch(() => undefined);
         }
       },
     };

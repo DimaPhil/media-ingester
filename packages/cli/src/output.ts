@@ -176,8 +176,9 @@ export function describeCliError(
 
 /** Examples shown after each command's options; JSON samples are checked against the catalog. */
 export const commandExamples: Record<string, string[]> = {
+  methods: ['media methods'],
   submit: [
-    `media submit --input '{"request":{"kind":"transcription","source":{"kind":"http","uri":"https://example.com/audio.mp3"},"provider":"openai"},"idempotencyKey":"meeting-1"}'`,
+    `media submit --input '{"request":{"kind":"transcription","source":{"kind":"http","uri":"https://example.com/audio.mp3"}},"idempotencyKey":"meeting-1"}'`,
     'media submit --file request.json',
   ],
   get: [
@@ -199,8 +200,8 @@ export const commandExamples: Record<string, string[]> = {
   ],
   info: ['media info'],
   transcribe: [
-    'media transcribe ./recording.mp3 --provider openai',
-    'media transcribe https://youtu.be/abc --provider google-gemini --input-language ru',
+    'media transcribe ./recording.mp3 --provider local',
+    'media transcribe https://youtu.be/abc --input-language ru',
     'media transcribe ./meeting.wav --provider codex --idempotency-key meeting-1',
   ],
   understand: [

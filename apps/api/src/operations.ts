@@ -20,7 +20,10 @@ export const contractHash = createHash('sha256')
   .digest('hex');
 
 export interface OperationDependencies {
-  sdk: Pick<MediaSdk, 'submit' | 'get' | 'list' | 'retry' | 'history' | 'getResult'>;
+  sdk: Pick<
+    MediaSdk,
+    'methods' | 'updateDefaults' | 'submit' | 'get' | 'list' | 'retry' | 'history' | 'getResult'
+  >;
   sources: SourceAdapter;
   media: Pick<MediaAdapter, 'cleanup'>;
   files: {
@@ -74,6 +77,10 @@ export function createDispatcher(options: OperationDependencies) {
       throw new MediaError('forbidden', 'Required scope was not granted');
     let output: unknown;
     switch (id) {
+      case 'methods':
+        operations.methods.input.parse(input);
+        output = await options.sdk.methods();
+        break;
       case 'submit': {
         const value = operations.submit.input.parse(input);
         output = await options.sdk.submit(ownerId, value.request, value.idempotencyKey);

@@ -34,7 +34,6 @@ function baseJobRecord(overrides: Partial<JobRecord> = {}): JobRecord {
   return {
     id: randomUUID(),
     ownerId: 'alice',
-    requestHash: 'hash-1',
     request: {
       kind: 'transcription',
       provider: 'openai',

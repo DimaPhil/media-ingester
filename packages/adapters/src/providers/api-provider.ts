@@ -1,3 +1,4 @@
+import type { ProviderCheck } from '@media-ingest/sdk';
 import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import { assertSelectedProvider } from './shared.js';
 import {
@@ -33,7 +34,7 @@ export abstract class ApiProvider implements ProviderAdapter {
   protected abstract missingSetting(): string | undefined;
 
   /** Fails before any work when this provider, or a requested translation route, is unusable. */
-  assertConfigured(request: MediaRequest): void {
+  assertConfigured(request: ProviderCheck): void {
     const setting =
       this.missingSetting() ??
       (request.kind !== 'article' && request.targetLanguage

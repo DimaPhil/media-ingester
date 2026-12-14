@@ -41,6 +41,7 @@ function fixture(overrides: Partial<SdkOptions> = {}, repository = new MemoryJob
   const media = {
     inspect: vi.fn(async () => ({ durationMs: 2000, hasAudio: true, hasVideo: true })),
     chunk: vi.fn(async () => ({ uri: 'chunk', fileName: 'chunk', fingerprint: 'c1' })),
+    release: vi.fn(async () => {}),
     cleanup: vi.fn(async () => {}),
   };
   const provider = {
@@ -68,12 +69,14 @@ afterEach(() => {
 
 describe('in-worker retries of transient failures', () => {
   it('retries a transient chunk failure in place and completes', async () => {
-    const { sdk, provider } = fixture();
+    const { sdk, provider, media } = fixture();
     provider.process.mockRejectedValueOnce(unavailable());
     const job = await sdk.submit('alice', request);
     await sdk.runNext();
     expect((await sdk.get('alice', job.id)).status).toBe('completed');
     expect(provider.process).toHaveBeenCalledTimes(3);
+    expect(media.chunk).toHaveBeenCalledTimes(2);
+    expect(media.release).toHaveBeenCalledTimes(2);
   });
 
   it('fails retryable with the transient cause once the call budget is spent', async () => {
@@ -406,7 +409,7 @@ describe('bounded, checkpointed translation', () => {
   ).join(' ');
 
   it('translates long text piece by piece and resumes from saved pieces on retry', async () => {
-    const { sdk, provider, repository } = fixture();
+    const { sdk, provider, repository, sources: inputs } = fixture();
     provider.process.mockResolvedValue({ ...output, text: long, segments: [] });
     provider.translate
       .mockImplementationOnce(async (text: string) => `en(${text.length})`)
@@ -424,6 +427,8 @@ describe('bounded, checkpointed translation', () => {
     const done = await sdk.get('alice', job.id);
     expect(done.status).toBe('completed');
     const sources = provider.translate.mock.calls.map((call) => call[0]);
+    expect(inputs.resolve).toHaveBeenCalledOnce();
+    expect(inputs.materialize).toHaveBeenCalledOnce();
     expect(sources.length).toBeGreaterThanOrEqual(4);
     for (const text of sources) expect(text.length).toBeLessThanOrEqual(TRANSLATION_PIECE_CHARS);
     // The first piece was not translated again; the retry started at the failed piece.

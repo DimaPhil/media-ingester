@@ -109,7 +109,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
   afterAll(async () => {
     if (!verified) return sql.end();
     try {
-      await sql`TRUNCATE media_v1.jobs, media_v1.processed_media`;
+      await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`;
     } finally {
       await unlock?.();
       await sql.end();
@@ -193,7 +193,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
 
     await fc.assert(
       fc.asyncProperty(fc.array(stepArb, { minLength: 5, maxLength: 25 }), async (steps) => {
-        await sql`TRUNCATE media_v1.jobs, media_v1.processed_media`;
+        await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`;
         const state: DiffState = {
           now: 50_000,
           ownerPrefix: `diff-${randomUUID().slice(0, 8)}`,
@@ -231,8 +231,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
                 id,
                 ownerId,
                 ...(step.key ? { idempotencyKey: step.key } : {}),
-                requestHash: step.hash,
-                request: sampleRequest,
+                request: { ...sampleRequest, prompt: step.hash },
                 status: 'queued',
                 stage: 'queued',
                 createdAt: iso,

@@ -14,6 +14,18 @@ let nextBefore: string | null;
 let infoStatus: number;
 let retryStatus: number;
 const fetcher = vi.fn();
+const defaults = { transcription: 'local', understanding: 'codex', article: 'claude-code' };
+const methods = [
+  { kind: 'transcription', provider: 'local', billing: 'local', configured: true },
+  { kind: 'transcription', provider: 'openai', billing: 'metered', configured: false },
+  { kind: 'understanding', provider: 'codex', billing: 'subscription', configured: true },
+  { kind: 'understanding', provider: 'google-gemini', billing: 'metered', configured: true },
+  { kind: 'article', provider: 'claude-code', billing: 'subscription', configured: true },
+];
+
+function methodSelect(kind: string) {
+  return document.querySelector<HTMLSelectElement>(`select[name="${kind}"]`)!;
+}
 
 function summary(value: ProcessedMedia): ProcessedMediaSummary {
   const { result, ...rest } = value;
@@ -42,7 +54,7 @@ async function openResult() {
 beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers();
-  document.body.innerHTML = adminPage().split('<body>')[1]!.split('</body>')[0]!;
+  document.body.innerHTML = adminPage().split('<body>')[1]!.split('<script type="module"')[0]!;
   infoStatus = 200;
   retryStatus = 200;
   nextBefore = null;
@@ -99,6 +111,9 @@ beforeEach(async () => {
     expect(init.redirect).toBe('error');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer ' + token);
     const url = new URL(path, 'http://localhost');
+    if (url.pathname === '/v1/methods') return Response.json({ defaults, methods });
+    if (url.pathname === '/admin/settings')
+      return Response.json({ defaults: JSON.parse(String(init.body)), methods });
     if (url.pathname === '/v1/info')
       return Response.json({ version: '1.1.0' }, { status: infoStatus });
     if (url.pathname === '/v1/jobs') {
@@ -129,6 +144,92 @@ afterEach(() => {
 });
 
 describe('admin workspace', () => {
+  it('allows changing one default while another remains unavailable', async () => {
+    await signIn();
+    methodSelect('article').options[0]!.disabled = true;
+    const analysis = methodSelect('understanding');
+    analysis.value = 'google-gemini';
+    analysis.dispatchEvent(new Event('change', { bubbles: true }));
+    button('Save defaults').click();
+    await vi.waitFor(() => expect(element('settings-status').textContent).toContain('saved'));
+  });
+  it('labels billing, preserves selections during polling and saves only configured methods', async () => {
+    await signIn();
+    const transcript = methodSelect('transcription');
+    const analysis = methodSelect('understanding');
+    expect(transcript.value).toBe('local');
+    expect(analysis.value).toBe('codex');
+    expect(methodSelect('article').value).toBe('claude-code');
+    expect(transcript.options[0]?.textContent).toContain('· local');
+    expect(transcript.options[1]?.disabled).toBe(true);
+    expect(transcript.options[1]?.textContent).toBe('[Metered API] openai · not configured');
+    expect(analysis.options[0]?.textContent).toContain('subscription');
+    expect(analysis.options[1]?.textContent).toBe('[Metered API] google-gemini');
+    transcript.value = 'openai';
+    element('settings-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(button('Save defaults').disabled).toBe(true);
+    transcript.value = 'local';
+    analysis.value = 'google-gemini';
+    analysis.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(methodSelect('understanding')).toBe(analysis);
+    expect(fetcher.mock.calls.some(([path]) => path === '/admin/settings')).toBe(false);
+    button('Save defaults').click();
+    expect(analysis.disabled).toBe(true);
+    await vi.waitFor(() => expect(element('settings-status').textContent).toContain('saved'));
+    expect(fetcher).toHaveBeenCalledWith(
+      '/admin/settings',
+      expect.objectContaining({
+        method: 'PUT',
+        headers: expect.objectContaining({
+          'x-media-contract': expect.stringMatching(/^[a-f0-9]{64}$/),
+        }),
+        body: JSON.stringify({ ...defaults, understanding: 'google-gemini' }),
+      }),
+    );
+    expect(methodSelect('understanding').value).toBe('google-gemini');
+  });
+
+  it('keeps edits on a failed save and reloads authoritative defaults', async () => {
+    await signIn();
+    methodSelect('understanding').value = 'google-gemini';
+    fetcher.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    button('Save defaults').click();
+    await vi.waitFor(() =>
+      expect(element('settings-status').textContent).toContain('Could not save'),
+    );
+    expect(element('settings-status').textContent).toContain('permission');
+    expect(methodSelect('understanding').value).toBe('google-gemini');
+    expect(button('Save defaults').disabled).toBe(false);
+    button('Reload defaults').click();
+    await vi.waitFor(() => expect(methodSelect('understanding').value).toBe('codex'));
+    expect(element('settings-status').textContent).toBe('');
+  });
+
+  it('discards an outstanding settings save across sign-out and reconnect', async () => {
+    await signIn();
+    let resolve!: (response: Response) => void;
+    fetcher.mockImplementationOnce(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    );
+    button('Save defaults').click();
+    element('sign-out').click();
+    expect(element('methods').children).toHaveLength(0);
+    expect(element('settings-status').textContent).toBe('');
+    await signIn();
+    resolve(Response.json({ defaults: { ...defaults, understanding: 'google-gemini' }, methods }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(methodSelect('understanding').value).toBe('codex');
+    expect(button('Save defaults').disabled).toBe(false);
+    fetcher.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+    button('Save defaults').click();
+    await vi.waitFor(() => expect(element('workspace').hidden).toBe(true));
+    expect(element('methods').children).toHaveLength(0);
+  });
+
   it('waits for login, keeps credentials in memory and displays active work and history', async () => {
     const storage = vi.spyOn(Storage.prototype, 'setItem');
     expect(fetcher).not.toHaveBeenCalled();

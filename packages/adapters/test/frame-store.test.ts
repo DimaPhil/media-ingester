@@ -93,9 +93,9 @@ describe.skipIf(!url)('article frame store', () => {
     // The same picture also belongs to the retained job, so its file must survive the orphan.
     await store.put(owner, retained, frame('orphan'));
     await sql`INSERT INTO media_v1.processed_media (id, owner_id, media_id, completed_at, data)
-      VALUES (${retained}, ${owner}, 'media', clock_timestamp(), '{}'::jsonb)`;
+      VALUES (${retained}, ${owner}, 'media', clock_timestamp(), '{"result":{}}'::jsonb)`;
     await sql`INSERT INTO media_v1.jobs (id, owner_id, status, created_at, data)
-      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), '{}'::jsonb)`;
+      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), '{"request":{}}'::jsonb)`;
     for (const job of [retained, active, orphan]) await age(job, 31);
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.orphan)).toBe(true);

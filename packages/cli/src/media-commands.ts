@@ -5,7 +5,7 @@ import type { MediaClient } from '@media-ingest/client';
 import {
   MAX_INLINE_MEDIA_BYTES,
   operations,
-  requestSchema,
+  submissionSchema,
   type MediaRequest,
   type Source,
 } from '@media-ingest/contracts';
@@ -59,11 +59,7 @@ export function registerMediaCommands(
       )
       .argument('<source>', 'File path or remote URI')
       .option('--source-kind <kind>', 'Explicit source kind')
-      .option(
-        '--provider <provider>',
-        article ? 'Subscription agent that writes the article: claude-code or codex' : 'Provider',
-        article ? 'claude-code' : kind === 'understanding' ? 'google-gemini' : 'openai',
-      )
+      .option('--provider <provider>', 'Override the server default (see media methods)')
       .option('--model <model>')
       .option(
         '--prompt <prompt>',
@@ -79,7 +75,7 @@ export function registerMediaCommands(
           sourceValue: string,
           options: {
             sourceKind?: string;
-            provider: MediaRequest['provider'];
+            provider?: MediaRequest['provider'];
             model?: string;
             prompt?: string;
             inputLanguage?: string;
@@ -90,7 +86,7 @@ export function registerMediaCommands(
         ) => {
           const api = await client();
           const source = inferSource(sourceValue, options.sourceKind);
-          const request = requestSchema.parse({
+          const request = submissionSchema.parse({
             kind,
             source,
             provider: options.provider,

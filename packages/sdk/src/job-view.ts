@@ -12,8 +12,16 @@ import type { JobRecord, JobSnapshot } from './ports.js';
 export type { RunningStage } from './ports.js';
 
 /** Drops the worker-only fields that reads do not return. */
-export function jobSnapshot(job: JobRecord): JobSnapshot {
-  const { chunks: _chunks, plan: _plan, finalization: _finalization, ...snapshot } = job;
+export function jobSnapshot(
+  job: Omit<JobRecord, 'chunks'> & Partial<Pick<JobRecord, 'chunks'>>,
+): JobSnapshot {
+  const {
+    chunks: _chunks,
+    plan: _plan,
+    plannedMedia: _media,
+    finalization: _finalization,
+    ...snapshot
+  } = job;
   return snapshot;
 }
 

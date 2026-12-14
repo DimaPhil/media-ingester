@@ -1,4 +1,4 @@
-import type { JobRecord } from '@media-ingest/sdk';
+import type { JobSnapshot } from '@media-ingest/sdk';
 import type { Sql, TransactionSql } from 'postgres';
 
 interface UploadStorage {
@@ -63,7 +63,7 @@ export class PostgresUploadRetention {
   }
 
   /** Called in the enqueue transaction after checking idempotency. */
-  async submitted(tx: TransactionSql, job: JobRecord, inserted: boolean): Promise<void> {
+  async submitted(tx: TransactionSql, job: JobSnapshot, inserted: boolean): Promise<void> {
     const { source } = job.request;
     if (source.kind !== 'upload') return;
     const id = source.uri.toLowerCase();
@@ -84,7 +84,7 @@ export class PostgresUploadRetention {
   }
 
   /** The fenced result and its deletion intent must commit together. */
-  async completed(tx: TransactionSql, job: JobRecord): Promise<void> {
+  async completed(tx: TransactionSql, job: JobSnapshot): Promise<void> {
     const { source } = job.request;
     if (source.kind !== 'upload') return;
     const id = source.uri.toLowerCase();
@@ -95,7 +95,7 @@ export class PostgresUploadRetention {
   }
 
   /** Preserve failed inputs as standalone uploads when their execution records expire. */
-  async preserveExpiredInput(tx: TransactionSql, job: JobRecord): Promise<void> {
+  async preserveExpiredInput(tx: TransactionSql, job: JobSnapshot): Promise<void> {
     if (job.request.source.kind !== 'upload') return;
     const id = job.request.source.uri.toLowerCase();
     await lock(tx, job.ownerId, id);

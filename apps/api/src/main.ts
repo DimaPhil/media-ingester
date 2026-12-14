@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { MediaSdk } from '@media-ingest/sdk';
 import {
   PostgresJobRepository,
+  PostgresDefaults,
   PostgresJobRetention,
   PostgresAuthStore,
   NodeMedia,
@@ -92,12 +93,16 @@ const subscription = {
 };
 const provider = new NodeProviders({
   timeoutMs: config.MEDIA_PROVIDER_TIMEOUT_MS,
-  openaiApiKey: config.OPENAI_API_KEY,
-  geminiApiKey: config.GEMINI_API_KEY,
+  ...(config.MEDIA_ALLOW_METERED_PROVIDERS
+    ? {
+        openaiApiKey: config.OPENAI_API_KEY,
+        geminiApiKey: config.GEMINI_API_KEY,
+        googleCredentials: credentials,
+        googleProject: config.GOOGLE_PROJECT_ID,
+        googleRecognizer: config.GOOGLE_SPEECH_RECOGNIZER,
+      }
+    : {}),
   geminiYoutubeUrls: config.MEDIA_GEMINI_YOUTUBE_URLS,
-  googleCredentials: credentials,
-  googleProject: config.GOOGLE_PROJECT_ID,
-  googleRecognizer: config.GOOGLE_SPEECH_RECOGNIZER,
   subscription,
   models: {
     openai: config.MEDIA_OPENAI_MODEL,
@@ -111,6 +116,7 @@ const provider = new NodeProviders({
 });
 const frames = new PostgresFrameStore(sql, config.MEDIA_WORK_ROOT);
 const sdk = new MediaSdk({
+  defaults: new PostgresDefaults(sql),
   repository,
   sources,
   media,

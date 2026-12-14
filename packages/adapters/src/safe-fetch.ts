@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -88,16 +89,20 @@ export async function saveStream(
   destination: string,
   maxBytes: number,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<{ path: string; fingerprint: string }> {
+  const hash = createHash('sha256');
   let bytes = 0;
   const limit = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       bytes += chunk.length;
-      callback(bytes > maxBytes ? mediaTooLarge(maxBytes) : null, chunk);
+      if (bytes > maxBytes) return callback(mediaTooLarge(maxBytes));
+      hash.update(chunk);
+      callback(null, chunk);
     },
   });
   try {
     await pipeline(stream, limit, createWriteStream(destination, { mode: 0o600 }), { signal });
+    return { path: destination, fingerprint: hash.digest('hex') };
   } catch (error) {
     // A dropped connection mid-body is a source failure; local write errors stay as they are.
     throw isNetworkFailure(error) ? sourceNetworkError(error, signal) : error;

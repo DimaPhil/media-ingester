@@ -46,7 +46,7 @@ export abstract class DownloadSource<
     resolved: ResolvedSource,
     context: AdapterContext,
     target: DownloadTarget,
-  ): Promise<string>;
+  ): Promise<string | { path: string; fingerprint: string }>;
 
   protected get deadlineMs(): number {
     return this.options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
@@ -90,7 +90,7 @@ export abstract class DownloadSource<
         this.options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
         options.maxBytes ?? Infinity,
       );
-      const path = await this.download(resolved, attempt, {
+      const downloaded = await this.download(resolved, attempt, {
         directory,
         path: join(directory, 'source-media'),
         maxBytes,
@@ -98,6 +98,7 @@ export abstract class DownloadSource<
         ...(options.maxVideoHeight === undefined ? {} : { maxVideoHeight: options.maxVideoHeight }),
       });
       attempt.signal.throwIfAborted();
+      const path = typeof downloaded === 'string' ? downloaded : downloaded.path;
       const sizeBytes = (await stat(path)).size;
       if (sizeBytes > maxBytes) throw mediaTooLarge(maxBytes);
       if (!sizeBytes)
@@ -115,6 +116,7 @@ export abstract class DownloadSource<
           : resolved.fileName || basename(path),
         renamed ? undefined : resolved.mimeType,
         attempt.signal,
+        typeof downloaded === 'string' ? undefined : downloaded.fingerprint,
       );
       return { ...artifact, sizeBytes };
     });

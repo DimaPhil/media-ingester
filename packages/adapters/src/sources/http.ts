@@ -31,7 +31,6 @@ export class HttpSource extends DownloadSource {
     { signal }: AdapterContext,
     { path, maxBytes }: DownloadTarget,
   ) {
-    await saveStream(await safeRequest(source.uri, { signal }), path, maxBytes, signal);
-    return path;
+    return saveStream(await safeRequest(source.uri, { signal }), path, maxBytes, signal);
   }
 }

@@ -1,3 +1,4 @@
+import type { ProviderCheck } from '@media-ingest/sdk';
 import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import { MediaError, type AdapterContext, type Artifact } from '@media-ingest/sdk';
 import { transcribeCodexAudio } from '../codex-audio.js';
@@ -29,7 +30,7 @@ export class CodexProvider extends SubscriptionProvider {
   }
 
   /** The explicit Codex transcription route needs only the Codex login, not the local model. */
-  override assertConfigured(request: MediaRequest): void {
+  override assertConfigured(request: ProviderCheck): void {
     if (request.kind === 'transcription') void this.subscription;
     else super.assertConfigured(request);
   }

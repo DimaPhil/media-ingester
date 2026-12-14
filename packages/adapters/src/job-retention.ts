@@ -1,5 +1,5 @@
 import type { Sql } from 'postgres';
-import type { JobRecord } from '@media-ingest/sdk';
+import type { JobSnapshot } from '@media-ingest/sdk';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
 /** Bounded expiry of terminal execution records. Durable results have no job foreign key. */
@@ -11,7 +11,7 @@ export class PostgresJobRetention {
 
   async drain(): Promise<number> {
     return this.sql.begin(async (tx) => {
-      const rows = await tx<{ data: JobRecord }[]>`
+      const rows = await tx<{ data: JobSnapshot }[]>`
         SELECT j.data FROM media_v1.jobs j
         WHERE j.expires_at <= clock_timestamp() AND j.status IN ('completed','failed')
           AND (j.status='failed' OR EXISTS (

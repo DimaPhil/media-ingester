@@ -1,9 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   requestSchema,
   historyInputSchema,
   type JobView,
-  type MediaRequest,
+  initialDefaults,
+  processingDefaultsSchema,
+  submissionSchema,
+  type Submission,
   type ListHistory,
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
@@ -29,26 +32,73 @@ export class MediaSdk {
     });
   }
 
-  async submit(ownerId: string, input: MediaRequest, idempotencyKey?: string): Promise<JobView> {
+  private defaults = initialDefaults;
+
+  private async readDefaults() {
+    return this.options.defaults?.read() ?? this.defaults;
+  }
+
+  async methods() {
+    const defaults = await this.readDefaults();
+    const methods = processingDefaultsSchema.keyof().options.flatMap((kind) =>
+      processingDefaultsSchema.shape[kind].options.map((provider) => {
+        let configured = kind !== 'article' || !!this.options.article;
+        try {
+          this.options.provider.assertConfigured?.({ kind, provider });
+        } catch (error) {
+          if (!(error instanceof MediaError) || error.code !== 'provider_not_configured')
+            throw error;
+          configured = false;
+        }
+        const billing =
+          provider === 'local'
+            ? 'local'
+            : provider === 'codex' || provider === 'claude-code'
+              ? 'subscription'
+              : 'metered';
+        return { kind, provider, billing, configured } as const;
+      }),
+    );
+    return { defaults: { ...defaults }, methods };
+  }
+
+  async updateDefaults(input: unknown) {
+    const defaults = processingDefaultsSchema.parse(input);
+    const current = await this.methods();
+    for (const { kind, provider, configured } of current.methods) {
+      if (!configured && defaults[kind] === provider && current.defaults[kind] !== provider)
+        throw new MediaError(
+          'provider_not_configured',
+          `${provider} is not configured for ${kind}`,
+        );
+    }
+    if (this.options.defaults) await this.options.defaults.save(defaults);
+    else this.defaults = { ...defaults };
+    return { ...current, defaults };
+  }
+
+  async submit(ownerId: string, input: Submission, idempotencyKey?: string): Promise<JobView> {
     if (
       !ownerId ||
       (idempotencyKey !== undefined && (!idempotencyKey.length || idempotencyKey.length > 200))
     )
       throw new MediaError('invalid_request', 'Owner and idempotency key must be valid');
-    const parsed = requestSchema.parse(input);
+    const submission = submissionSchema.parse(input);
+    const parsed = requestSchema.parse({
+      ...submission,
+      provider: submission.provider ?? (await this.readDefaults())[submission.kind],
+    });
     const request = requestSchema.parse({
       ...parsed,
       model: this.options.provider.resolveModel(parsed),
     });
     // Fail before accepting work that would download the source and then fail on configuration.
     this.options.provider.assertConfigured?.(request);
-    const requestHash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const timestamp = new Date(this.now()).toISOString();
     const job: JobRecord = {
       id: randomUUID(),
       ownerId,
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-      requestHash,
       request,
       status: 'queued',
       stage: 'queued',

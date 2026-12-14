@@ -106,13 +106,8 @@ export class GeminiProvider extends ApiProvider {
       : (this.options.transcriptionModel ?? defaultTranscriptionModel);
   }
 
-  override inputFormat(_request: ChunkedRequest, inspection: MediaInspection): MediaInputFormat {
-    return inspection.hasVideo ? 'video' : 'audio';
-  }
-
-  /** Native video stays available for transcription as well. */
-  override sourceMedia(): 'audio' | 'video' {
-    return 'video';
+  override inputFormat(request: ChunkedRequest, inspection: MediaInspection): MediaInputFormat {
+    return this.sourceMedia(request) === 'video' && inspection.hasVideo ? 'video' : 'audio';
   }
 
   /**
@@ -298,24 +293,48 @@ async function upload(
     throw invalidOutput(provider, 'invalid upload URL');
   const body = await openAsBlob(artifact.uri);
   if (body.size !== size) throw invalidOutput(provider, 'chunk changed during upload');
-  const uploaded = await checked(
-    uploadUrl,
-    {
-      method: 'POST',
-      signal,
-      headers: {
-        'x-goog-upload-offset': '0',
-        'x-goog-upload-command': 'upload, finalize',
-        'content-type': mimeType,
-      },
-      body,
-    },
-    provider,
-  );
-  const file = ((await readJson(uploaded, provider, signal)) as { file?: GeminiFile } | null)?.file;
-  if (!file?.name || !/^files\/[\w-]+$/.test(file.name))
-    throw invalidOutput(provider, 'invalid file upload response');
-  return file;
+  const partSize = 8 * 1024 * 1024;
+  for (let offset = 0; offset < size; offset += partSize) {
+    const end = Math.min(offset + partSize, size);
+    const final = end === size;
+    const send = () =>
+      checked(
+        uploadUrl,
+        {
+          method: 'POST',
+          signal,
+          headers: {
+            'x-goog-upload-offset': String(offset),
+            'x-goog-upload-command': final ? 'upload, finalize' : 'upload',
+            'content-type': mimeType,
+          },
+          body: body.slice(offset, end, mimeType),
+        },
+        provider,
+      );
+    const uploaded = await send().catch(async (error: unknown) => {
+      if (
+        size <= partSize ||
+        !(error instanceof MediaError) ||
+        error.details?.retryAfterMs ||
+        !(error.code === 'provider_unavailable' || Number(error.details?.httpStatus) >= 500)
+      )
+        throw error;
+      await delay(250, undefined, { signal });
+      return send();
+    });
+    const status = uploaded.headers.get('x-goog-upload-status');
+    if (final && (status === 'final' || status === null)) {
+      const file = ((await readJson(uploaded, provider, signal)) as { file?: GeminiFile } | null)
+        ?.file;
+      if (!file?.name || !/^files\/[\w-]+$/.test(file.name))
+        throw invalidOutput(provider, 'invalid file upload response');
+      return file;
+    }
+    await uploaded.body?.cancel().catch(() => undefined);
+    if (final || status !== 'active') throw invalidOutput(provider, 'unexpected upload status');
+  }
+  throw invalidOutput(provider, 'empty upload');
 }
 
 /** Polls an uploaded file until Gemini has finished processing it. */

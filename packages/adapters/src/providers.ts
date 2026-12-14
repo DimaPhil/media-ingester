@@ -1,3 +1,4 @@
+import type { ProviderCheck } from '@media-ingest/sdk';
 import type { ChunkedRequest, MediaRequest, ResolvedSource } from '@media-ingest/contracts';
 import {
   MediaError,
@@ -163,7 +164,7 @@ export class NodeProviders implements NodeProviderAdapter {
   }
 
   /** Delegates to the selected provider; an override without the check is assumed configured. */
-  assertConfigured(request: MediaRequest): void {
+  assertConfigured(request: ProviderCheck): void {
     this.providers[request.provider].assertConfigured?.(request);
   }
 

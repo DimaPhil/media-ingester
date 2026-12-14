@@ -89,6 +89,31 @@ export const remoteRequestSchema = z.discriminatedUnion('kind', [
   articleRequest.extend({ source: remoteSourceSchema }),
 ]);
 export type MediaRequest = z.infer<typeof requestSchema>;
+const transcriptionInput = transcriptionRequest.partial({ provider: true });
+const understandingInput = understandingRequest.partial({ provider: true });
+const articleInput = articleRequest.partial({ provider: true });
+export const submissionSchema = z.discriminatedUnion('kind', [
+  transcriptionInput,
+  understandingInput,
+  articleInput,
+]);
+export const remoteSubmissionSchema = z.discriminatedUnion('kind', [
+  transcriptionInput.extend({ source: remoteSourceSchema }),
+  understandingInput.extend({ source: remoteSourceSchema }),
+  articleInput.extend({ source: remoteSourceSchema }),
+]);
+export type Submission = z.infer<typeof submissionSchema>;
+export const processingDefaultsSchema = z.strictObject({
+  transcription: transcriptionProviderSchema,
+  understanding: understandingProviderSchema,
+  article: articleRequest.shape.provider,
+});
+export type ProcessingDefaults = z.infer<typeof processingDefaultsSchema>;
+export const initialDefaults: ProcessingDefaults = Object.freeze({
+  transcription: 'local',
+  understanding: 'codex',
+  article: 'claude-code',
+});
 /** Requests processed chunk by chunk through a provider; an article request has its own pipeline. */
 export type ChunkedRequest = Exclude<MediaRequest, { kind: 'article' }>;
 export type ArticleRequest = Extract<MediaRequest, { kind: 'article' }>;
@@ -216,6 +241,7 @@ export const stageSchema = z.enum([
 export type JobStage = z.infer<typeof stageSchema>;
 /** Catalog operation names; a contract test keeps this list equal to the operation catalog. */
 export const operationNameSchema = z.enum([
+  'methods',
   'submit',
   'get',
   'list',

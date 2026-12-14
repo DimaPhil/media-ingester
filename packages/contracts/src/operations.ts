@@ -3,6 +3,9 @@ import {
   frameIdSchema,
   jobSchema,
   remoteRequestSchema,
+  remoteSubmissionSchema,
+  processingDefaultsSchema,
+  providerSchema,
   remoteSourceSchema,
   resolvedSourceSchema,
   statusSchema,
@@ -19,7 +22,10 @@ export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
 const empty = z.object({}).strict();
 const submit = z
-  .object({ request: remoteRequestSchema, idempotencyKey: z.string().min(1).max(200).optional() })
+  .object({
+    request: remoteSubmissionSchema,
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  })
   .strict();
 const remoteJobSchema = jobSchema.extend({ request: remoteRequestSchema });
 const remoteMediaFields = {
@@ -29,6 +35,24 @@ const remoteMediaFields = {
     .nullable(),
 };
 export const operations = {
+  methods: {
+    method: 'GET',
+    path: '/v1/methods',
+    description: 'List processing providers, billing, configuration and defaults',
+    scope: 'media:read',
+    input: empty,
+    output: z.object({
+      defaults: processingDefaultsSchema,
+      methods: z.array(
+        z.object({
+          kind: processingDefaultsSchema.keyof(),
+          provider: providerSchema,
+          billing: z.enum(['local', 'subscription', 'metered']),
+          configured: z.boolean(),
+        }),
+      ),
+    }),
+  },
   submit: {
     method: 'POST',
     path: '/v1/jobs',

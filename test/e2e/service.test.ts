@@ -241,7 +241,7 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v1.jobs, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`;
+  await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`;
   processed.length = 0;
   articleCalls.transcribe = articleCalls.write = 0;
   failSecondChunk = false;
@@ -289,10 +289,9 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(result.result?.segments.map((segment) => segment.startMs)).toEqual([0, 1000]);
     const listed = (await cliJson(['list'])) as { items: JobView[] };
     expect(listed.items.map((item) => item.id)).toEqual([queued.id]);
-    // Views omit chunk outputs; the durable row still holds both checkpoints.
-    const [durable] = await sql<{ chunks: Record<string, unknown> }[]>`
-      SELECT data->'chunks' AS chunks FROM media_v1.jobs WHERE id=${queued.id}`;
-    expect(Object.keys(durable!.chunks).sort()).toEqual(['0', '1']);
+    const durable = await sql<{ chunk_index: number }[]>`
+      SELECT chunk_index FROM media_v1.job_chunks WHERE job_id=${queued.id} ORDER BY chunk_index`;
+    expect(durable.map((row) => row.chunk_index)).toEqual([0, 1]);
     const archive = (await cliJson(['result', queued.id])) as {
       mediaId: string;
       result: { text: string };
@@ -401,7 +400,7 @@ describe('real HTTP, CLI and durable worker', () => {
         errorName: 'Error',
         stage: 'processing',
         attempt: 1,
-        provider: 'openai',
+        provider: 'local',
         model: 'deterministic-test-model',
         chunkIndex: 1,
         chunkStartMs: 1000,
@@ -528,6 +527,22 @@ describe('real HTTP, CLI and durable worker', () => {
 });
 
 describe('current MCP transport and owner-approved OAuth', () => {
+  it('lists the same processing methods and defaults through CLI and MCP', async () => {
+    const catalog = await cliJson(['methods']);
+    expect(catalog).toMatchObject({
+      defaults: { transcription: 'local', understanding: 'codex', article: 'claude-code' },
+      methods: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'transcription',
+          provider: 'codex',
+          billing: 'subscription',
+        }),
+      ]),
+    });
+    const call = await rpc('tools/call', { name: 'media_methods', arguments: {} });
+    expect((await call.json()).result.structuredContent).toEqual(catalog);
+  });
+
   it('discovers the current protocol and exposes exactly the REST operation catalog', async () => {
     const discovery = await rpc('server/discover');
     expect(discovery.status).toBe(200);

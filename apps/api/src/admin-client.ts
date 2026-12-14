@@ -30,6 +30,13 @@ const configuration = JSON.parse(byId('admin-configuration').textContent ?? '{}'
   contractHash: string;
 };
 const dialog = byId<HTMLDialogElement>('result-dialog');
+const saveSettings = byId<HTMLButtonElement>('save-settings');
+const reloadSettings = byId<HTMLButtonElement>('reload-settings');
+const settingsStatus = byId('settings-status');
+const methodFields = byId('methods');
+const kinds = ['transcription', 'understanding', 'article'] as const;
+type Settings = Output<'methods'>;
+type Defaults = Settings['defaults'];
 const records = new Map<string, ProcessedMediaSummary>();
 let token = '';
 let session = 0;
@@ -78,6 +85,10 @@ function signOut(message = '') {
   byId('history-rows').replaceChildren();
   byId('active-jobs').replaceChildren();
   byId('failed-jobs').replaceChildren();
+  methodFields.replaceChildren();
+  settingsStatus.textContent = '';
+  saveSettings.disabled = true;
+  reloadSettings.disabled = false;
   byId('result-content').replaceChildren();
   byId('result-title').textContent = '';
   byId('result-source').replaceChildren();
@@ -85,9 +96,12 @@ function signOut(message = '') {
   notice(message, Boolean(message));
 }
 
-async function call<K extends OperationId>(id: K, input: Input<K>): Promise<Output<K>> {
+function call<K extends OperationId>(id: K, input: Input<K>): Promise<Output<K>> {
+  return request(configuration.catalog[id], input);
+}
+
+async function request<T>(operation: { method: string; path: string }, input: object): Promise<T> {
   const currentSession = session;
-  const operation = configuration.catalog[id];
   let path = operation.path;
   const parameters = { ...input } as Record<string, unknown>;
   if (path.includes(':id')) {
@@ -127,19 +141,20 @@ async function call<K extends OperationId>(id: K, input: Input<K>): Promise<Outp
     if (response.status === 404) throw new Error('This record is no longer available.');
     throw new Error('The service could not complete this request. Try again.');
   }
-  const value = (await response.json()) as Output<K>;
+  const value = (await response.json()) as T;
   if (currentSession !== session) throw new DOMException('Session changed', 'AbortError');
   return value;
 }
 
+function errorMessage(error: unknown) {
+  return error instanceof Error && !(error instanceof TypeError)
+    ? error.message
+    : 'Cannot reach Media Ingest. Check your connection and try again.';
+}
+
 function report(error: unknown) {
   if (error instanceof DOMException && error.name === 'AbortError') return;
-  notice(
-    error instanceof Error && !(error instanceof TypeError)
-      ? error.message
-      : 'Cannot reach Media Ingest. Check your connection and try again.',
-    true,
-  );
+  notice(errorMessage(error), true);
 }
 
 function shortSource(job: Pick<JobView, 'request'> & { media?: ProcessedMedia['media'] }): string {
@@ -154,7 +169,77 @@ function shortSource(job: Pick<JobView, 'request'> & { media?: ProcessedMedia['m
 }
 
 function kindLabel(kind: string): string {
+  if (kind === 'article') return 'Article';
   return kind === 'transcription' ? 'Transcript' : 'Understanding';
+}
+
+function renderSettings({ defaults, methods }: Settings) {
+  methodFields.replaceChildren();
+  for (const kind of kinds) {
+    const label = node('label', kindLabel(kind));
+    const select = node('select');
+    select.name = kind;
+    for (const method of methods.filter((item) => item.kind === kind)) {
+      const suffix = method.configured ? '' : ' · not configured';
+      const name =
+        method.billing === 'metered'
+          ? '[Metered API] ' + method.provider
+          : method.provider + ' · ' + method.billing;
+      const option = node('option', name + suffix);
+      option.value = method.provider;
+      option.disabled = !method.configured;
+      select.append(option);
+    }
+    select.value = defaults[kind];
+    select.dataset.saved = defaults[kind];
+    label.append(select);
+    methodFields.append(label);
+  }
+  updateSaveState();
+}
+
+function methodSelects() {
+  return Array.from(methodFields.querySelectorAll('select'));
+}
+
+function updateSaveState() {
+  const fields = methodSelects();
+  const valid =
+    fields.length === kinds.length &&
+    fields.every(
+      (field) =>
+        field.value === field.dataset.saved ||
+        field.options[field.selectedIndex]?.disabled === false,
+    );
+  saveSettings.disabled = reloadSettings.disabled || !valid;
+  settingsStatus.textContent = valid
+    ? ''
+    : 'Only configured methods can be selected as new defaults.';
+}
+
+async function syncSettings(defaults?: Defaults) {
+  if (!token || reloadSettings.disabled) return;
+  const currentSession = session;
+  reloadSettings.disabled = true;
+  saveSettings.disabled = true;
+  for (const field of methodSelects()) field.disabled = true;
+  settingsStatus.textContent = defaults ? 'Saving…' : 'Loading…';
+  try {
+    const settings = defaults
+      ? await request<Settings>({ method: 'PUT', path: '/admin/settings' }, defaults)
+      : await call('methods', {});
+    if (currentSession !== session) return;
+    reloadSettings.disabled = false;
+    renderSettings(settings);
+    if (defaults && !saveSettings.disabled) settingsStatus.textContent = 'Defaults saved.';
+  } catch (error) {
+    if (currentSession !== session) return;
+    reloadSettings.disabled = false;
+    for (const field of methodSelects()) field.disabled = false;
+    updateSaveState();
+    const action = defaults ? 'save' : 'load';
+    settingsStatus.textContent = `Could not ${action} defaults. ${errorMessage(error)}`;
+  }
 }
 
 function dateLabel(value: string): string {
@@ -534,6 +619,7 @@ byId('login-form').addEventListener('submit', (event) => {
       byId('sign-out').hidden = false;
       byId('server-version').textContent = 'v' + info.version;
       notice('');
+      void syncSettings();
       await refresh(true);
       if (currentSession === session && token) {
         polling = setInterval(() => {
@@ -548,6 +634,17 @@ byId('login-form').addEventListener('submit', (event) => {
     });
 });
 byId('sign-out').addEventListener('click', () => signOut());
+reloadSettings.addEventListener('click', () => void syncSettings());
+methodFields.addEventListener('change', updateSaveState);
+byId('settings-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  updateSaveState();
+  if (saveSettings.disabled) return;
+  const defaults = Object.fromEntries(
+    methodSelects().map((field) => [field.name, field.value]),
+  ) as Defaults;
+  void syncSettings(defaults);
+});
 byId('refresh').addEventListener('click', () => void refresh(true));
 byId('load-more').addEventListener('click', () => void loadOlderHistory().catch(report));
 byId('close-result').addEventListener('click', () => {

@@ -151,6 +151,32 @@ afterEach(async () => {
 });
 
 describe('application security boundary', () => {
+  it('discovers methods, resolves defaults once and honors explicit choices', async () => {
+    const defaults = { transcription: 'local', understanding: 'codex', article: 'claude-code' };
+    const catalog = await (await request('/v1/methods')).json();
+    expect(catalog.defaults).toEqual(defaults);
+    expect(catalog.methods).toHaveLength(10);
+    expect(
+      catalog.methods
+        .filter((method: { kind: string }) => method.kind === 'transcription')
+        .map((method: { provider: string }) => method.provider),
+    ).toEqual(['openai', 'google-gemini', 'google-speech', 'codex', 'local']);
+    const save = (body: unknown) =>
+      request('/admin/settings', { method: 'PUT', body: JSON.stringify(body) });
+    const transcribe = async (provider?: string) =>
+      (await post('/v1/jobs', { request: { kind: 'transcription', source, provider } })).json();
+    const original = await transcribe();
+    expect(original.request.provider).toBe('local');
+    expect((await save({ ...defaults, transcription: 'claude-code' })).status).toBe(400);
+    expect((await save({ ...defaults, extra: true })).status).toBe(400);
+    expect((await save({ ...defaults, article: 'codex' })).status).toBe(503);
+    expect((await save({ ...defaults, transcription: 'codex' })).status).toBe(200);
+    expect((await transcribe()).request.provider).toBe('codex');
+    expect((await transcribe('local')).request.provider).toBe('local');
+    expect((await (await request(`/v1/jobs/${original.id}`)).json()).request.provider).toBe(
+      'local',
+    );
+  });
   it('lets write-only HTTP clients preflight metadata and mutate without granting read access', async () => {
     const token = 'write-only-test-token';
     const expiresAt = Date.now() + 60000;
@@ -173,6 +199,16 @@ describe('application security boundary', () => {
     });
     expect(job.status).toBe('queued');
     await expect(client.call('get', { id: job.id })).rejects.toMatchObject({ status: 403 });
+    await expect(client.call('methods', {})).rejects.toMatchObject({ status: 403 });
+    expect(
+      (
+        await request('/admin/settings', {
+          method: 'PUT',
+          headers: { authorization: `Bearer ${token}` },
+          body: '{}',
+        })
+      ).status,
+    ).toBe(403);
     expect((await request('/v1/info', {}, false)).status).toBe(401);
   });
   it('rejects unauthenticated streaming bodies before reading them', async () => {

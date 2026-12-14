@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   MediaError,
@@ -110,12 +110,13 @@ export class NodeMedia implements MediaAdapter {
       // The source probed as readable; a decode failure here is corrupt media mid-stream.
       throw unreadable(error);
     });
+    const sizeBytes = (await stat(destination)).size;
+    if (!sizeBytes) throw new MediaError('invalid_media', 'Encoded chunk is empty');
     return {
-      ...(await this.options.files.artifact(
-        destination,
-        fileName,
-        pcm ? 'audio/wav' : audio ? 'audio/mpeg' : 'video/mp4',
-      )),
+      uri: destination,
+      fileName,
+      sizeBytes,
+      mimeType: pcm ? 'audio/wav' : audio ? 'audio/mpeg' : 'video/mp4',
       durationMs: chunk.endMs - chunk.startMs,
     };
   }

@@ -8,6 +8,7 @@ Release tarballs bundle the HTTP client, contracts, and parser into the executab
 export MEDIA_API_URL=https://media.example.com
 # Set MEDIA_API_TOKEN through your secret manager, or provide it to setup on stdin.
 media setup --url https://media.example.com --token-stdin
+media methods
 media transcribe ./recording.mp3
 media understand https://example.com/video.mp4 --prompt 'Describe the demonstration'
 media understand https://example.com/video.mp4 --prompt 'Describe the demonstration' --force
@@ -23,7 +24,9 @@ media result <job-id>
 
 Successful outputs and available media metadata remain in processing history after completed/failed execution records expire at 30 days. `history` returns summaries and a `nextBefore` cursor; pass it as `before` to load the next page. `result <id>` returns the complete saved output using the original job ID. Use `get` and `retry` while the execution record is retained.
 
-`article` queues a short structured article with real video frames, written by one call to `claude-code` (default) or `codex`; `--prompt` carries reader focus, output language and the categories to choose from. Its result lists `frames`; `frame <id> -o <file>` saves one as WebP, and without `-o` it prints base64 in JSON.
+`media methods` lists server defaults and supported providers by job kind. Omit `--provider` to use the current Admin choice, or set it to require a particular method. Check `request.provider` on the returned job.
+
+`article` queues a short structured article with real video frames, written by one call to `claude-code` or `codex`; `--prompt` carries reader focus, output language and the categories to choose from. Its result lists `frames`; `frame <id> -o <file>` saves one as WebP, and without `-o` it prints base64 in JSON.
 
 `transcribe`, `understand` and `article` reuse the newest saved result for the same media and settings (understanding and articles also match the exact prompt). Such jobs complete without processing and report `cachedFrom`. Pass `--force`, or `"force": true` in a `submit` request, to process from scratch.
 

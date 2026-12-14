@@ -93,6 +93,17 @@ export function createApplication(options: ApplicationOptions) {
         c.json({ error: { code: 'payload_too_large', message: 'Request is too large' } }, 413),
     }),
   );
+  app.put('/admin/settings', async (c) => {
+    if (!c.get('identity').isOwner)
+      return c.json({ error: { code: 'forbidden', message: 'Owner token required' } }, 403);
+    if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
+      return c.json(
+        { error: { code: 'invalid_input', message: 'Expected application/json' } },
+        415,
+      );
+    const input: unknown = await c.req.json().catch(() => null);
+    return c.json(await options.sdk.updateDefaults(input));
+  });
   app.all('/mcp', async (c) => {
     const identity = c.get('identity');
     return mcp.fetch(c.req.raw, {

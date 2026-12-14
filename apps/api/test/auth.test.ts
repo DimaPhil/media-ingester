@@ -143,7 +143,7 @@ describe('private service authentication', () => {
       await auth.authenticate(
         new Request(issuer, { headers: { authorization: `Bearer ${ownerToken}` } }),
       ),
-    ).toEqual({ ownerId: 'owner', scopes: ['media:read', 'media:write'] });
+    ).toEqual({ isOwner: true, ownerId: 'owner', scopes: ['media:read', 'media:write'] });
     expect(auth.challenge().headers.get('www-authenticate')).toContain(
       '/.well-known/oauth-protected-resource/mcp',
     );

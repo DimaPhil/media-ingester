@@ -16,7 +16,12 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { MediaError, type AdapterContext, type Artifact } from '@media-ingest/sdk';
+import {
+  MediaError,
+  type AdapterContext,
+  type Artifact,
+  type SourceArtifact,
+} from '@media-ingest/sdk';
 import { MAX_INLINE_MEDIA_BYTES, type Source } from '@media-ingest/contracts';
 
 export function safeName(value: string): string {
@@ -241,16 +246,21 @@ export class NodeFiles {
     fileName: string,
     mimeType?: string,
     signal?: AbortSignal,
-  ): Promise<Artifact> {
+    fingerprint?: string,
+  ): Promise<SourceArtifact> {
     const info = await stat(path);
     if (!info.isFile() || info.size === 0) throw new Error('Media artifact is empty or not a file');
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path, signal ? { signal } : {})) hash.update(chunk);
+    if (!fingerprint) {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(path, signal ? { signal } : {}))
+        hash.update(chunk);
+      fingerprint = hash.digest('hex');
+    }
     signal?.throwIfAborted();
     return {
       uri: path,
       fileName: safeName(fileName),
-      fingerprint: hash.digest('hex'),
+      fingerprint,
       ...(mimeType ? { mimeType } : {}),
     };
   }

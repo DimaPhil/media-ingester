@@ -1,3 +1,4 @@
+import type { ProviderCheck } from '@media-ingest/sdk';
 import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import {
   MediaError,
@@ -20,7 +21,7 @@ export class LocalProvider {
 
   constructor(private readonly transcriber?: Transcriber) {}
 
-  assertConfigured(request: MediaRequest): void {
+  assertConfigured(request: ProviderCheck): void {
     if (!this.transcriber?.configured) throw localAsrNotConfigured();
     if (request.kind === 'transcription' && request.targetLanguage)
       throw new MediaError(

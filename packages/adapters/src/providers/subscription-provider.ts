@@ -1,3 +1,4 @@
+import type { ProviderCheck } from '@media-ingest/sdk';
 import type { ChunkedRequest, MediaRequest } from '@media-ingest/contracts';
 import {
   MediaError,
@@ -29,7 +30,7 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
    * The reasoning agent needs its credential home, and media with audio needs the local speech
    * model. Translation runs on the same agent.
    */
-  assertConfigured(_request: MediaRequest): void {
+  assertConfigured(_request: ProviderCheck): void {
     void this.subscription;
     if (!this.configuration?.transcriber?.configured) throw localAsrNotConfigured();
   }

@@ -4,6 +4,7 @@ import { equal, error, formParameters, hash, HOUR, json, random, SCOPES } from '
 import type { AuthStore } from './store.js';
 
 export interface Identity {
+  isOwner?: true;
   ownerId: 'owner';
   scopes: string[];
 }
@@ -22,7 +23,8 @@ export function createTokens(
   async function authenticate(request: Request, target = resource): Promise<Identity | null> {
     const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('authorization') ?? '');
     if (!match || match[1]!.length > 4096) return null;
-    if (equal(match[1]!, ownerToken)) return { ownerId: 'owner', scopes: [...SCOPES] };
+    if (equal(match[1]!, ownerToken))
+      return { isOwner: true, ownerId: 'owner', scopes: [...SCOPES] };
     const saved = (await store.get(`token:${hash(match[1]!)}`)) as Token | null;
     if (!saved || saved.expiresAt <= now() || saved.resource !== target) return null;
     return { ownerId: 'owner', scopes: saved.scopes };

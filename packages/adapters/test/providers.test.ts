@@ -92,7 +92,9 @@ describe('provider normalization', () => {
     const audio = { ...video, hasVideo: false };
     for (const kind of ['transcription', 'understanding'] as const) {
       const geminiRequest = { ...request, provider: 'google-gemini' as const, kind };
-      expect(provider.inputFormat(geminiRequest, video)).toBe('video');
+      expect(provider.inputFormat(geminiRequest, video)).toBe(
+        kind === 'understanding' ? 'video' : 'audio',
+      );
       expect(provider.inputFormat(geminiRequest, audio)).toBe('audio');
     }
     expect(provider.inputFormat(request, video)).toBe('audio');
@@ -105,10 +107,45 @@ describe('provider normalization', () => {
     expect(provider.sourceMedia(request)).toBe('audio');
     expect(provider.sourceMedia({ ...request, provider: 'google-speech' })).toBe('audio');
     expect(provider.sourceMedia({ ...request, provider: 'codex' })).toBe('audio');
-    expect(provider.sourceMedia({ ...request, provider: 'google-gemini' })).toBe('video');
+    expect(provider.sourceMedia({ ...request, provider: 'google-gemini' })).toBe('audio');
     expect(provider.sourceMedia({ ...understanding, provider: 'google-gemini' })).toBe('video');
     expect(provider.sourceMedia({ ...understanding, provider: 'codex' })).toBe('video');
     expect(provider.sourceMedia({ ...understanding, provider: 'claude-code' })).toBe('video');
+  });
+
+  it('retries only the interrupted Gemini part in the same session', async () => {
+    const file = await artifact();
+    const part = 8 * 1024 * 1024;
+    await writeFile(file.uri, Buffer.alloc(part + 3));
+    const session = 'https://generativelanguage.googleapis.com/upload/session';
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { headers: { 'x-goog-upload-url': session } }))
+      .mockResolvedValueOnce(new Response(null, { headers: { 'x-goog-upload-status': 'active' } }))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(
+      new NodeProviders({ geminiApiKey: 'test' }).process(
+        file,
+        { ...request, provider: 'google-gemini' },
+        context,
+      ),
+    ).rejects.toMatchObject({ details: { httpStatus: 400 } });
+    expect(
+      fetcher.mock.calls
+        .slice(1)
+        .map(([url, init]) => [
+          url,
+          init.headers['x-goog-upload-offset'],
+          init.headers['x-goog-upload-command'],
+          init.body.size,
+        ]),
+    ).toEqual([
+      [session, '0', 'upload', part],
+      [session, String(part), 'upload, finalize', 3],
+      [session, String(part), 'upload, finalize', 3],
+    ]);
   });
 
   it('sends the video MIME type through Gemini upload and transcription generation', async () => {

@@ -2,6 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { loadConfig } from '../src/config.js';
 describe('deployment configuration', () => {
   const env = { DATABASE_URL: 'postgres://local/test', MEDIA_OWNER_TOKEN: 'a'.repeat(32) };
+  it('requires explicit opt-in for metered providers even with keys present', () => {
+    expect(loadConfig({ ...env, GEMINI_API_KEY: 'fixture' }).MEDIA_ALLOW_METERED_PROVIDERS).toBe(
+      false,
+    );
+    expect(
+      loadConfig({ ...env, MEDIA_ALLOW_METERED_PROVIDERS: 'true' }).MEDIA_ALLOW_METERED_PROVIDERS,
+    ).toBe(true);
+    expect(() => loadConfig({ ...env, MEDIA_ALLOW_METERED_PROVIDERS: 'yes' })).toThrow(
+      'MEDIA_ALLOW_METERED_PROVIDERS',
+    );
+  });
   it('requires explicit database and owner authentication without reflecting secrets', () => {
     expect(() => loadConfig({})).toThrow('DATABASE_URL');
     expect(() => loadConfig({ ...env, MEDIA_OWNER_TOKEN: 'secret' })).toThrow('MEDIA_OWNER_TOKEN');

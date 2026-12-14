@@ -105,6 +105,5 @@ export async function saveResponse(
       reader.releaseLock();
     }
   }
-  await saveStream(Readable.from(chunks()), path, maxBytes, signal);
-  return path;
+  return saveStream(Readable.from(chunks()), path, maxBytes, signal);
 }

@@ -7,6 +7,7 @@ import type {
   JobStage,
   JobView,
   MediaRequest,
+  ProcessingDefaults,
   MediaResult,
   ResolvedSource,
   Source,
@@ -58,8 +59,8 @@ export interface Finalization {
 export interface JobRecord extends JobView {
   ownerId: string;
   idempotencyKey?: string;
-  requestHash: string;
   plan: Chunk[] | null;
+  plannedMedia?: ProcessedMediaDetails;
   sourceFingerprint: string | null;
   chunks: Record<string, ChunkOutput>;
   finalization?: Finalization;
@@ -72,7 +73,7 @@ export interface JobRecord extends JobView {
   leaseExpiresAt: number | null;
 }
 /** A job as reads return it: without chunk outputs, plan or finalization, which only workers need. */
-export type JobSnapshot = Omit<JobRecord, 'chunks' | 'plan' | 'finalization'>;
+export type JobSnapshot = Omit<JobRecord, 'chunks' | 'plan' | 'plannedMedia' | 'finalization'>;
 export interface Lease {
   job: JobRecord;
   token: string;
@@ -110,6 +111,7 @@ export interface JobRepository {
     plan: Chunk[],
     sourceFingerprint: string,
     now: number,
+    media?: ProcessedMediaDetails,
   ): Promise<void>;
   saveChunk(
     id: string,
@@ -149,12 +151,13 @@ export interface AdapterContext {
 export interface Artifact {
   uri: string;
   fileName: string;
-  fingerprint: string;
+  fingerprint?: string;
   mimeType?: string;
   sizeBytes?: number;
   /** Canonical requested clip duration, excluding container/codec padding. */
   durationMs?: number;
 }
+export type SourceArtifact = Artifact & { fingerprint: string };
 export interface MaterializeOptions {
   /** The provider needs only the audio stream; sources may fetch less data. */
   audioOnly?: boolean;
@@ -172,7 +175,7 @@ export interface SourceAdapter {
     source: ResolvedSource,
     context: AdapterContext,
     options?: MaterializeOptions,
-  ): Promise<Artifact>;
+  ): Promise<SourceArtifact>;
 }
 export interface MediaInspection {
   durationMs: number;
@@ -244,7 +247,7 @@ export interface ProviderAdapter {
    * its translation route when `request.targetLanguage` is set, lacks configuration. `submit`
    * calls it before accepting a job.
    */
-  assertConfigured?(request: MediaRequest): void;
+  assertConfigured?(request: ProviderCheck): void;
 }
 /** Part of a frame to keep, as fractions of its width and height from the top-left corner. */
 export interface CropBox {
@@ -353,7 +356,13 @@ export type JobLifecycleEvent =
       durationMs: number;
     };
 
+export type ProviderCheck = Pick<MediaRequest, 'provider' | 'kind'> & { targetLanguage?: string };
+export interface DefaultsStore {
+  read(): Promise<ProcessingDefaults>;
+  save(defaults: ProcessingDefaults): Promise<void>;
+}
 export interface SdkOptions {
+  defaults?: DefaultsStore;
   repository?: JobRepository;
   sources: SourceAdapter;
   media: MediaAdapter;

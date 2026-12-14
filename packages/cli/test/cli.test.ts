@@ -523,9 +523,7 @@ describe('agent-facing CLI output', () => {
       idempotencyKey: 'talk-1',
     });
     await cli.run(['article', 'https://youtu.be/abc']);
-    expect(JSON.parse(String(fetcher.mock.calls[3]![1]?.body)).request.provider).toBe(
-      'claude-code',
-    );
+    expect(JSON.parse(String(fetcher.mock.calls[3]![1]?.body)).request.provider).toBeUndefined();
     await expect(
       (await runner()).run(['article', 'https://youtu.be/abc', '--target-language', 'ru']),
     ).rejects.toMatchObject({ code: 'commander.unknownOption' });
