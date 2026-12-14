@@ -14,6 +14,67 @@ import {
   operationNameSchema,
 } from '../src/index.js';
 describe('wire contract', () => {
+  it('restricts preparation options to compatible methods', () => {
+    const source = { kind: 'youtube', uri: 'https://youtu.be/abc' };
+    const auto = { kind: 'transcription', source, provider: 'auto' };
+    const overview = { kind: 'understanding', source, provider: 'codex', prompt: 'Summarize' };
+    const native = { ...overview, provider: 'google-gemini' };
+    const article = {
+      kind: 'article',
+      source,
+      provider: 'claude-code',
+      speech: 'auto',
+      inputLanguage: 'en',
+    };
+    for (const request of [
+      auto,
+      overview,
+      native,
+      article,
+      { ...overview, mode: 'detailed', speech: 'local' },
+    ])
+      expect(operations.submit.input.parse({ request })).toEqual({ request });
+    for (const request of [
+      { ...auto, model: 'm' },
+      { ...auto, prompt: 'names' },
+      { ...auto, provider: 'openai', prompt: 'names' },
+      { kind: 'transcription', source, prompt: 'names' },
+      { ...auto, speech: 'auto' },
+      { ...native, mode: 'overview' },
+      { ...native, speech: 'local' },
+      { ...overview, speech: 'codex' },
+      { ...article, mode: 'overview' },
+    ])
+      expect(operations.submit.input.safeParse({ request }).success).toBe(false);
+  });
+  it('requires an actual caption receipt without private acquisition fields', () => {
+    const transcription = {
+      provider: 'youtube',
+      trackKind: 'automatic',
+      language: 'en',
+      format: 'json3',
+      sha256: 'a'.repeat(64),
+      parserVersion: '1',
+    };
+    const result = {
+      kind: 'transcription',
+      text: 'hello',
+      segments: [],
+      timeRanges: [],
+      detectedLanguage: 'en',
+      provider: 'youtube',
+      model: null,
+      provenance: { transcription, evidenceDigests: ['b'.repeat(64)], reused: false },
+    };
+    expect(resultSchema.parse(result)).toEqual(result);
+    for (const invalid of [
+      { ...result, model: 'local' },
+      { ...result, provenance: {} },
+      { ...result, provenance: { transcription: { ...transcription, url: 'private' } } },
+      { ...result, provenance: { transcription, frameIntervalMs: 1000 } },
+    ])
+      expect(resultSchema.safeParse(invalid).success).toBe(false);
+  });
   it('exposes subscription understanding while attributing standalone ASR only to Codex', () => {
     for (const provider of ['codex', 'claude-code']) {
       const request = {
@@ -28,8 +89,9 @@ describe('wire contract', () => {
         operations.submit.input.safeParse({ request: { ...request, prompt: undefined } }).success,
       ).toBe(false);
       expect(
-        operations.submit.input.safeParse({ request: { ...request, kind: 'transcription' } })
-          .success,
+        operations.submit.input.safeParse({
+          request: { kind: 'transcription', provider, source: request.source },
+        }).success,
       ).toBe(provider === 'codex');
     }
   });
@@ -152,7 +214,7 @@ describe('wire contract', () => {
     for (const invalid of [
       { ...request, provider: 'google-gemini' },
       { ...request, provider: 'local' },
-      { ...request, inputLanguage: 'en' },
+      { ...request, mode: 'overview' },
       { ...request, targetLanguage: 'ru' },
       { ...request, prompt: '' },
       { ...request, prompt: 'x'.repeat(20_001) },
@@ -237,8 +299,14 @@ describe('wire contract', () => {
         'provenance.transcription provenance.transcription.engine ' +
         'provenance.transcription.model provenance.transcription.protocol ' +
         'provenance.transcription.provider provider segments segments.endMs segments.speaker ' +
-        'segments.startMs segments.text text'
-      ).split(' '),
+        'segments.startMs segments.text text ' +
+        'provenance.evidenceDigests provenance.fallbackReason provenance.mode provenance.reused ' +
+        'provenance.transcription.format provenance.transcription.language provenance.transcription.parserVersion ' +
+        'provenance.transcription.sha256 provenance.transcription.trackKind provenance.visuals ' +
+        'provenance.visuals.count provenance.visuals.strategy provenance.visuals.version'
+      )
+        .split(' ')
+        .sort(),
     );
     const article = result.article;
     for (const invalid of [

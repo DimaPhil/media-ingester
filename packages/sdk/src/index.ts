@@ -1,4 +1,5 @@
 export * from './ports.js';
+export * from './documents.js';
 export * from './errors.js';
 export * from './invariants.js';
 export * from './memory-repository.js';

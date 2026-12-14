@@ -201,6 +201,8 @@ export function aggregate(
   outputs: Record<string, ChunkOutput>,
   request: ChunkedRequest,
 ): MediaResult {
+  if (request.provider === 'auto')
+    throw new MediaError('invalid_request', 'Expected a resolved speech engine');
   const ordered = [...plan].sort((a, b) => a.index - b.index);
   const result: MediaResult = {
     kind: request.kind,
@@ -226,6 +228,16 @@ export function aggregate(
       const merged = (result.provenance ??= {});
       mergeProvenanceField(merged, output.provenance, 'transcription');
       mergeProvenanceField(merged, output.provenance, 'frameIntervalMs');
+      const visuals = output.provenance.visuals;
+      if (visuals) {
+        const previous = merged.visuals;
+        if (
+          previous &&
+          (previous.strategy !== visuals.strategy || previous.version !== visuals.version)
+        )
+          throw new MediaError('inconsistent_provenance', 'Chunk provenance disagrees on visuals');
+        merged.visuals = { ...visuals, count: (previous?.count ?? 0) + visuals.count };
+      }
     }
     result.detectedLanguage ??= output.detectedLanguage;
     // In an overlap, the chunk whose keep range holds an item's midpoint owns it.
@@ -283,5 +295,11 @@ export function validateChunk(output: ChunkOutput, request: MediaRequest, chunk:
         { outputStartMs: range.startMs, outputEndMs: range.endMs },
       );
   }
-  return validated;
+  return {
+    text: validated.text,
+    segments: validated.segments,
+    timeRanges: validated.timeRanges,
+    detectedLanguage: validated.detectedLanguage,
+    ...(validated.provenance ? { provenance: validated.provenance } : {}),
+  };
 }

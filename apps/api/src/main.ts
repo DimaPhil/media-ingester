@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import { serve } from '@hono/node-server';
+import { fallbackReasonSchema } from '@media-ingest/contracts';
 import { MediaSdk } from '@media-ingest/sdk';
 import {
   createDatabase,
@@ -6,6 +8,7 @@ import {
   PostgresDefaults,
   PostgresJobRetention,
   PostgresAuthStore,
+  NodeEvidenceBlobs,
   NodeMedia,
   NodeArticles,
   NodeSources,
@@ -28,24 +31,26 @@ const sql = createDatabase(config.DATABASE_URL, 10, (error) =>
   console.error(operationalErrorLog('database_connection_failed', error)),
 );
 // Migrations are an explicit deployment step, never a side effect of a request or startup.
-await sql.selectFrom('media_v1.jobs').select('id').limit(0).execute();
+await sql.selectFrom('media_v2.jobs').select('id').limit(0).execute();
 const migration = await sql
-  .selectFrom('media_v1.migrations')
+  .selectFrom('media_v2.migrations')
   .select('version')
   .orderBy('version', 'desc')
   .limit(1)
   .executeTakeFirst();
-if ((migration?.version ?? 0) < LATEST_MIGRATION_VERSION)
+if (migration?.version !== LATEST_MIGRATION_VERSION)
   throw new Error(`Apply migrations through ${LATEST_MIGRATION_VERSION} before starting the API`);
 const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON;
-const { files, retention } = createUploadStorage(sql, config.MEDIA_WORK_ROOT);
+const workRoot = join(config.MEDIA_WORK_ROOT, 'v2');
+const { files, retention } = createUploadStorage(sql, workRoot);
+const blobs = new NodeEvidenceBlobs(workRoot);
 const repository = new PostgresJobRepository(sql, undefined, retention);
 // Leftovers from an earlier process: attempt workspaces whose lease no process holds, and this
 // host's provably stale credential locks. Another live process keeps its own workspaces. No
 // subscription call runs yet and one API process owns this container's temporary directory
 // (ADR 0017), so every subscription temporary workspace is a leftover.
 const swept = await removeStaleWorkspaces({
-  workRoot: config.MEDIA_WORK_ROOT,
+  workRoot,
   isLive: ({ ownerId, jobId, attempt }) => repository.holdsLease(ownerId, jobId, attempt),
   tmpMinAgeMs: 0,
 });
@@ -120,8 +125,26 @@ const provider = new NodeProviders({
     claudeUnderstanding: config.MEDIA_CLAUDE_MODEL,
   },
 });
-const frames = new PostgresFrameStore(sql, config.MEDIA_WORK_ROOT);
+const frames = new PostgresFrameStore(sql, workRoot);
+const counters = new Set([
+  'caption_hit',
+  'caption_miss',
+  ...fallbackReasonSchema.options.map((reason) => `caption_${reason}`),
+  'transcript_hit',
+  'visuals_hit',
+  'downloaded_bytes',
+  'asr_ms',
+  'candidates',
+  'reasoning_calls',
+  'wall_ms',
+  'retries',
+]);
 const sdk = new MediaSdk({
+  blobs,
+  counter(name, value) {
+    if (counters.has(name) && Number.isFinite(value))
+      console.log(JSON.stringify({ level: 'info', event: 'media_counter', name, value }));
+  },
   defaults: new PostgresDefaults(sql),
   repository,
   sources,
@@ -157,6 +180,10 @@ const maintenance = startMaintenance({
   expireJobs: drainAll(() => jobRetention.drain(), JOB_EXPIRY_BATCH),
   pruneAuth: () => authStore.prune(),
   sweepFrames: drainAll(() => frames.sweep(FRAME_SWEEP_BATCH), FRAME_SWEEP_BATCH),
+  sweepEvidence: async () => {
+    await repository.sweepEvidence();
+    await blobs.sweep(sql);
+  },
   intervalMs: config.MEDIA_MAINTENANCE_INTERVAL_MS,
   onError: (task, error) =>
     console.error(operationalErrorLog('maintenance_failed', error, { task })),

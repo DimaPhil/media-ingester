@@ -8,6 +8,84 @@ import {
   stitchOverlap,
 } from '../src/index.js';
 import type { Chunk, ChunkOutput, LoudnessProfile } from '../src/index.js';
+import { overviewPlan, relativeInput } from '../src/windows.js';
+
+describe('prepared evidence windows', () => {
+  const segments = [
+    { startMs: 50, endMs: 100, text: 'a'.repeat(140_000) },
+    { startMs: 200, endMs: 350, text: 'b'.repeat(50_000) },
+    { startMs: 300, endMs: 400, text: 'c'.repeat(70_000) },
+  ];
+
+  it('uses one window for short or silent media and never splits overlapping groups', () => {
+    const whole = [{ index: 0, startMs: 0, endMs: 500 }];
+    expect(overviewPlan([], 500, 1)).toEqual(whole);
+    expect(overviewPlan(segments.slice(0, 2), 500, 1)).toEqual(whole);
+    expect(overviewPlan(segments, 500, 2)).toEqual([
+      { index: 0, startMs: 0, endMs: 200 },
+      { index: 1, startMs: 200, endMs: 500 },
+    ]);
+  });
+
+  it('counts JSON escaping and accepts exactly the serialized character budget', () => {
+    const cue = { startMs: 0, endMs: 100, text: '"\n' };
+    cue.text += 'x'.repeat(240_000 - JSON.stringify([cue]).length);
+    expect(overviewPlan([cue], 100, 1)).toEqual([{ index: 0, startMs: 0, endMs: 100 }]);
+    expect(() => overviewPlan([cue, { startMs: 100, endMs: 100, text: 'end' }], 100)).toThrow(
+      expect.objectContaining({ code: 'media_too_large' }),
+    );
+    expect(() => overviewPlan([{ ...cue, text: `${cue.text}x` }], 100, 1)).toThrow(
+      expect.objectContaining({ code: 'media_too_large', retryable: false }),
+    );
+  });
+
+  it('rejects oversized groups and excess windows instead of shortening the evidence', () => {
+    const failure = expect.objectContaining({ code: 'media_too_large', retryable: false });
+    expect(() => overviewPlan(segments, 500, 1)).toThrow(failure);
+    expect(() =>
+      overviewPlan([{ ...segments[0]!, endMs: 250 }, ...segments.slice(1)], 500, 2),
+    ).toThrow(failure);
+    expect(() =>
+      overviewPlan([{ startMs: 0, endMs: 1, text: 'a'.repeat(240_000) }], 500, 2),
+    ).toThrow(failure);
+  });
+
+  it('clips cues and assigns boundary frames exactly once without mutating evidence', () => {
+    const transcript: ChunkOutput = {
+      text: 'before across after',
+      segments: [
+        { startMs: 10, endMs: 100, text: 'before' },
+        { startMs: 90, endMs: 120, text: 'across' },
+        { startMs: 120, endMs: 180, text: 'after' },
+      ],
+      detectedLanguage: 'en',
+      timeRanges: [],
+    };
+    const frames = [0, 99, 100, 200].map((atMs) => ({
+      id: String(atMs),
+      atMs,
+      bytes: Uint8Array.of(atMs),
+    }));
+    const original = structuredClone({ transcript, frames });
+    const first = relativeInput(transcript, frames, { index: 0, startMs: 0, endMs: 100 }, 200);
+    const last = relativeInput(transcript, frames, { index: 1, startMs: 100, endMs: 200 }, 200);
+    expect(first.frames).toEqual(frames.slice(0, 2));
+    expect(first.segmentIds).toEqual([0, 1]);
+    expect(last.segmentIds).toEqual([1, 2]);
+    expect(first.transcript.text).toBe('before across');
+    expect(last.transcript.text).toBe('across after');
+    expect(first.transcript.segments.at(-1)).toEqual({ startMs: 90, endMs: 100, text: 'across' });
+    expect(last.durationMs).toBe(100);
+    expect(last.frames).toEqual(
+      frames.slice(2).map((frame) => ({ ...frame, atMs: frame.atMs - 100 })),
+    );
+    expect(last.transcript.segments).toEqual([
+      { startMs: 0, endMs: 20, text: 'across' },
+      { startMs: 20, endMs: 80, text: 'after' },
+    ]);
+    expect({ transcript, frames }).toEqual(original);
+  });
+});
 
 const frameMs = 20;
 function profile(durationMs: number, level: (ms: number) => number): LoudnessProfile {
@@ -272,9 +350,18 @@ describe('worker boundary analysis and source selection', () => {
 
   it('keeps full sources for video providers and skips analysis for single-chunk media', async () => {
     const { sdk, sources, media } = fixture(1_500, 'video');
-    await sdk.submit('alice', request);
+    await sdk.submit('alice', {
+      kind: 'understanding',
+      source: request.source,
+      provider: 'google-gemini',
+      prompt: 'Describe the video',
+    });
     await sdk.runNext();
-    expect((sources.materialize.mock.calls[0] as unknown[])[2]).toBeUndefined();
+    expect(sources.materialize).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      undefined,
+    );
     expect(media.loudness).not.toHaveBeenCalled();
   });
 });

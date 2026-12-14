@@ -15,7 +15,7 @@ describe('built-in provider capabilities', () => {
       const request = {
         kind,
         provider,
-        prompt: 'Describe the clip',
+        ...(kind === 'understanding' ? { prompt: 'Describe the clip' } : {}),
         source: { kind: 'upload', uri: 'clip' },
       };
       expect(requestSchema.safeParse(request).success).toBe(capabilities[kind]);

@@ -7,10 +7,17 @@ Options:
   -h, --help                     display help for command
 
 Commands:
-  methods [options]              List processing providers, billing,
-                                 configuration and defaults
-  submit [options]               Queue transcription, media understanding or an
-                                 article with video frames
+  methods [options]              List defaults, modes, speech choices and
+                                 billing. Configured does not verify
+                                 authentication. Auto transcription tries
+                                 original YouTube captions then local speech
+                                 only.
+  submit [options]               Queue transcription, understanding or an
+                                 article. Omit provider for Admin defaults.
+                                 Subscription understanding defaults to
+                                 overview; use detailed for brief events.
+                                 Subscription speech defaults to auto. Gemini
+                                 understanding uses native inputs.
   get [options] [id]             Read job status and result
   list [options]                 List recent jobs
   retry [options] [id]           Retry a failed job using saved chunk results

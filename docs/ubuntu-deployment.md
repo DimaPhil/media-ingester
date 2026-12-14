@@ -1,6 +1,6 @@
 # Ubuntu configuration and deployment
 
-The [Compose service](../docker-compose.yml) binds Media Ingest to host loopback on port 4000 and persists uploads and subscription credentials in named volumes. Provision the database and ingress before starting the replacement service. The [configuration schema](../apps/api/src/config.ts) defines accepted values.
+The [Compose service](../docker-compose.yml) binds Media Ingest to host loopback on port 4000 and persists uploads, private evidence, published figures and subscription credentials in named volumes. Provision the database and ingress before starting the replacement service. The [configuration schema](../apps/api/src/config.ts) defines accepted values.
 
 | Setting | What to supply |
 | --- | --- |
@@ -15,7 +15,7 @@ The [Compose service](../docker-compose.yml) binds Media Ingest to host loopback
 Neon suspends a compute after five minutes without queries; on the Free plan that delay is fixed and compute time counts against the monthly CU-hour allowance. Idle workers therefore issue no queries: submissions and retries wake them inside the API process, and housekeeping runs when the queue empties. Two optional settings control the remaining periodic queries ([ADR 0013](adr/0013-idle-database-quiet.md)). Both timers start together, so an idle service wakes the compute about twice an hour by default.
 
 - `MEDIA_WORKER_IDLE_POLL_MS` (default `1800000`, 30 minutes; 1000 to 86400000): fallback claim that recovers jobs whose lease expired without a process restart and jobs queued by another process. A job interrupted by a restart or deploy resumes about a minute after startup, once its lease expires. Values below five minutes keep a Neon compute awake.
-- `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry and auth pruning.
+- `MEDIA_MAINTENANCE_INTERVAL_MS` (default `3600000`, one hour; 60000 to 86400000): fallback pass for completed-upload cleanup, 30-day job expiry, expired unpinned evidence and orphan file cleanup, and auth pruning.
 - `MEDIA_DOWNLOAD_TIMEOUT_MS` (default `900000`, 15 minutes; 60000 to 86400000): deadline for resolving and downloading one source. Raise it with `MEDIA_MAX_DOWNLOAD_BYTES` for slow hosts.
 - `MEDIA_PROVIDER_TIMEOUT_MS` (default `600000`, 10 minutes; 60000 to 7200000): deadline for each API provider call (upload, processing wait, each generation).
 - `MEDIA_INTERNAL_HOSTS` (Compose default `media-ingester-api-1:4000`): comma-separated `host[:port]` values accepted as `Host` besides the public origin, for services on a shared Docker network that cannot resolve the public name. Any other `Host` is refused with `invalid_host`.
@@ -78,15 +78,9 @@ Proxy failures that only the operator can fix fail Telegram jobs at once with `s
 
 For Neon, link the desired project and branch with `neon init` and run `neon deploy` from the repository root. The [Neon policy](../neon.ts) uses Postgres. Transfer the pulled `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the service environment over SSH. The API uses the pooled connection and the explicit migration command prefers the direct connection. Keep both URLs out of Git.
 
-For the upload retention upgrade, stop every older API/worker instance sharing the database and media volume before starting the new version. Run the explicit migration first. Migration 002 does not backfill cleanup of historical completed jobs.
+For a replacement follow [offline cutover and rollback](../README.md#offline-cutover-and-rollback), including the drain and paired snapshot before migration. Do not mount v1 storage. Use an unused Compose project for **every** v2 command, login and automation run, for example `export COMPOSE_PROJECT_NAME=media-v2`. Confirm the resulting `media-data` volume is empty and set `MEDIA_INTERNAL_HOSTS` to the actual trusted internal host and port (for example `media-v2-api-1:4000`), updating internal clients too. Provision fresh writable cookie jars if needed and log in again in the new credential volumes. Never copy refresh tokens.
 
-Prepare the private service environment from [the example](../.env.example), back up the database and media volume, and configure the selected providers (see the [README](../README.md#run)). Run the following in the reviewed Media Ingest checkout during deployment:
-
-For migration 003, stop every old API/worker before migrating. The migration backfills completed outputs into durable history and adds indexed terminal-job expiry. The new API requires migration 003 and starts bounded cleanup at startup, then on the maintenance timer. Back up the database before enabling the 30-day cleanup policy.
-
-Migration 004 adds an index for result reuse ([ADR 0008](adr/0008-result-reuse.md)). It changes no data and older instances can keep running while it applies; run the explicit migration before or after starting the new version.
-
-Migration 005 adds the `article_frames` table for article jobs ([ADR 0018](adr/0018-local-transcription-and-article-jobs.md)). It changes no existing data; older instances can keep running while it applies, and the 1.8.0 API refuses to start without it. The first 1.8.0 image build downloads the 487 MB speech model once and verifies its SHA-256; later builds reuse the cached layer. Article frames are stored under `/data/frames` in the `media-data` volume, so back that directory up with the database.
+Prepare the private service environment from the deployment example and configure [providers](../README.md#run). Back up all of `/data`, including `/data/v2/frames` and `/data/v2/evidence`, together with PostgreSQL. Do not expose the volume over HTTP. In the reviewed checkout with external traffic paused:
 
 ```sh
 docker compose build
@@ -94,7 +88,7 @@ docker compose run --rm api node dist/migrate.js
 docker compose up -d
 ```
 
-The migration explicitly creates the application's schema. Startup checks it. Verify the deployed origin's `/healthz`, authenticated `info` and one representative job through the intended provider. For subscription jobs, complete native login in the dedicated Compose volumes first.
+The migration creates only `media_v2`; startup checks it rather than migrating. Verify `/healthz` and authenticated `info`, then complete the [smoke and quality checks](../README.md#offline-cutover-and-rollback) before reopening traffic. Keep the old project stopped and intact for rollback; do not remove volumes.
 
 ## Read job failures
 

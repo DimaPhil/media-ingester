@@ -39,7 +39,11 @@ export function publicError(error: unknown): {
     return {
       status: 400,
       error: {
-        code: 'invalid_input',
+        code: error.issues.some(
+          (issue) => issue.path[0] === 'request' && issue.code === 'invalid_union',
+        )
+          ? 'invalid_request'
+          : 'invalid_input',
         message: 'Input did not match the operation schema',
         retryable: false,
         issues: error.issues.map(({ path, message }) => ({ path, message })),

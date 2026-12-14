@@ -185,7 +185,16 @@ function renderSettings({ defaults, methods }: Settings) {
         method.billing === 'metered'
           ? '[Metered API] ' + method.provider
           : method.provider + ' · ' + method.billing;
-      const option = node('option', name + suffix);
+      const choices = [
+        method.modes.length ? 'modes: ' + method.modes.join('/') : '',
+        method.speech.length ? 'speech: ' + method.speech.join('/') : '',
+      ].filter(Boolean);
+      const option = node(
+        'option',
+        [method.provider === 'auto' ? 'auto · YouTube captions then local' : name, ...choices].join(
+          ' · ',
+        ) + suffix,
+      );
       option.value = method.provider;
       option.disabled = !method.configured;
       select.append(option);
@@ -371,7 +380,19 @@ function renderHistory() {
     row.append(
       media,
       kind,
-      node('td', record.request.provider, 'provider'),
+      node(
+        'td',
+        [
+          record.request.kind === 'transcription'
+            ? (record.provenance?.transcription?.provider ?? record.request.provider)
+            : record.request.provider,
+          record.provenance?.mode,
+          record.cachedFrom || record.provenance?.reused ? 'reused' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        'provider',
+      ),
       node('td', dateLabel(record.completedAt), 'no-wrap'),
       action,
     );
@@ -480,8 +501,10 @@ function renderResult(record: ProcessedMedia) {
   container.replaceChildren();
   const fields = [
     ['Output', kindLabel(record.request.kind)],
-    ['Provider', record.result.provider],
-    ['Model', record.result.model],
+    ['Requested method', record.request.provider],
+    ['Producer', record.result.provider],
+    ['Model', record.result.model ?? 'Not applicable'],
+    ['Inspection', record.media?.inspection.basis ?? 'Unspecified'],
     ['Processed', dateLabel(record.completedAt)],
     ['Language', record.result.detectedLanguage ?? 'Unspecified'],
     ['Duration', record.media ? durationLabel(record.media.inspection.durationMs) : 'Unavailable'],
@@ -494,6 +517,31 @@ function renderResult(record: ProcessedMedia) {
     ],
     ['Media ID', record.mediaId],
   ];
+  const receipt = record.result.provenance;
+  if (record.request.kind !== 'transcription' && record.request.speech)
+    fields.push(['Speech policy', record.request.speech]);
+  if (receipt?.mode) fields.push(['Mode', receipt.mode]);
+  if (record.cachedFrom) fields.push(['Reused from', record.cachedFrom]);
+  else if (receipt?.reused !== undefined) fields.push(['Reused', receipt.reused ? 'Yes' : 'No']);
+  const speech = receipt?.transcription;
+  if (speech)
+    fields.push([
+      'Speech',
+      speech.provider === 'youtube'
+        ? `YouTube · ${speech.trackKind} · ${speech.language} · ${speech.format}`
+        : `${speech.provider} · ${speech.provider === 'codex' ? speech.protocol : speech.model}`,
+    ]);
+  if (receipt?.fallbackReason) fields.push(['Caption fallback', receipt.fallbackReason]);
+  if (receipt?.visuals)
+    fields.push([
+      'Frames',
+      `${receipt.visuals.count} · ${receipt.visuals.strategy} · ${receipt.visuals.version}`,
+    ]);
+  if (receipt?.frameIntervalMs) fields.push(['Frame interval', `${receipt.frameIntervalMs} ms`]);
+  if (speech?.provider === 'youtube')
+    fields.push(['Caption SHA-256', speech.sha256], ['Caption parser', speech.parserVersion]);
+  if (receipt?.evidenceDigests?.length)
+    fields.push(['Evidence SHA-256', receipt.evidenceDigests.join(' ')]);
   const info = node('dl', undefined, 'detail-grid');
   for (const [label, value] of fields) {
     const item = node('div');

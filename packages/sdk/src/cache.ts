@@ -1,43 +1,67 @@
-import type { MediaRequest, ProcessedMedia, ResolvedSource } from '@media-ingest/contracts';
+import { createHash } from 'node:crypto';
+import type { ResolvedSource } from '@media-ingest/contracts';
+import type { EvidenceManifest } from './documents.js';
+import type { JobRecord, MediaIdentity } from './ports.js';
 
-/** Bounded candidate scan per media identity. A miss only costs a fresh run. */
-export const RESULT_CACHE_CANDIDATES = 100;
+export function sha256(bytes: Uint8Array | string) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
 
-/**
- * Request fields that define an equivalent output. Source identity is matched separately.
- * Transcription ignores its optional prompt hint; understanding and articles require the exact
- * prompt, and an article without a prompt only matches another without one.
- */
-export function resultCacheKey(request: MediaRequest): string {
-  const languages =
-    request.kind === 'article'
-      ? [null, null]
-      : [request.inputLanguage ?? null, request.targetLanguage ?? null];
-  return JSON.stringify([
-    request.kind,
-    request.provider,
-    request.model ?? null,
-    ...languages,
-    request.kind === 'transcription' ? null : (request.prompt ?? null),
+export function digest(value: unknown): string {
+  return sha256(
+    JSON.stringify([2, value], (_key, item: unknown) =>
+      item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(
+            Object.entries(item).sort(([left], [right]) =>
+              left < right ? -1 : left > right ? 1 : 0,
+            ),
+          )
+        : item,
+    ),
+  );
+}
+
+export function outputDigest(manifest: EvidenceManifest) {
+  return digest([
+    manifest.version,
+    manifest.transcript ?? null,
+    manifest.blobs.map((blob) => [blob.sha256, blob.sizeBytes, blob.id ?? null, blob.atMs ?? null]),
   ]);
 }
 
-/**
- * Returns the newest candidate produced by an equivalent request. Candidates are newest first.
- * Site media IDs are only unique per site, so `site` restricts them to the same source kind and
- * download provider. Content fingerprints need no namespace.
- */
-export function findReusableResult(
-  request: MediaRequest,
-  candidates: ProcessedMedia[],
-  site?: ResolvedSource,
-): ProcessedMedia | undefined {
-  const key = resultCacheKey(request);
-  return candidates.find(
-    (candidate) =>
-      (!site ||
-        (candidate.request.source.kind === request.source.kind &&
-          candidate.media?.source.metadata.downloadProvider === site.metadata.downloadProvider)) &&
-      resultCacheKey(candidate.request) === key,
-  );
+export function mediaIdentity(
+  { source, metadata }: ResolvedSource,
+  fingerprint: string | null,
+): MediaIdentity {
+  const namespace = JSON.stringify([source.kind, metadata.downloadProvider ?? null]);
+  if (source.kind === 'upload' && fingerprint) return { namespace, sourceKey: fingerprint };
+  return {
+    namespace,
+    sourceKey:
+      typeof metadata.mediaId === 'string' && metadata.mediaId
+        ? metadata.mediaId
+        : digest(['locator', source.uri]),
+  };
+}
+
+export function resultCacheKey(job: JobRecord) {
+  const { request, settings, preparation } = job;
+  const recipes = Object.entries(job.pins ?? {})
+    .sort(([left], [right]) => left.localeCompare(right, 'en', { numeric: true }))
+    .map(([slot, pin]) => [slot, pin.inputKey, pin.outputDigest]);
+  return digest([
+    'result',
+    request.kind,
+    recipes,
+    preparation?.route,
+    request.kind === 'transcription' ? null : request.provider,
+    request.kind === 'transcription' ? null : (request.model ?? null),
+    request.prompt ?? null,
+    request.inputLanguage ?? null,
+    request.kind === 'article' ? null : (request.targetLanguage ?? null),
+    request.kind === 'understanding' ? (request.mode ?? null) : null,
+    request.kind === 'transcription' ? null : settings?.template,
+    request.kind === 'article' ? settings?.renderer : null,
+    request.kind === 'transcription' ? null : preparation?.fingerprint,
+  ]);
 }

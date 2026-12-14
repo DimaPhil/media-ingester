@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NodeProviders } from '../src/providers.js';
 import { CodexReasoner } from '../src/reasoning/codex.js';
@@ -23,11 +24,32 @@ const context = {
 const artifact = { uri: '/tmp/clip', fileName: 'clip.mp4', fingerprint: 'hash' };
 const source = { kind: 'upload' as const, uri: 'clip' };
 const output = { text: 'spoken words', segments: [], timeRanges: [], detectedLanguage: null };
+const prepared = { transcript: output, durationMs: 1000, frames: [] };
 const transcriber = { configured: true, transcribe: vi.fn() };
 const subscription = { codexHome: '/auth/codex', claudeHome: '/auth/claude', transcriber };
 beforeEach(() => vi.resetAllMocks());
 
 describe('subscription provider dispatch', () => {
+  it('routes automatic fallback only to the pinned local transcriber', async () => {
+    const provider = new NodeProviders({ subscription });
+    const request: MediaRequest = { kind: 'transcription', provider: 'auto', source };
+    expect(provider.resolveModel(request)).toEqual(
+      provider.resolveModel({ ...request, provider: 'local' }),
+    );
+    expect(
+      await readFile(new URL('../../../scripts/fetch-asr-model.sh', import.meta.url), 'utf8'),
+    ).toContain(provider.localChecksum);
+    expect(provider.sourceMedia(request)).toBe('audio');
+    expect(provider.alternatives(request)).toEqual([]);
+    transcriber.transcribe.mockResolvedValue(output);
+    await expect(provider.process(artifact, request, context)).resolves.toEqual(output);
+    expect(transcriber.transcribe).toHaveBeenCalledOnce();
+    expect(transcribeCodexAudio).not.toHaveBeenCalled();
+    expect(() => new NodeProviders().assertConfigured(request)).toThrow('MEDIA_ASR_MODEL_DIR');
+    expect(() => provider.assertConfigured({ ...request, targetLanguage: 'fr' })).toThrow(
+      'does not translate',
+    );
+  });
   it('pins transcription protocol and preserves explicit understanding models', () => {
     const provider = new NodeProviders({
       models: { codexUnderstanding: 'chosen-codex', claudeUnderstanding: 'chosen-claude' },
@@ -173,9 +195,16 @@ describe('subscription provider dispatch', () => {
   it('never routes subscription understanding to Codex transcription', async () => {
     vi.mocked(understandSubscription).mockResolvedValue(output);
     const provider = new NodeProviders({ subscription });
-    for (const id of ['codex', 'claude-code'] as const)
-      await provider.process(
+    await expect(
+      provider.process(
         artifact,
+        { kind: 'understanding', provider: 'codex', prompt: 'Describe', source },
+        context,
+      ),
+    ).rejects.toThrow('prepared evidence');
+    for (const id of ['codex', 'claude-code'] as const)
+      await provider.reason(
+        prepared,
         { kind: 'understanding', provider: id, prompt: 'Describe', source },
         context,
       );
@@ -196,9 +225,9 @@ describe('subscription provider dispatch', () => {
       expect(provider.inputFormat(request, video)).toBe('video');
       expect(provider.inputFormat(request, { ...video, hasVideo: false })).toBe('audio_pcm');
       vi.mocked(understandSubscription).mockResolvedValue(output);
-      expect(await provider.process(artifact, request, context)).toEqual(output);
+      expect(await provider.reason(prepared, request, context)).toEqual(output);
       expect(understandSubscription).toHaveBeenCalledWith(
-        artifact,
+        prepared,
         request,
         context,
         subscription,

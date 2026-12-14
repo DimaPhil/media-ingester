@@ -104,7 +104,7 @@ export function transcriptLines(
 export interface WriterContext {
   durationMs: number;
   transcript: ChunkOutput;
-  candidates: CandidateFrame[];
+  candidates: Pick<CandidateFrame, 'id' | 'atMs'>[];
   /** The caller's prompt: reader focus, output language, categories to choose from. */
   prompt?: string;
 }
@@ -133,7 +133,7 @@ export async function writerPrompt(context: WriterContext): Promise<string> {
       : 'The video has no usable frames. Every `figure` must be null.',
     '## Transcript',
     lines
-      ? `Machine-made transcript, one line per passage, as \`[milliseconds from the start] text\`.${condensed ? ' It was shortened to fit: a line ending in … continues beyond what is shown.' : ''}\n${lines}`
+      ? `Source transcript, one line per passage, as \`[milliseconds from the start] text\`.${condensed ? ' It was shortened to fit: a line ending in … continues beyond what is shown.' : ''}\n${lines}`
       : 'The video has no speech. Write from what the frames show and take timestamps from the frames.',
   ].join('\n\n');
 }

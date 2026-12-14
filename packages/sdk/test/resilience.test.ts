@@ -445,7 +445,7 @@ describe('bounded, checkpointed translation', () => {
     const job = await sdk.submit('alice', {
       ...request,
       kind: 'understanding',
-      provider: 'codex',
+      provider: 'google-gemini',
       prompt: 'Summarize',
       targetLanguage: 'fr',
     });
@@ -458,12 +458,14 @@ describe('bounded, checkpointed translation', () => {
     expect(provider.synthesize).toHaveBeenCalledOnce();
   });
 
-  it('skips translation of blank text and rejects a blank translation of real text', async () => {
+  it('rejects empty speech before translation and blank translations of real text', async () => {
     const silent = fixture();
     silent.provider.process.mockResolvedValue({ ...output, text: '', segments: [] });
     const quiet = await silent.sdk.submit('alice', { ...request, targetLanguage: 'fr' });
     await silent.sdk.runNext();
-    expect((await silent.sdk.get('alice', quiet.id)).result?.translatedText).toBe('');
+    expect((await silent.sdk.get('alice', quiet.id)).error).toMatchObject({
+      code: 'invalid_media',
+    });
     expect(silent.provider.translate).not.toHaveBeenCalled();
 
     const blank = fixture();
@@ -568,7 +570,10 @@ describe('submission and reads', () => {
       expect(read).not.toHaveProperty('chunks');
       expect(read).not.toHaveProperty('plan');
       expect(read).not.toHaveProperty('finalization');
-      expect(read?.completedChunks).toBe(2);
+      expect(read).not.toHaveProperty('speechChunks');
+      expect(read).not.toHaveProperty('preparation');
+      expect(read).not.toHaveProperty('pins');
+      expect(read).toMatchObject({ completedChunks: 2, totalChunks: 2 });
     }
     const queued = await sdk.submit('alice', { ...request, force: true });
     const lease = (await repository.claim(1000, 100))!;

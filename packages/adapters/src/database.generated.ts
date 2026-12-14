@@ -26,7 +26,7 @@ export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
-export interface MediaV1ArticleFrames {
+export interface MediaV2ArticleFrames {
   bytes: number;
   created_at: Generated<Timestamp>;
   id: string;
@@ -34,55 +34,130 @@ export interface MediaV1ArticleFrames {
   owner_id: string;
 }
 
-export interface MediaV1AuthEntries {
+export interface MediaV2Artifacts {
+  blob_ref: string | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  inspection: Documents['inspection'];
+  media_id: string;
+  owner_id: string;
+  rendition: string;
+  role: string;
+  sha256: string;
+  size_bytes: Int8;
+}
+
+export interface MediaV2AuthEntries {
   expires_at: Int8;
   key: string;
   value: Json;
 }
 
-export interface MediaV1JobChunks {
-  chunk_index: number;
-  detected_language: string | null;
-  job_id: string;
-  output_text: string;
-  provenance: Documents['provenance'];
-  segments: Documents['segments'];
-  time_ranges: Documents['timeRanges'];
-}
-
-export interface MediaV1Jobs {
-  created_at: Timestamp;
-  data: Documents['job'];
-  expires_at: Timestamp | null;
+export interface MediaV2Evidence {
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
   id: string;
-  idempotency_key: string | null;
-  lease_expires_at: Int8 | null;
-  lease_token: string | null;
+  input_key: string;
+  is_current: boolean;
+  kind: string;
+  manifest: Documents['manifest'];
+  media_id: string;
+  output_digest: string;
   owner_id: string;
-  status: string;
+  reusable: boolean;
 }
 
-export interface MediaV1Migrations {
-  applied_at: Generated<Timestamp>;
-  version: number;
-}
-
-export interface MediaV1ProcessedMedia {
-  completed_at: Timestamp;
-  data: Documents['media'];
-  id: string;
+export interface MediaV2EvidenceArtifacts {
+  artifact_id: string;
+  evidence_id: string;
   media_id: string;
   owner_id: string;
 }
 
-export interface MediaV1ProcessingDefaults {
+export interface MediaV2JobChunks {
+  chunk_index: number;
+  job_id: string;
+  output: Documents['checkpoint'];
+  stage: string;
+}
+
+export interface MediaV2JobEvidence {
+  evidence_id: string;
+  job_id: string;
+  media_id: string;
+  owner_id: string;
+  slot: string;
+}
+
+export interface MediaV2Jobs {
+  attempt: Generated<number>;
+  completed_chunks: Generated<number>;
+  created_at: Timestamp;
+  error: Documents['error'];
+  expires_at: Timestamp | null;
+  finalization: Documents['finalization'];
+  id: string;
+  idempotency_key: string | null;
+  interrupted_attempts: number | null;
+  lease_expires_at: Int8 | null;
+  lease_token: string | null;
+  media_id: string | null;
+  owner_id: string;
+  plan: Documents['plan'];
+  planned_media: Documents['details'];
+  preparation: Documents['preparation'];
+  request: Documents['request'];
+  settings: Documents['settings'];
+  source_fingerprint: string | null;
+  stage: string | null;
+  status: string;
+  submitted_hash: string | null;
+  total_chunks: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface MediaV2Media {
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  metadata: Documents['inspection'];
+  namespace: string;
+  owner_id: string;
+  source_key: string;
+  source_kind: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface MediaV2Migrations {
+  applied_at: Generated<Timestamp>;
+  version: number;
+}
+
+export interface MediaV2ProcessingDefaults {
   article: string;
   singleton: Generated<boolean>;
   transcription: string;
   understanding: string;
 }
 
-export interface MediaV1UploadRetention {
+export interface MediaV2Results {
+  completed_at: Timestamp;
+  created_at: Timestamp;
+  details: Documents['details'];
+  evidence_digests: Documents['digests'];
+  external_id: string;
+  fingerprint: string | null;
+  id: string;
+  media_id: string;
+  output: Documents['output'];
+  owner_id: string;
+  provenance: Documents['provenance'];
+  request: Documents['request'];
+  result_key: string | null;
+  reused_from: string | null;
+}
+
+export interface MediaV2UploadRetention {
   next_attempt_at: Generated<Timestamp>;
   owner_id: string;
   state: string;
@@ -90,12 +165,17 @@ export interface MediaV1UploadRetention {
 }
 
 export interface DB {
-  "media_v1.article_frames": MediaV1ArticleFrames;
-  "media_v1.auth_entries": MediaV1AuthEntries;
-  "media_v1.job_chunks": MediaV1JobChunks;
-  "media_v1.jobs": MediaV1Jobs;
-  "media_v1.migrations": MediaV1Migrations;
-  "media_v1.processed_media": MediaV1ProcessedMedia;
-  "media_v1.processing_defaults": MediaV1ProcessingDefaults;
-  "media_v1.upload_retention": MediaV1UploadRetention;
+  "media_v2.article_frames": MediaV2ArticleFrames;
+  "media_v2.artifacts": MediaV2Artifacts;
+  "media_v2.auth_entries": MediaV2AuthEntries;
+  "media_v2.evidence": MediaV2Evidence;
+  "media_v2.evidence_artifacts": MediaV2EvidenceArtifacts;
+  "media_v2.job_chunks": MediaV2JobChunks;
+  "media_v2.job_evidence": MediaV2JobEvidence;
+  "media_v2.jobs": MediaV2Jobs;
+  "media_v2.media": MediaV2Media;
+  "media_v2.migrations": MediaV2Migrations;
+  "media_v2.processing_defaults": MediaV2ProcessingDefaults;
+  "media_v2.results": MediaV2Results;
+  "media_v2.upload_retention": MediaV2UploadRetention;
 }

@@ -7,6 +7,7 @@ import {
   type Chunk,
   type MediaInspection,
   type ProviderAdapter,
+  type PreparedInput,
   type RemoteMedia,
   type SynthesisInput,
 } from '@media-ingest/sdk';
@@ -16,6 +17,7 @@ import { GeminiProvider } from './providers/gemini.js';
 import { GoogleSpeechProvider } from './providers/google-speech.js';
 import { LocalProvider } from './providers/local.js';
 import { OpenAiProvider } from './providers/openai.js';
+import { frameIntervalMs, prepareVisuals } from './subscription-media.js';
 import type { SubscriptionUnderstandingOptions } from './reasoning/reasoner.js';
 
 export {
@@ -40,6 +42,10 @@ export { removeStaleCredentialLocks } from './subscription-runtime.js';
 
 /** Optional capabilities; an override without them keeps the default download-and-concatenate path. */
 type OptionalCapability =
+  | 'reason'
+  | 'visuals'
+  | 'frameIntervalMs'
+  | 'localChecksum'
   | 'sourceMedia'
   | 'synthesize'
   | 'remoteMedia'
@@ -50,8 +56,10 @@ type OptionalCapability =
 export type NodeProviderAdapter = Required<Omit<ProviderAdapter, OptionalCapability>> &
   Pick<ProviderAdapter, OptionalCapability>;
 
+type Engine = Exclude<MediaRequest['provider'], 'auto'>;
 export interface NodeProviderOptions {
-  overrides?: Partial<Record<MediaRequest['provider'], NodeProviderAdapter>>;
+  overrides?: Partial<Record<Engine, NodeProviderAdapter>>;
+  localChecksum?: string;
   openaiApiKey?: string;
   geminiApiKey?: string;
   /** Let Gemini read public YouTube videos itself instead of downloading them. Default true. */
@@ -87,11 +95,19 @@ export const BUILTIN_PROVIDER_CAPABILITIES = {
 const apiProviders = ['openai', 'google-gemini', 'google-speech'] as const;
 
 export class NodeProviders implements NodeProviderAdapter {
-  private readonly providers: Record<MediaRequest['provider'], NodeProviderAdapter>;
+  private readonly providers: Record<Engine, NodeProviderAdapter>;
+  readonly frameIntervalMs = frameIntervalMs;
+  readonly localChecksum: string;
+  private readonly subscription: SubscriptionUnderstandingOptions;
   private readonly configured: ReadonlySet<MediaRequest['provider']>;
 
   constructor(options: NodeProviderOptions = {}) {
     const { models, timeoutMs, overrides } = options;
+    this.subscription = options.subscription ?? {};
+    this.localChecksum =
+      options.localChecksum ??
+      overrides?.local?.localChecksum ??
+      'a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1';
     const openai = {
       apiKey: options.openaiApiKey,
       model: models?.openai,
@@ -163,33 +179,62 @@ export class NodeProviders implements NodeProviderAdapter {
     );
   }
 
-  /** Delegates to the selected provider; an override without the check is assumed configured. */
+  private adapter(request: ProviderCheck) {
+    return this.providers[request.provider === 'auto' ? 'local' : request.provider];
+  }
+
+  visuals(
+    artifact: Artifact,
+    window: Chunk,
+    strategy: 'scenes' | 'periodic',
+    context: AdapterContext,
+  ) {
+    return prepareVisuals(artifact, window, strategy, context, this.subscription);
+  }
+
+  async reason(
+    input: PreparedInput,
+    request: Extract<ChunkedRequest, { kind: 'understanding' }>,
+    context: AdapterContext,
+  ) {
+    const provider = this.adapter(request);
+    if (!provider.reason)
+      throw new MediaError('invalid_request', 'Provider cannot reason over prepared evidence');
+    return provider.reason(input, request, context);
+  }
+
   assertConfigured(request: ProviderCheck): void {
-    this.providers[request.provider].assertConfigured?.(request);
+    this.adapter(request).assertConfigured?.(request);
   }
 
   resolveModel(request: MediaRequest) {
-    return this.providers[request.provider].resolveModel(request);
+    return this.adapter(request).resolveModel(
+      request.provider === 'auto' ? { ...request, provider: 'local' } : request,
+    );
   }
 
   chunkDurationMs(request: ChunkedRequest) {
-    return this.providers[request.provider].chunkDurationMs(request);
+    return this.adapter(request).chunkDurationMs(request);
   }
 
   inputFormat(request: ChunkedRequest, inspection: MediaInspection) {
-    return this.providers[request.provider].inputFormat(request, inspection);
+    return this.adapter(request).inputFormat(request, inspection);
   }
 
   sourceMedia(request: ChunkedRequest): 'audio' | 'video' {
-    return this.providers[request.provider].sourceMedia?.(request) ?? 'video';
+    return this.adapter(request).sourceMedia?.(request) ?? 'video';
   }
 
   process(artifact: Artifact, request: ChunkedRequest, context: AdapterContext) {
-    return this.providers[request.provider].process(artifact, request, context);
+    return this.adapter(request).process(
+      artifact,
+      request.provider === 'auto' ? { ...request, provider: 'local' } : request,
+      context,
+    );
   }
 
   remoteMedia(request: ChunkedRequest, source: ResolvedSource): RemoteMedia | null {
-    return this.providers[request.provider].remoteMedia?.(request, source) ?? null;
+    return this.adapter(request).remoteMedia?.(request, source) ?? null;
   }
 
   async processRemote(
@@ -198,17 +243,17 @@ export class NodeProviders implements NodeProviderAdapter {
     request: ChunkedRequest,
     context: AdapterContext,
   ) {
-    const provider = this.providers[request.provider];
+    const provider = this.adapter(request);
     if (!provider.processRemote)
       throw new MediaError('invalid_request', 'Provider cannot read remote media');
     return provider.processRemote(media, chunk, request, context);
   }
 
   async synthesize(input: SynthesisInput, request: ChunkedRequest, context: AdapterContext) {
-    return (await this.providers[request.provider].synthesize?.(input, request, context)) ?? null;
+    return (await this.adapter(request).synthesize?.(input, request, context)) ?? null;
   }
 
   translate(text: string, request: ChunkedRequest, context: AdapterContext) {
-    return this.providers[request.provider].translate(text, request, context);
+    return this.adapter(request).translate(text, request, context);
   }
 }

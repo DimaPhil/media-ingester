@@ -1,15 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { sql } from 'kysely';
 import { createDatabase } from '../src/database.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JobResult, MediaRequest } from '@media-ingest/contracts';
 import {
   LeaseLostError,
   MediaError,
+  MediaSdk,
   MemoryJobRepository,
+  outputDigest,
   type Chunk,
   type ChunkOutput,
+  type Evidence,
+  type Preparation,
   type JobRecord,
   type JobRepository,
   type JobSnapshot,
@@ -24,12 +28,12 @@ import {
 
 const url = testDatabaseUrl();
 
-const sampleRequest: MediaRequest = {
+const sampleRequest = {
   kind: 'transcription',
   provider: 'openai',
   model: 'gpt-4o-transcribe',
   source: { kind: 'http', uri: 'https://example.test/diff.mp3' },
-};
+} satisfies MediaRequest;
 const sampleChunkOutput: ChunkOutput = {
   text: 'diff chunk',
   segments: [{ startMs: 0, endMs: 500, text: 'diff chunk' }],
@@ -46,6 +50,31 @@ const twoChunkPlan: Chunk[] = [
   { index: 0, startMs: 0, endMs: 1000 },
   { index: 1, startMs: 1000, endMs: 2000 },
 ];
+
+function queuedJob(ownerId: string, now: number, model: string, key?: string): JobRecord {
+  const iso = new Date(now).toISOString();
+  return {
+    id: randomUUID(),
+    ownerId,
+    ...(key ? { idempotencyKey: key } : {}),
+    submittedHash: createHash('sha256').update(model).digest('hex'),
+    request: { ...sampleRequest, model },
+    status: 'queued',
+    stage: 'queued',
+    createdAt: iso,
+    updatedAt: iso,
+    completedChunks: 0,
+    totalChunks: 0,
+    attempt: 0,
+    result: null,
+    error: null,
+    plan: null,
+    sourceFingerprint: null,
+    chunks: {},
+    leaseToken: null,
+    leaseExpiresAt: null,
+  };
+}
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; code: string; leaseLost: boolean };
 
@@ -97,27 +126,199 @@ interface DiffPair {
 
 describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobRepository', () => {
   const database = createDatabase(url ?? 'postgres://localhost/media_ingest_test', 4);
-  let verified = false;
   let unlock: (() => Promise<void>) | undefined;
+  const reset = () => sql`TRUNCATE media_v2.jobs, media_v2.media CASCADE`.execute(database);
 
   beforeAll(async () => {
     await verifyDisposableDatabase(database, url!);
-    verified = true;
     unlock = await lockDatabase(database);
     await applyMigrations(database);
   }, 600_000);
 
   afterAll(async () => {
-    if (!verified) return database.destroy();
+    if (!unlock) return database.destroy();
     try {
-      await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`.execute(
-        database,
-      );
+      await reset();
     } finally {
       await unlock?.();
       await database.destroy();
     }
   });
+
+  it.each(['memory', 'postgres'])('%s rebuilds a hit expiring before pinning', async (backend) => {
+    await reset();
+    let now = 50_000;
+    const clock = () => now;
+    const repository =
+      backend === 'memory' ? new MemoryJobRepository() : new PostgresJobRepository(database, clock);
+    const process = vi.fn(async () => sampleChunkOutput);
+    const sdk = new MediaSdk({
+      repository,
+      clock,
+      sources: {
+        resolve: async (source) => ({ source, fileName: 'diff.mp3', metadata: {} }),
+        materialize: async () => ({
+          uri: '/diff.mp3',
+          fileName: 'diff.mp3',
+          sizeBytes: 42,
+          fingerprint: 'a'.repeat(64),
+        }),
+      },
+      media: {
+        inspect: async () => ({ durationMs: 1000, hasAudio: true, hasVideo: false }),
+        chunk: async (artifact) => ({ ...artifact, durationMs: 1000 }),
+        cleanup: async () => {},
+      },
+      provider: { resolveModel: () => sampleRequest.model, chunkDurationMs: () => 60_000, process },
+    });
+    const run = async () => {
+      const job = await sdk.submit('viewer', sampleRequest);
+      await sdk.runNext();
+      expect(await sdk.get('viewer', job.id)).toMatchObject({
+        status: 'completed',
+        error: null,
+        attempt: 1,
+      });
+    };
+    await run();
+    now += 86_400_000 - 1;
+    const lookup = repository.findEvidence.bind(repository);
+    const find = vi.spyOn(repository, 'findEvidence').mockImplementationOnce(async (...args) => {
+      const hit = await lookup(...args);
+      expect(hit).not.toBeNull();
+      now = hit!.expiresAt;
+      return hit;
+    });
+    await run();
+    expect(find).toHaveBeenCalled();
+    expect(process).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['memory', 'postgres'])(
+    '%s preserves distinct pins and stage outputs across expiry and reclaim',
+    async (backend) => {
+      await reset();
+      let now = 50_000;
+      const repo: JobRepository =
+        backend === 'memory'
+          ? new MemoryJobRepository()
+          : new PostgresJobRepository(database, () => now);
+      const owner = 'viewer';
+      const media = { namespace: 'http', sourceKey: 'diff' };
+      const preparation: Preparation = {
+        media,
+        route: 'local',
+        fingerprint: 'a'.repeat(64),
+        speechPlan: twoChunkPlan,
+        details: {
+          source: { source: sampleRequest.source, fileName: 'diff.mp3', metadata: {} },
+          inspection: { durationMs: 2000, hasAudio: true, hasVideo: false },
+          sizeBytes: 42,
+        },
+      };
+      const inputKey = 'b'.repeat(64);
+      const evidence = (text: string): Evidence => {
+        const manifest: Evidence['manifest'] = {
+          version: 1,
+          transcript: { ...sampleChunkOutput, text },
+          blobs: [],
+        };
+        return {
+          id: randomUUID(),
+          kind: 'transcript',
+          inputKey,
+          outputDigest: outputDigest(manifest),
+          expiresAt: now + 100,
+          reusable: true,
+          manifest,
+        };
+      };
+      const start = async (key: string, force = false) => {
+        const record = queuedJob(owner, now, sampleRequest.model, key);
+        record.request.force = force;
+        const job = await repo.enqueue(record);
+        const lease = await repo.claim(now, 100);
+        expect(lease?.job.id).toBe(job.id);
+        await repo.savePreparation(job.id, lease!.token, preparation, now);
+        return { id: job.id, token: lease!.token };
+      };
+      const first = await start('first');
+      const second = await start('second');
+      const third = await start('third', true);
+      const reader = await start('reader');
+      const publish = ({ id, token }: typeof first, text: string) =>
+        repo.publishEvidence(id, token, 'transcript', evidence(text), now);
+      const [winner, duplicate] = await Promise.all([
+        publish(first, 'same'),
+        publish(second, 'same'),
+      ]);
+      expect(duplicate.id).toBe(winner.id);
+      const observed = await repo.findEvidence(owner, media, 'transcript', inputKey, now);
+      expect(observed).toEqual(winner);
+      expect(await repo.findEvidence('other', media, 'transcript', inputKey, now)).toBeNull();
+      const different = await publish(third, 'different');
+      expect(different.id).not.toBe(winner.id);
+      expect(different.manifest.transcript?.text).toBe('different');
+      expect(
+        await repo.publishEvidence(reader.id, reader.token, 'transcript', observed!, now),
+      ).toEqual(winner);
+      expect(await repo.findEvidence(owner, media, 'transcript', inputKey, now)).toEqual(different);
+      await repo.saveChunk(reader.id, reader.token, 0, sampleChunkOutput, now, 'speech');
+      await repo.fail(
+        reader.id,
+        reader.token,
+        { code: 'fixture', message: 'retry', retryable: true },
+        now,
+      );
+      expect(await repo.retry(owner, reader.id, now)).toMatchObject({
+        completedChunks: 1,
+        totalChunks: 2,
+      });
+      await repo.saveChunk(first.id, first.token, 0, sampleChunkOutput, now, 'speech');
+      const progress = { id: first.id, completedChunks: 1, totalChunks: 2 };
+      expect(await repo.get(owner, first.id)).toMatchObject(progress);
+      expect(await repo.findSubmission(owner, 'first')).toMatchObject(progress);
+      expect(await repo.list(owner, { limit: 10 })).toContainEqual(
+        expect.objectContaining(progress),
+      );
+      await repo.savePlan(
+        first.id,
+        first.token,
+        twoChunkPlan,
+        preparation.fingerprint,
+        now,
+        preparation.details,
+      );
+      const answer = { ...sampleChunkOutput, text: 'answer' };
+      await repo.saveChunk(first.id, first.token, 0, answer, now, 'answer');
+      now += 100;
+      expect(await repo.findEvidence(owner, media, 'transcript', inputKey, now)).toBeNull();
+      await expect(publish(first, 'stale')).rejects.toBeInstanceOf(LeaseLostError);
+      const pins = new Map([
+        [first.id, winner],
+        [second.id, winner],
+        [third.id, different],
+        [reader.id, winner],
+      ]);
+      while (pins.size) {
+        const lease = await repo.claim(now, 100);
+        const job = lease!.job;
+        expect(job.pins?.transcript).toEqual(pins.get(job.id));
+        expect(pins.delete(job.id)).toBe(true);
+        if (job.id === first.id) {
+          expect(job.speechChunks).toEqual({ 0: sampleChunkOutput });
+          expect(job.chunks).toEqual({ 0: answer });
+          expect(job.completedChunks).toBe(1);
+          expect(job.totalChunks).toBe(2);
+        }
+      }
+      const replacement = await publish(await start('fourth'), 'same');
+      expect(replacement.id).not.toBe(winner.id);
+      expect(await repo.findEvidence(owner, media, 'transcript', inputKey, now)).toEqual(
+        replacement,
+      );
+    },
+  );
 
   function pairTokens(
     state: DiffState,
@@ -196,9 +397,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
 
     await fc.assert(
       fc.asyncProperty(fc.array(stepArb, { minLength: 5, maxLength: 25 }), async (steps) => {
-        await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`.execute(
-          database,
-        );
+        await reset();
         const state: DiffState = {
           now: 50_000,
           ownerPrefix: `diff-${randomUUID().slice(0, 8)}`,
@@ -230,28 +429,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
           switch (step.op) {
             case 'enqueue': {
               const ownerId = `${state.ownerPrefix}-${step.owner}`;
-              const id = randomUUID();
-              const iso = new Date(state.now).toISOString();
-              const record: JobRecord = {
-                id,
-                ownerId,
-                ...(step.key ? { idempotencyKey: step.key } : {}),
-                request: { ...sampleRequest, prompt: step.hash },
-                status: 'queued',
-                stage: 'queued',
-                createdAt: iso,
-                updatedAt: iso,
-                completedChunks: 0,
-                totalChunks: 0,
-                attempt: 0,
-                result: null,
-                error: null,
-                plan: null,
-                sourceFingerprint: null,
-                chunks: {},
-                leaseToken: null,
-                leaseExpiresAt: null,
-              };
+              const record = queuedJob(ownerId, state.now, step.hash, step.key);
               const { memRes, pgRes } = await runBoth((repo) => repo.enqueue(record));
               if (memRes.ok && pgRes.ok) {
                 expect(pgRes.value.id).toBe(memRes.value.id);

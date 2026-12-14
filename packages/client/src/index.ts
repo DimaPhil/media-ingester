@@ -54,6 +54,10 @@ const httpErrorMessages: Partial<Record<number, string>> = {
 
 /** Local explanations of the service's error codes; the server's own text is never shown. */
 const codeMessages: Partial<Record<string, string>> = {
+  invalid_request:
+    'The server rejected the request; check the options and provider with media methods.',
+  unsupported_translation:
+    'This provider cannot translate; omit --target-language or choose a provider that supports translation.',
   provider_not_configured:
     'The server is not configured for this provider; choose another provider or ask the operator to configure it.',
   source_not_configured:

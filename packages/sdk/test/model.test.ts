@@ -16,7 +16,7 @@ interface ModelJob {
   id: string;
   ownerId: string;
   idempotencyKey?: string;
-  prompt: string;
+  inputLanguage: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
   stage: string;
   attempt: number;
@@ -72,13 +72,18 @@ function isLeaseLive(job: ModelJob | undefined, token: string, now: number): job
   );
 }
 
-function makeJob(ownerId: string, now: number, prompt: string, idempotencyKey?: string): JobRecord {
+function makeJob(
+  ownerId: string,
+  now: number,
+  inputLanguage: string,
+  idempotencyKey?: string,
+): JobRecord {
   const iso = new Date(now).toISOString();
   return {
     id: randomUUID(),
     ownerId,
     ...(idempotencyKey ? { idempotencyKey } : {}),
-    request: { ...sampleRequest, prompt },
+    request: { ...sampleRequest, inputLanguage },
     status: 'queued',
     stage: 'queued',
     createdAt: iso,
@@ -100,16 +105,16 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
   constructor(
     readonly ownerIndex: number,
     readonly key: string | undefined,
-    readonly prompt: string,
+    readonly inputLanguage: string,
   ) {}
   check = () => true;
   async run(model: RepoModel, real: MemoryJobRepository) {
     const ownerId = model.owners[this.ownerIndex]!;
-    const job = makeJob(ownerId, model.now, this.prompt, this.key);
+    const job = makeJob(ownerId, model.now, this.inputLanguage, this.key);
     const prior = this.key
       ? [...model.jobs.values()].find((j) => j.ownerId === ownerId && j.idempotencyKey === this.key)
       : undefined;
-    if (prior && prior.prompt !== this.prompt) {
+    if (prior && prior.inputLanguage !== this.inputLanguage) {
       await expect(real.enqueue(job)).rejects.toMatchObject({ code: 'idempotency_conflict' });
       return;
     }
@@ -123,7 +128,7 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
       id: job.id,
       ownerId,
       ...(this.key ? { idempotencyKey: this.key } : {}),
-      prompt: this.prompt,
+      inputLanguage: this.inputLanguage,
       status: 'queued',
       stage: 'queued',
       attempt: 0,
@@ -138,7 +143,7 @@ class EnqueueCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> 
     });
   }
   toString = () =>
-    `enqueue(owner=${this.ownerIndex}, key=${this.key ?? 'none'}, prompt=${this.prompt})`;
+    `enqueue(owner=${this.ownerIndex}, key=${this.key ?? 'none'}, inputLanguage=${this.inputLanguage})`;
 }
 
 class AdvanceClockCommand implements fc.AsyncCommand<RepoModel, MemoryJobRepository> {
@@ -413,9 +418,9 @@ describe('model-based testing: MemoryJobRepository state machine', () => {
           .tuple(
             fc.integer({ min: 0, max: 1 }),
             fc.option(fc.constantFrom('k1', 'k2'), { nil: undefined }),
-            fc.constantFrom('hash-a', 'hash-b'),
+            fc.constantFrom('en', 'fr'),
           )
-          .map(([o, k, h]) => new EnqueueCommand(o, k, h)),
+          .map(([owner, key, language]) => new EnqueueCommand(owner, key, language)),
         fc.integer({ min: 1, max: 150 }).map((d) => new AdvanceClockCommand(d)),
         fc.integer({ min: 20, max: 100 }).map((l) => new ClaimCommand(l)),
         fc

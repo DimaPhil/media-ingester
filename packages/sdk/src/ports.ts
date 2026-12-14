@@ -17,6 +17,45 @@ import type {
   HistoryPage,
   JobError,
 } from '@media-ingest/contracts';
+import type { PlanSettings, Preparation, EvidenceManifest, CaptionReason } from './documents.js';
+
+export type MediaIdentity = { namespace: string; sourceKey: string };
+export type EvidenceKind = 'transcript' | 'scenes' | 'periodic';
+export interface Evidence {
+  id: string;
+  kind: EvidenceKind;
+  inputKey: string;
+  outputDigest: string;
+  manifest: EvidenceManifest;
+  expiresAt: number;
+  reusable: boolean;
+}
+export interface EvidenceBlobs {
+  put(ownerId: string, bytes: Uint8Array): Promise<string>;
+  get(ownerId: string, ref: string): Promise<Uint8Array | null>;
+}
+export type CaptionOutcome =
+  | { reason: CaptionReason }
+  | {
+      trackKind: 'manual' | 'automatic';
+      language: string;
+      format: 'json3' | 'vtt';
+      trackId: string;
+      durationMs: number;
+      bytes: Uint8Array;
+      segments: MediaResult['segments'];
+    };
+export interface PreparedFrame {
+  id: string;
+  atMs: number;
+  bytes: Uint8Array;
+}
+export interface PreparedInput {
+  transcript: ChunkOutput;
+  frames: PreparedFrame[];
+  durationMs: number;
+  segmentIds?: number[];
+}
 
 /** Stages a running attempt passes through; `queued` and the terminal stages follow the status. */
 export type RunningStage = Exclude<JobStage, 'queued' | 'completed' | 'failed'>;
@@ -49,6 +88,7 @@ export interface ChunkOutput {
  * saved, so these stay valid for the job; translation also records the text it translated.
  */
 export interface Finalization {
+  captionFallback?: CaptionReason;
   /** Whole-media synthesis output for multi-chunk understanding. */
   synthesis?: SynthesisOutput;
   /** Translated pieces of the final text, in order, for the text and split identified by `sourceHash`. */
@@ -57,6 +97,11 @@ export interface Finalization {
   article?: ArticleDraft;
 }
 export interface JobRecord extends JobView {
+  submittedHash?: string;
+  settings?: PlanSettings;
+  preparation?: Preparation;
+  speechChunks?: Record<string, ChunkOutput>;
+  pins?: Record<string, Evidence>;
   ownerId: string;
   idempotencyKey?: string;
   plan: Chunk[] | null;
@@ -73,7 +118,10 @@ export interface JobRecord extends JobView {
   leaseExpiresAt: number | null;
 }
 /** A job as reads return it: without chunk outputs, plan or finalization, which only workers need. */
-export type JobSnapshot = Omit<JobRecord, 'chunks' | 'plan' | 'plannedMedia' | 'finalization'>;
+export type JobSnapshot = Omit<
+  JobRecord,
+  'chunks' | 'plan' | 'plannedMedia' | 'finalization' | 'pins' | 'speechChunks' | 'preparation'
+>;
 export interface Lease {
   job: JobRecord;
   token: string;
@@ -82,10 +130,30 @@ export interface ListJobs {
   limit: number;
   status?: JobView['status'];
 }
-/** Owner-scoped retained-result lookup by site media ID or by content fingerprint. */
-export type ResultLookup = { mediaId: string } | { fingerprint: string };
 /** Every mutation below must be atomic. Fenced writes reject expired or replaced tokens. */
 export interface JobRepository {
+  findSubmission(ownerId: string, key: string, submittedHash?: string): Promise<JobSnapshot | null>;
+  savePreparation(id: string, token: string, preparation: Preparation, now: number): Promise<void>;
+  findEvidence(
+    ownerId: string,
+    media: MediaIdentity,
+    kind: EvidenceKind,
+    inputKey: string,
+    now: number,
+  ): Promise<Evidence | null>;
+  publishEvidence(
+    id: string,
+    token: string,
+    slot: string,
+    evidence: Evidence,
+    now: number,
+    replaceId?: string,
+  ): Promise<Evidence>;
+  findResult(
+    ownerId: string,
+    media: MediaIdentity,
+    resultKey: string,
+  ): Promise<ProcessedMedia | null>;
   enqueue(job: JobRecord): Promise<JobRecord>;
   /** Reads omit chunk outputs, plan and finalization; leases return the full record. */
   get(ownerId: string, id: string): Promise<JobSnapshot | null>;
@@ -109,7 +177,7 @@ export interface JobRepository {
     id: string,
     token: string,
     plan: Chunk[],
-    sourceFingerprint: string,
+    sourceFingerprint: string | null,
     now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void>;
@@ -119,6 +187,7 @@ export interface JobRepository {
     index: number,
     output: ChunkOutput,
     now: number,
+    stage?: 'speech' | 'answer',
   ): Promise<void>;
   /** Fenced replacement of the job's finalization. Optional: without it, retries repeat that work. */
   saveFinalization?(
@@ -134,10 +203,7 @@ export interface JobRepository {
     now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void>;
-  /** Retained results for this owner and identity, newest first. Enables result reuse. */
-  findResults?(ownerId: string, lookup: ResultLookup, limit: number): Promise<ProcessedMedia[]>;
-  /** Fenced completion with a retained result. Adds no history record. */
-  completeFromCache?(id: string, token: string, cached: ProcessedMedia, now: number): Promise<void>;
+  completeFromCache(id: string, token: string, cached: ProcessedMedia, now: number): Promise<void>;
   fail(id: string, token: string, error: JobError, now: number): Promise<void>;
   retry(ownerId: string, id: string, now: number): Promise<JobSnapshot>;
 }
@@ -170,6 +236,11 @@ export interface MaterializeOptions {
   maxVideoHeight?: number;
 }
 export interface SourceAdapter {
+  captions?(
+    source: ResolvedSource,
+    context: AdapterContext,
+    inputLanguage?: string,
+  ): Promise<CaptionOutcome>;
   resolve(source: Source, context: AdapterContext): Promise<ResolvedSource>;
   materialize(
     source: ResolvedSource,
@@ -204,6 +275,19 @@ export interface MediaAdapter {
   cleanup(context: AdapterContext): Promise<void>;
 }
 export interface ProviderAdapter {
+  reason?(
+    input: PreparedInput,
+    request: Extract<ChunkedRequest, { kind: 'understanding' }>,
+    context: AdapterContext,
+  ): Promise<ChunkOutput>;
+  visuals?(
+    artifact: Artifact,
+    window: Chunk,
+    strategy: 'scenes' | 'periodic',
+    context: AdapterContext,
+  ): Promise<PreparedFrame[]>;
+  frameIntervalMs?: number;
+  localChecksum?: string;
   resolveModel(request: MediaRequest): string;
   chunkDurationMs(request: ChunkedRequest): number;
   /** Select the representation supplied to this provider. Omission preserves request-kind behavior. */
@@ -281,14 +365,12 @@ export interface ArticleInput {
  * makes exactly one model call. The worker checkpoints the transcript and the draft between steps.
  */
 export interface ArticleAdapter {
-  /** Transcribes the whole audio; an empty transcript for media without audio. Timestamps are absolute. */
-  transcribe(input: ArticleInput, context: AdapterContext): Promise<ChunkOutput>;
   /**
    * Selects candidate frames, then asks the writer once. `stage` reports each step before it
    * starts. An unusable article fails with retryable `provider_invalid_output`.
    */
   write(
-    input: ArticleInput & { transcript: ChunkOutput },
+    input: ArticleInput & { transcript: ChunkOutput; frames: PreparedFrame[] },
     context: AdapterContext,
     stage: (stage: 'framing' | 'writing') => Promise<void>,
   ): Promise<ArticleDraft>;
@@ -362,6 +444,14 @@ export interface DefaultsStore {
   save(defaults: ProcessingDefaults): Promise<void>;
 }
 export interface SdkOptions {
+  blobs?: EvidenceBlobs;
+  revisions?: Partial<
+    Pick<
+      PlanSettings,
+      'parser' | 'selector' | 'sampler' | 'decoder' | 'segmenter' | 'renderer' | 'template'
+    >
+  >;
+  counter?: (name: string, value: number) => void;
   defaults?: DefaultsStore;
   repository?: JobRepository;
   sources: SourceAdapter;

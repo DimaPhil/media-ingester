@@ -10,11 +10,11 @@ import {
   type SdkOptions,
 } from '../src/index.js';
 
-const request: MediaRequest = {
+const request = {
   kind: 'transcription',
   source: { kind: 'http', uri: 'https://example.test/media' },
   provider: 'google-gemini',
-};
+} satisfies MediaRequest;
 const output: ChunkOutput = {
   text: 'hello',
   segments: [{ startMs: 0, endMs: 500, text: 'hello' }],
@@ -54,7 +54,12 @@ function fixture(overrides: Partial<SdkOptions> = {}) {
 describe('job stage and next steps', () => {
   it('reports queued, running and completed stages with poll hints only while active', async () => {
     const { sdk, provider, saveStage } = fixture({ chunkConcurrency: 1 });
-    const queued = await sdk.submit('alice', { ...request, targetLanguage: 'ru' });
+    const queued = await sdk.submit('alice', {
+      ...request,
+      kind: 'understanding',
+      prompt: 'Summarize',
+      targetLanguage: 'ru',
+    });
     expect(queued.stage).toBe('queued');
     expect(queued.nextSteps).toEqual([
       {
@@ -82,6 +87,7 @@ describe('job stage and next steps', () => {
       'downloading',
       'inspecting',
       'planning',
+      'synthesizing',
       'translating',
     ]);
     const completed = await sdk.get('alice', queued.id);
@@ -115,7 +121,7 @@ describe('job stage and next steps', () => {
       code: 'provider_invalid_output',
       retryable: true,
       details: {
-        stage: 'processing',
+        stage: 'transcribing',
         provider: 'google-gemini',
         model: 'gemini-test',
         attempt: 1,
@@ -131,7 +137,7 @@ describe('job stage and next steps', () => {
       {
         operation: 'retry',
         input: { id: job.id },
-        reason: expect.stringContaining('reuses 1 completed chunks'),
+        reason: expect.stringContaining('retry reuses 1 completed chunk'),
       },
       {
         operation: 'submit',
@@ -217,11 +223,10 @@ describe('job stage and next steps', () => {
           details: { stage: 'processing', provider: 'codex', model: model ?? 'gpt-default' },
         },
       }).error?.nextSteps;
-    const { model: _model, ...withoutModel } = request;
     expect(view('gpt-missing')).toEqual([
       {
         operation: 'submit',
-        input: { request: { ...withoutModel, provider: 'codex' } },
+        input: { request: { ...request, provider: 'codex' } },
         reason: expect.stringContaining('gpt-missing'),
       },
     ]);
@@ -245,7 +250,7 @@ describe('job stage and next steps', () => {
       ['retry', { id: job.id }],
       ['submit', { request: expect.objectContaining({ provider: 'openai' }) }],
     ]);
-    expect(failed.error?.nextSteps?.[0]?.reason).toContain('reuses 1 completed chunks');
+    expect(failed.error?.nextSteps?.[0]?.reason).toContain('retry reuses 1 completed chunk');
   });
 
   it('never suggests an alternative the provider does not offer', async () => {

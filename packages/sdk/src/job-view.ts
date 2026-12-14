@@ -1,5 +1,6 @@
 import {
   jobSchema,
+  requestSchema,
   type ErrorDetails,
   type JobError,
   type JobStage,
@@ -13,15 +14,26 @@ export type { RunningStage } from './ports.js';
 
 /** Drops the worker-only fields that reads do not return. */
 export function jobSnapshot(
-  job: Omit<JobRecord, 'chunks'> & Partial<Pick<JobRecord, 'chunks'>>,
+  job: Omit<JobRecord, 'chunks'> &
+    Partial<Pick<JobRecord, 'chunks'>> & {
+      completedSpeechChunks?: number;
+    },
 ): JobSnapshot {
   const {
     chunks: _chunks,
+    speechChunks,
+    completedSpeechChunks,
+    pins: _pins,
+    preparation,
     plan: _plan,
     plannedMedia: _media,
     finalization: _finalization,
     ...snapshot
   } = job;
+  if (snapshot.request.kind === 'transcription' && preparation?.speechPlan) {
+    snapshot.totalChunks = preparation.speechPlan.length;
+    snapshot.completedChunks = completedSpeechChunks ?? Object.keys(speechChunks ?? {}).length;
+  }
   return snapshot;
 }
 
@@ -131,7 +143,7 @@ function stageOf(job: JobView): JobStage {
 function activeSteps(job: JobView, stage: JobStage): NextStep[] {
   if (stage === 'completed' || stage === 'failed') return [];
   const progress =
-    stage === 'processing' && job.totalChunks
+    (stage === 'processing' || stage === 'transcribing') && job.totalChunks
       ? ` (${job.completedChunks}/${job.totalChunks} chunks done)`
       : '';
   return [
@@ -155,7 +167,7 @@ function failedSteps(
       operation: 'retry',
       input: { id: job.id },
       reason: job.completedChunks
-        ? `Failure may be transient; retry reuses ${job.completedChunks} completed chunks`
+        ? `Failure may be transient; retry reuses ${job.completedChunks} completed chunk${job.completedChunks === 1 ? '' : 's'}`
         : 'Failure may be transient; retry the job',
     });
   else if (error.code === 'attempts_exhausted')
@@ -172,7 +184,11 @@ function failedSteps(
       input: { request: withoutModel },
       reason: `Model ${model} is not in this subscription account's catalog; submit without a model to use the server default`,
     });
-  const alternative = alternatives.find((provider) => provider !== job.request.provider);
+  const alternative = alternatives.find(
+    (provider) =>
+      provider !== job.request.provider &&
+      requestSchema.safeParse({ ...withoutModel, provider }).success,
+  );
   if (providerFailure(error) && alternative) {
     steps.push({
       operation: 'submit',

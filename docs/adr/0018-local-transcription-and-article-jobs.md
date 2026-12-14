@@ -2,6 +2,8 @@
 
 **Status** Accepted. Supersedes the speech-recognition part of [ADR 0004](0004-subscription-clients.md): subscription understanding no longer obtains a Codex realtime transcript. [ADR 0012](0012-parallel-codex-asr.md) and [ADR 0017](0017-codex-asr-completion-and-lock-recovery.md) now describe only the explicitly selected `codex` transcription provider.
 
+**Partially superseded** by [ADR 0019](0019-reusable-evidence.md) for speech selection, preparation, understanding windows and checkpoints. The one-call article writer and published figure contract remain.
+
 ## Context
 
 Codex realtime transcription streams audio at playback speed: an hour of audio takes an hour, and every understanding chunk waited for it. Its completion is inferred from timers, and it needs a Codex login even when Claude Code does the reasoning. A downstream reader also wants more than a text answer for a video: a short structured article with the frames that matter.

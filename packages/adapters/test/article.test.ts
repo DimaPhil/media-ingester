@@ -1,3 +1,4 @@
+import { NodeProviders } from '../src/providers.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -509,14 +510,7 @@ describe('article adapter', () => {
       credentialHome: (options) => options.claudeHome,
       run,
     };
-    const transcribe = vi.fn(async () => ({
-      ...transcript,
-      segments: [
-        ...transcript.segments,
-        { startMs: 27_990, endMs: 28_020, text: 'End.' },
-        { startMs: 28_010, endMs: 28_030, text: 'Late.' },
-      ],
-    }));
+    const transcribe = vi.fn();
     const { store, stored } = memoryStore();
     const articles = new NodeArticles({
       files,
@@ -534,23 +528,40 @@ describe('article adapter', () => {
   const video = { uri: '', fileName: 'slides.mp4', fingerprint: 'hash' };
   const inspection = { durationMs: 28_000, hasAudio: true, hasVideo: true };
 
-  it('transcribes locally, makes one writer call with labelled frames and renders the chosen ones', async () => {
+  it('samples periodic images at absolute times from the original', async () => {
+    const { job } = await setup();
+    const provider = new NodeProviders();
+    const frames = await provider.visuals(
+      { ...video, uri: slides },
+      { index: 1, startMs: 11000, endMs: 22000 },
+      'periodic',
+      job,
+    );
+    expect(frames.map((frame) => frame.atMs)).toEqual([11000, 16000, 21000]);
+    expect(frames.every((frame) => frame.bytes[0] === 255 && frame.bytes[1] === 216)).toBe(true);
+  });
+  it('uses prepared frames in one writer call and renders selected frames', async () => {
     const { articles, run, transcribe, stored, job, files } = await setup();
     const input = { artifact: { ...video, uri: slides }, inspection, request };
-    const spoken = await articles.transcribe(input, job);
-    expect(transcribe).toHaveBeenCalledWith(slides, signal, { durationMs: 28_000 });
-    expect(spoken.segments.at(-1)).toEqual({ startMs: 27_990, endMs: 28_000, text: 'End.' });
+    const provider = new NodeProviders();
+    const frames = await provider.visuals(
+      input.artifact,
+      { index: 0, startMs: 0, endMs: 28000 },
+      'scenes',
+      job,
+    );
     const stages: string[] = [];
-    const draft = await articles.write({ ...input, transcript: spoken }, job, async (stage) => {
+    const draft = await articles.write({ ...input, frames, transcript }, job, async (stage) => {
       stages.push(stage);
     });
-    expect(stages).toEqual(['framing', 'writing']);
+    expect(stages).toEqual(['writing']);
+    expect(transcribe).not.toHaveBeenCalled();
     expect(run).toHaveBeenCalledTimes(1);
     const sent = run.mock.calls[0]![0];
     expect(sent.model).toBe('sonnet');
     expect(sent.frames).toHaveLength(7);
     expect(sent.frames[1]).toMatchObject({ timestampMs: 5000, label: 'Frame f02 at 5000 ms' });
-    expect(sent.frames[0]!.path.startsWith(files.workspace(job))).toBe(true);
+    await expect(stat(sent.frames[0]!.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(sent.prompt).toContain('"id":"f07","atMs":25000');
     expect(JSON.parse(sent.jsonSchema)).not.toHaveProperty('$schema');
     expect(JSON.parse(sent.jsonSchema).required).toContain('sourceLanguage');
@@ -561,7 +572,7 @@ describe('article adapter', () => {
       rendered.frames[0]!.bytes,
     );
   });
-  it('writes without figures from audio only and skips ASR for silent video', async () => {
+  it('writes without figures from audio only', async () => {
     const { articles, run, transcribe, job } = await setup(
       written({
         sections: written().sections.map((section) => ({ ...section, figure: figure('f01') })),
@@ -572,20 +583,10 @@ describe('article adapter', () => {
       inspection: { durationMs: 28_000, hasAudio: true, hasVideo: false },
       request,
     };
-    const draft = await articles.write({ ...input, transcript }, job, async () => {});
+    const draft = await articles.write({ ...input, frames: [], transcript }, job, async () => {});
     expect(run.mock.calls[0]![0].frames).toEqual([]);
     expect(draft.article.sections.every((section) => !section.figure)).toBe(true);
     expect((await articles.render({ ...input, draft }, job)).frames).toEqual([]);
-    const silent = {
-      ...input,
-      inspection: { durationMs: 28_000, hasAudio: false, hasVideo: true },
-    };
-    expect(await articles.transcribe(silent, job)).toEqual({
-      text: '',
-      segments: [],
-      timeRanges: [],
-      detectedLanguage: null,
-    });
     expect(transcribe).not.toHaveBeenCalled();
   });
   it('fails without speech and frames, without a model, and on an unusable article', async () => {
@@ -597,21 +598,19 @@ describe('article adapter', () => {
       request,
     };
     await expect(
-      articles.write({ ...input, transcript: empty }, job, async () => {}),
+      articles.write({ ...input, frames: [], transcript: empty }, job, async () => {}),
     ).rejects.toMatchObject({ code: 'invalid_media' });
     expect(run).not.toHaveBeenCalled();
     await expect(
-      articles.write({ ...input, transcript }, job, async () => {}),
+      articles.write({ ...input, frames: [], transcript }, job, async () => {}),
     ).rejects.toMatchObject({ code: 'provider_invalid_output', retryable: true });
     const bare = new NodeArticles({
       files: new NodeFiles({ workRoot: root }),
       frames: memoryStore().store,
     });
-    await expect(bare.transcribe(input, job)).rejects.toMatchObject({
-      code: 'provider_not_configured',
-      details: { setting: 'MEDIA_ASR_MODEL_DIR' },
-    });
-    await expect(bare.write({ ...input, transcript }, job, async () => {})).rejects.toMatchObject({
+    await expect(
+      bare.write({ ...input, frames: [], transcript }, job, async () => {}),
+    ).rejects.toMatchObject({
       code: 'provider_not_configured',
       details: { setting: 'MEDIA_CLAUDE_HOME' },
     });

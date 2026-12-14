@@ -1,5 +1,10 @@
 import type { Source, ResolvedSource } from '@media-ingest/contracts';
-import type { AdapterContext, MaterializeOptions, SourceAdapter } from '@media-ingest/sdk';
+import type {
+  AdapterContext,
+  CaptionOutcome,
+  MaterializeOptions,
+  SourceAdapter,
+} from '@media-ingest/sdk';
 import { YtDlpSourceRegistry, type YtDlpSiteDefinition } from './source-registry.js';
 import type { YtDlpOptions } from './sources/yt-dlp-base.js';
 import { LocalFileSource } from './sources/local.js';
@@ -91,6 +96,19 @@ export class NodeSources implements SourceAdapter {
 
   resolve(source: Source, context: AdapterContext) {
     return this.adapter(source.kind).resolve(source, context);
+  }
+
+  async captions(
+    resolved: ResolvedSource,
+    context: AdapterContext,
+    inputLanguage?: string,
+  ): Promise<CaptionOutcome> {
+    context.signal.throwIfAborted();
+    return (
+      this.adapter(resolved.source.kind).captions?.(resolved, context, inputLanguage) ?? {
+        reason: 'unavailable',
+      }
+    );
   }
 
   materialize(resolved: ResolvedSource, context: AdapterContext, options?: MaterializeOptions) {

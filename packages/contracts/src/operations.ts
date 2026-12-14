@@ -6,6 +6,8 @@ import {
   remoteSubmissionSchema,
   processingDefaultsSchema,
   providerSchema,
+  modeSchema,
+  speechSchema,
   remoteSourceSchema,
   resolvedSourceSchema,
   statusSchema,
@@ -16,7 +18,7 @@ import {
   processedMediaSummarySchema,
 } from './media.js';
 
-export const RELEASE_VERSION = '1.8.1';
+export const RELEASE_VERSION = '2.0.0';
 export const API_VERSION = 'v1';
 export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
@@ -38,7 +40,8 @@ export const operations = {
   methods: {
     method: 'GET',
     path: '/v1/methods',
-    description: 'List processing providers, billing, configuration and defaults',
+    description:
+      'List defaults, modes, speech choices and billing. Configured does not verify authentication. Auto transcription tries original YouTube captions then local speech only.',
     scope: 'media:read',
     input: empty,
     output: z.object({
@@ -46,7 +49,9 @@ export const operations = {
       methods: z.array(
         z.object({
           kind: processingDefaultsSchema.keyof(),
-          provider: providerSchema,
+          provider: providerSchema.or(z.literal('auto')),
+          modes: z.array(modeSchema),
+          speech: z.array(speechSchema),
           billing: z.enum(['local', 'subscription', 'metered']),
           configured: z.boolean(),
         }),
@@ -56,7 +61,8 @@ export const operations = {
   submit: {
     method: 'POST',
     path: '/v1/jobs',
-    description: 'Queue transcription, media understanding or an article with video frames',
+    description:
+      'Queue transcription, understanding or an article. Omit provider for Admin defaults. Subscription understanding defaults to overview; use detailed for brief events. Subscription speech defaults to auto. Gemini understanding uses native inputs.',
     scope: 'media:write',
     input: submit,
     output: remoteJobSchema,

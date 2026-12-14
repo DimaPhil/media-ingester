@@ -2,6 +2,7 @@ export * from './database.js';
 export * from './postgres.js';
 export * from './defaults.js';
 export * from './files.js';
+export { NodeEvidenceBlobs } from './evidence-blobs.js';
 export * from './upload-retention.js';
 export * from './job-retention.js';
 export * from './media.js';

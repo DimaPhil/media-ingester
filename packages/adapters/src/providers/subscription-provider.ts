@@ -4,9 +4,11 @@ import {
   MediaError,
   type AdapterContext,
   type Artifact,
+  type ChunkOutput,
   type MediaInputFormat,
   type MediaInspection,
   type ProviderAdapter,
+  type PreparedInput,
   type SynthesisInput,
 } from '@media-ingest/sdk';
 import {
@@ -58,11 +60,25 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
     return request.kind === 'understanding' && inspection.hasVideo ? 'video' : 'audio_pcm';
   }
 
-  async process(artifact: Artifact, request: ChunkedRequest, context: AdapterContext) {
+  async process(
+    _artifact: Artifact,
+    request: ChunkedRequest,
+    _context: AdapterContext,
+  ): Promise<ChunkOutput> {
     assertSelectedProvider(request, this.reasoner.provider);
-    if (request.kind !== 'understanding')
-      throw new MediaError('invalid_request', 'This provider requires an understanding request');
-    return understandSubscription(artifact, request, context, this.subscription, this.reasoner);
+    throw new MediaError(
+      'invalid_request',
+      'Subscription understanding requires prepared evidence',
+    );
+  }
+
+  async reason(
+    input: PreparedInput,
+    request: Extract<ChunkedRequest, { kind: 'understanding' }>,
+    context: AdapterContext,
+  ) {
+    assertSelectedProvider(request, this.reasoner.provider);
+    return understandSubscription(input, request, context, this.subscription, this.reasoner);
   }
 
   async synthesize(input: SynthesisInput, request: ChunkedRequest, context: AdapterContext) {
@@ -71,6 +87,8 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
   }
 
   async translate(text: string, request: ChunkedRequest, context: AdapterContext): Promise<string> {
+    if (request.provider === 'auto')
+      throw new MediaError('unsupported_translation', 'Automatic speech cannot translate');
     assertSelectedProvider(request, this.reasoner.provider);
     if (!request.targetLanguage) return text;
     const model =

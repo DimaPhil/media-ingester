@@ -47,10 +47,11 @@ export interface MaintenanceOptions {
   pruneAuth: () => Promise<unknown>;
   /** Deletes article frames whose job left no retained result. */
   sweepFrames?: () => Promise<unknown>;
+  sweepEvidence: () => Promise<unknown>;
   /** Period of the fallback pass that runs every task. */
   intervalMs: number;
   /** Receives the failed task and its error; log it with `operationalErrorLog`. */
-  onError: (task: 'uploads' | 'jobs' | 'auth' | 'frames', error: unknown) => void;
+  onError: (task: 'uploads' | 'jobs' | 'auth' | 'frames' | 'evidence', error: unknown) => void;
 }
 
 /**
@@ -65,11 +66,12 @@ export function startMaintenance(options: MaintenanceOptions) {
   const frames = coalescedTask(options.sweepFrames ?? (async () => {}), (error) =>
     options.onError('frames', error),
   );
+  const evidence = coalescedTask(options.sweepEvidence, (error) =>
+    options.onError('evidence', error),
+  );
+  const tasks = [uploads, jobs, auth, frames, evidence];
   const runAll = () => {
-    uploads.trigger();
-    jobs.trigger();
-    auth.trigger();
-    frames.trigger();
+    for (const task of tasks) task.trigger();
   };
   runAll();
   const timer = setInterval(runAll, options.intervalMs);
@@ -79,7 +81,7 @@ export function startMaintenance(options: MaintenanceOptions) {
     workersIdle: () => uploads.trigger(),
     async stop(): Promise<void> {
       clearInterval(timer);
-      await Promise.all([uploads.settled(), jobs.settled(), auth.settled(), frames.settled()]);
+      await Promise.all(tasks.map((task) => task.settled()));
     },
   };
 }

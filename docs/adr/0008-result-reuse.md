@@ -1,6 +1,6 @@
 # ADR 0008 · Reuse retained results for equivalent requests
 
-**Status** Accepted. Builds on [ADR 0007](0007-retained-results-and-job-expiry.md).
+**Status** Superseded by [ADR 0019](0019-reusable-evidence.md) for identity, lookup and recovery. Builds on [ADR 0007](0007-retained-results-and-job-expiry.md).
 
 ## Context
 

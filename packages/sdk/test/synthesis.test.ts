@@ -6,7 +6,7 @@ import type { ChunkOutput, ProviderAdapter, SynthesisInput, SynthesisPart } from
 const understanding: MediaRequest = {
   kind: 'understanding',
   source: { kind: 'http', uri: 'https://example.test/a' },
-  provider: 'codex',
+  provider: 'google-gemini',
   prompt: 'Summarize',
 };
 const context = { ownerId: 'o', jobId: 'j', attempt: 1, signal: new AbortController().signal };
@@ -36,7 +36,11 @@ function fixture(
       materialize: async () => ({ uri: 'input', fileName: 'input', fingerprint: 'v1' }),
     },
     media: {
-      inspect: async () => ({ durationMs, hasAudio: false, hasVideo: true }),
+      inspect: async () => ({
+        durationMs,
+        hasAudio: request.kind === 'transcription',
+        hasVideo: true,
+      }),
       chunk: async () => ({ uri: 'chunk', fileName: 'chunk', fingerprint: 'c' }),
       cleanup: async () => {},
     },
@@ -83,9 +87,12 @@ describe('whole-media synthesis', () => {
   it('skips single-chunk media and transcription, and keeps concatenation without support', async () => {
     const synthesize = vi.fn(async () => ({ text: 'never', timeRanges: [] }));
     expect((await fixture(900, synthesize).run()).result?.text).toBe('part 0');
-    const transcription: MediaRequest = { ...understanding, kind: 'transcription' } as never;
-    delete (transcription as { prompt?: string }).prompt;
-    await fixture(3_000, synthesize, { ...transcription, provider: 'openai' }).run();
+    const transcription = await fixture(3_000, synthesize, {
+      source: understanding.source,
+      kind: 'transcription',
+      provider: 'openai',
+    }).run();
+    expect(transcription.status).toBe('completed');
     expect(synthesize).not.toHaveBeenCalled();
     const unsupported = fixture(2_000, async () => null);
     expect((await unsupported.run()).result?.text).toBe('part 0\n\npart 1');
@@ -339,7 +346,8 @@ describe('remote media', () => {
     return { sdk, repository, sources, media, provider, processRemote };
   }
   const youtube: MediaRequest = {
-    kind: 'transcription',
+    kind: 'understanding',
+    prompt: 'Describe the video',
     source: { kind: 'youtube', uri: 'https://youtube.com/watch?v=abcdefghijk' },
     provider: 'google-gemini',
   };
@@ -362,7 +370,23 @@ describe('remote media', () => {
       uri: 'https://site/abcdefghijk',
       durationMs: 2_500,
     });
-    expect(done.result?.text).toBe('remote 0 remote 1 remote 2');
+    expect(done.result?.text).toBe('remote 0\n\nremote 1\n\nremote 2');
+  });
+
+  it('transcribes Gemini URLs directly without reusing unverified audio between jobs', async () => {
+    const { sdk, sources, media, processRemote } = remoteFixture(true);
+    for (const owner of ['alice', 'alice']) {
+      const job = await sdk.submit(owner, {
+        kind: 'transcription',
+        source: youtube.source,
+        provider: 'google-gemini',
+      });
+      await sdk.runNext();
+      expect((await sdk.get(owner, job.id)).status).toBe('completed');
+    }
+    expect(processRemote).toHaveBeenCalledTimes(6);
+    expect(sources.materialize).not.toHaveBeenCalled();
+    expect(media.inspect).not.toHaveBeenCalled();
   });
 
   it('keeps the download path when the provider declines and rejects a changed identity', async () => {

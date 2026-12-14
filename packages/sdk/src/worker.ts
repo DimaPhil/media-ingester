@@ -2,13 +2,19 @@ import {
   articleResultSchema,
   jobResultSchema,
   resultSchema,
+  type MediaResult,
   type ArticleRequest,
+  type ArticleResult,
   type ChunkedRequest,
   type ProcessedMediaDetails,
   type ResolvedSource,
 } from '@media-ingest/contracts';
 import { ARTICLE_MAX_VIDEO_HEIGHT, articleText } from './article.js';
-import { findReusableResult, RESULT_CACHE_CANDIDATES } from './cache.js';
+import { digest, mediaIdentity, resultCacheKey, sha256 } from './cache.js';
+import { checkConfiguration, settingsFor } from './routing.js';
+import { count, EvidenceStore, receipt } from './evidence.js';
+import { overviewPlan, relativeInput } from './windows.js';
+import type { PlanSettings, Preparation } from './documents.js';
 import { aggregate, NO_PAUSES, planChunks, validateChunk } from './chunks.js';
 import { synthesisParts, synthesizeWhole } from './synthesis.js';
 import { MediaError, LeaseLostError } from './errors.js';
@@ -25,7 +31,9 @@ import type {
   Lease,
   LoudnessProfile,
   MediaInspection,
-  ResultLookup,
+  SourceArtifact,
+  PreparedFrame,
+  CaptionOutcome,
   SdkOptions,
 } from './ports.js';
 
@@ -226,7 +234,7 @@ export class JobWorker {
     }, this.heartbeatMs);
     timer.unref?.();
     try {
-      this.options.provider.assertConfigured?.(job.request);
+      checkConfiguration(this.options, job.request);
       await this.process(lease, context, abort, progress, claimedAt);
     } catch (error) {
       if (error instanceof LeaseLostError) leaseLost = true;
@@ -246,9 +254,11 @@ export class JobWorker {
         const failure = describeFailure(error, {
           stage: progress.stage,
           attempt: job.attempt,
-          ...(providerStages.has(progress.stage)
-            ? { provider: job.request.provider, model: job.request.model }
-            : {}),
+          ...(progress.stage === 'transcribing' && job.preparation?.route === 'local'
+            ? { provider: 'local' as const, model: job.settings?.localModel ?? undefined }
+            : progress.stage === 'transcribing' || providerStages.has(progress.stage)
+              ? { provider: job.request.provider, model: job.request.model }
+              : {}),
           ...(error && typeof error === 'object' ? progress.chunkErrors.get(error) : undefined),
         });
         try {
@@ -267,6 +277,7 @@ export class JobWorker {
         }
       }
     } finally {
+      count(this.options, 'wall_ms', Math.max(0, this.now() - claimedAt));
       clearInterval(timer);
       // A wedged renewal must not hold the worker slot or the workspace.
       if (heartbeat) await Promise.race([heartbeat, delay(this.heartbeatMs)]);
@@ -297,6 +308,7 @@ export class JobWorker {
       } catch (error) {
         if (error instanceof MediaError || signal?.aborted || attempt >= WRITE_ATTEMPTS)
           throw error;
+        count(this.options, 'retries');
         await sleep(this.retryDelayMs * 2 ** (attempt - 1), signal);
       }
     }
@@ -342,8 +354,49 @@ export class JobWorker {
         );
         // A sibling may have failed the job during the wait; do not start another call.
         if (stop()) throw error;
+        count(this.options, 'retries');
       }
     }
+  }
+
+  private async completeArticle(
+    lease: Lease,
+    request: ArticleRequest,
+    rendered: Pick<ArticleResult, 'article' | 'frames'>,
+    sourceLanguage: string | null,
+    details: ProcessedMediaDetails,
+    progress: Progress,
+    abort: AbortController,
+    claimedAt: number,
+  ) {
+    const { job, token } = lease;
+    const transcript = job.pins?.transcript?.manifest.transcript;
+    const result = articleResultSchema.parse({
+      kind: 'article',
+      article: rendered.article,
+      frames: rendered.frames,
+      text: articleText(rendered.article),
+      segments: transcript?.segments ?? [],
+      detectedLanguage: transcript?.detectedLanguage ?? sourceLanguage,
+      provider: request.provider,
+      model: request.model,
+      provenance: receipt(job),
+    });
+    await this.terminal(
+      () => this.repository.complete(job.id, token, result, this.now(), details),
+      progress,
+      abort.signal,
+    );
+    this.emitEvent({
+      type: 'completed',
+      jobId: job.id,
+      attempt: job.attempt,
+      kind: job.request.kind,
+      provider: job.request.provider,
+      durationMs: Math.max(0, this.now() - claimedAt),
+      cached: false,
+      totalChunks: 1,
+    });
   }
 
   private async process(
@@ -380,10 +433,13 @@ export class JobWorker {
         if (error instanceof LeaseLostError) throw error;
       }
     };
+    const request = job.request;
+    const settings = (job.settings ??= settingsFor(this.options, request));
     if (
       job.request.kind !== 'article' &&
       job.plannedMedia &&
-      job.plan?.length &&
+      job.plan &&
+      (request.kind !== 'transcription' || job.pins?.transcript) &&
       job.plan.every((chunk) => job.chunks[chunk.index])
     ) {
       return this.finishChunks(
@@ -398,51 +454,472 @@ export class JobWorker {
         claimedAt,
       );
     }
+    const savedDraft = job.finalization?.article;
+    if (
+      request.kind === 'article' &&
+      savedDraft &&
+      job.plannedMedia &&
+      !savedDraft.article.sections.some((section) => section.figure)
+    ) {
+      const article = {
+        ...savedDraft.article,
+        sections: savedDraft.article.sections.map(({ figure: _figure, ...section }) => section),
+      };
+      return this.completeArticle(
+        lease,
+        request,
+        { article, frames: [] },
+        savedDraft.sourceLanguage,
+        job.plannedMedia,
+        progress,
+        abort,
+        claimedAt,
+      );
+    }
+    const current = settingsFor(this.options, request);
+    const requireRevisions = (...keys: (keyof PlanSettings)[]) => {
+      const changed = keys.find((key) => settings[key] !== current[key]);
+      if (changed)
+        throw new MediaError(
+          'invalid_configuration',
+          `Pinned processing setting ${changed} changed since admission; submit a new job`,
+        );
+    };
+    if (request.kind === 'article') requireRevisions('renderer');
+    if (!savedDraft && request.kind !== 'transcription') requireRevisions('template');
     const source = await this.retrying(
       () => this.options.sources.resolve(job.request.source, context),
       abort.signal,
     );
     abort.signal.throwIfAborted();
-    // A stable site ID lets a retained result skip the download entirely.
-    const mediaId = source.metadata.mediaId;
-    if (
-      typeof mediaId === 'string' &&
-      mediaId.length &&
-      (await this.reuse(lease, { mediaId }, abort.signal, progress, claimedAt, source))
-    )
-      return;
-    if (job.request.kind === 'article')
-      return this.article(lease, job.request, source, context, abort, enter, progress, claimedAt);
-    const request = job.request;
-    const prepared =
-      this.remote(lease, request, source, context) ??
-      (await this.local(lease, request, source, context, abort, enter, progress, claimedAt));
-    if (!prepared) return;
-    abort.signal.throwIfAborted();
-    const { inspection } = prepared;
-    const plan =
-      job.plan ??
-      planChunks(
-        inspection.durationMs,
-        this.options.provider.chunkDurationMs(request),
-        this.options.maxChunks,
-        prepared.loudness,
+    const { provider, sources } = this.options;
+    const native = request.kind === 'understanding' && request.provider === 'google-gemini';
+    const automatic =
+      request.kind === 'transcription' ? request.provider === 'auto' : request.speech === 'auto';
+    const remote =
+      request.kind !== 'article' && request.provider === 'google-gemini'
+        ? this.remote(
+            lease,
+            request.kind === 'transcription' ? { ...request, targetLanguage: undefined } : request,
+            source,
+            context,
+          )
+        : undefined;
+    if (native && !remote) requireRevisions('decoder');
+    const store = new EvidenceStore(lease, this.repository, this.options, this.now, (write) =>
+      this.persist(write, abort.signal),
+    );
+    const save = async (preparation: Preparation) => {
+      await this.persist(
+        () => this.repository.savePreparation(job.id, token, preparation, this.now()),
+        abort.signal,
       );
-    if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
-      throw new MediaError('source_changed', 'Source duration changed since the saved plan');
-    progress.stage = 'processing';
-    const media = {
+      job.preparation = preparation;
+    };
+    let captions: CaptionOutcome | undefined;
+    if (automatic && !job.preparation && source.source.kind === 'youtube') {
+      if (job.finalization?.captionFallback)
+        captions = { reason: job.finalization.captionFallback };
+      else {
+        requireRevisions('selector', 'parser');
+        captions = (await sources.captions?.(source, context, request.inputLanguage)) ?? {
+          reason: 'unavailable',
+        };
+        if ('reason' in captions) {
+          count(this.options, 'caption_miss');
+          count(this.options, 'caption_' + captions.reason);
+          const checkpoint = { ...job.finalization, captionFallback: captions.reason };
+          await this.persist(
+            async () => this.repository.saveFinalization?.(job.id, token, checkpoint, this.now()),
+            abort.signal,
+          );
+          job.finalization = checkpoint;
+        }
+      }
+    }
+    const track = captions && !('reason' in captions) ? captions : undefined;
+    const route =
+      job.preparation?.route ??
+      (track
+        ? 'youtube'
+        : native || (request.kind === 'transcription' && !automatic)
+          ? request.provider
+          : 'local');
+    let artifact: SourceArtifact | undefined;
+    let inspection: ProcessedMediaDetails['inspection'];
+    if (remote) inspection = { ...remote.inspection, basis: 'source-metadata' };
+    else if (route === 'youtube' && request.kind === 'transcription')
+      inspection = job.preparation?.details.inspection ?? {
+        durationMs: track!.durationMs,
+        hasAudio: true,
+        hasVideo: true,
+        basis: 'source-metadata',
+      };
+    else {
+      await enter('downloading');
+      artifact = await this.retrying(
+        () =>
+          sources.materialize(
+            source,
+            context,
+            request.kind === 'transcription'
+              ? automatic || provider.sourceMedia?.(request) === 'audio'
+                ? { audioOnly: true }
+                : undefined
+              : !native
+                ? { maxVideoHeight: ARTICLE_MAX_VIDEO_HEIGHT }
+                : undefined,
+          ),
+        abort.signal,
+      );
+      abort.signal.throwIfAborted();
+      count(this.options, 'downloaded_bytes', artifact.sizeBytes ?? 0);
+      assertSameSource(job.preparation?.fingerprint ?? job.sourceFingerprint, artifact);
+      await enter('inspecting');
+      inspection = { ...(await this.options.media.inspect(artifact, context)), basis: 'media' };
+      if (track && Math.abs(track.durationMs - inspection.durationMs) > 1000) {
+        captions = { reason: 'duration' };
+        count(this.options, 'caption_miss');
+        count(this.options, 'caption_duration');
+      }
+    }
+    const fingerprint = remote?.fingerprint ?? artifact?.fingerprint ?? null;
+    const details = {
       source,
       inspection,
-      ...(prepared.sizeBytes === undefined ? {} : { sizeBytes: prepared.sizeBytes }),
+      ...(artifact?.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
     };
-    await this.persist(
-      () => this.repository.savePlan(job.id, token, plan, prepared.fingerprint, this.now(), media),
-      abort.signal,
+    const media = mediaIdentity(source, fingerprint);
+    const { durationMs, hasAudio, hasVideo } = inspection;
+    if (request.kind === 'transcription' && !hasAudio && route !== 'youtube')
+      throw new MediaError('invalid_media', 'Source has no audio');
+    if (
+      job.preparation &&
+      (digest(media) !== digest(job.preparation.media) ||
+        durationMs !== job.preparation.details.inspection.durationMs ||
+        fingerprint !== job.preparation.fingerprint)
+    )
+      throw new MediaError('source_changed', 'Source identity or duration changed');
+    const captionKey = (selected: Exclude<CaptionOutcome, { reason: string }>) =>
+      digest([
+        'youtube',
+        media,
+        selected.durationMs,
+        selected.language,
+        selected.trackId,
+        selected.trackKind,
+        selected.format,
+        sha256(selected.bytes),
+        settings.selector,
+        settings.parser,
+      ]);
+    if (captions && !('reason' in captions)) count(this.options, 'caption_hit');
+    const preparation = job.preparation ?? {
+      ...(captions && !('reason' in captions) ? { captionKey: captionKey(captions) } : {}),
+      media,
+      details,
+      fingerprint,
+      route: captions && 'reason' in captions ? 'local' : route,
+      ...(captions && 'reason' in captions ? { fallbackReason: captions.reason } : {}),
+    };
+    if (!job.preparation) await save(preparation);
+    const whole = { index: 0, startMs: 0, endMs: durationMs };
+    let transcript: ChunkOutput = {
+      text: '',
+      segments: [],
+      timeRanges: [],
+      detectedLanguage: null,
+    };
+    if (!savedDraft && preparation.route === 'youtube') {
+      const key = preparation.captionKey;
+      if (!key) throw new MediaError('source_changed', 'Missing caption selection');
+      await store.ensure('transcript', 'transcript', key, async () => {
+        requireRevisions('selector', 'parser');
+        const selected =
+          track ??
+          (await this.retrying(async () => {
+            const outcome = await sources.captions?.(source, context, request.inputLanguage);
+            if (!outcome || ('reason' in outcome && outcome.reason === 'unavailable'))
+              throw new MediaError('source_unavailable', 'Pinned captions unavailable', true);
+            if ('reason' in outcome && outcome.reason === 'timeout')
+              throw new MediaError('source_timeout', 'Pinned caption fetch timed out', true);
+            return outcome;
+          }, abort.signal));
+        if ('reason' in selected || captionKey(selected) !== key)
+          throw new MediaError('source_changed', 'Original captions unavailable');
+        const { segments, language, trackKind, format, bytes } = selected;
+        return {
+          version: 1,
+          blobs: [await store.blob(bytes)],
+          transcript: {
+            segments,
+            text: segments.map((segment) => segment.text).join(' '),
+            detectedLanguage: language,
+            timeRanges: [],
+            provenance: {
+              transcription: {
+                provider: 'youtube',
+                trackKind,
+                language,
+                format,
+                sha256: sha256(bytes),
+                parserVersion: settings.parser,
+              },
+            },
+          },
+        };
+      });
+    } else if (!savedDraft && !native && hasAudio) {
+      const speech: ChunkedRequest =
+        request.kind === 'transcription' && request.provider !== 'auto'
+          ? { ...request, targetLanguage: undefined }
+          : {
+              kind: 'transcription',
+              source: request.source,
+              provider: 'local',
+              model: settings.localModel!,
+              inputLanguage: request.inputLanguage,
+            };
+      const engine = speech.provider,
+        model = speech.model!;
+      const key = digest([
+        'speech',
+        remote ? job.id : fingerprint,
+        'audio:0',
+        durationMs,
+        engine === 'local' ? null : speech.inputLanguage,
+        engine,
+        engine === 'codex' ? 'realtime-v3' : model,
+        settings.localChecksum,
+        settings.decoder,
+        settings.segmenter,
+      ]);
+      await store.ensure('transcript', 'transcript', key, async () => {
+        if (!job.preparation!.speechPlan?.every((chunk) => job.speechChunks?.[chunk.index])) {
+          requireRevisions('decoder', 'segmenter');
+          if (engine === 'local') requireRevisions('localModel', 'localChecksum');
+        }
+        const speechPlan =
+          job.preparation!.speechPlan ??
+          (remote
+            ? planChunks(
+                durationMs,
+                provider.chunkDurationMs(speech),
+                this.options.maxChunks,
+                NO_PAUSES,
+              )
+            : await this.plan(artifact!, inspection, speech, context, enter));
+        if (!job.preparation!.speechPlan) await save({ ...job.preparation!, speechPlan });
+        await enter('transcribing');
+        const start = this.now();
+        try {
+          await this.runChunks(
+            lease,
+            speech,
+            speechPlan,
+            remote ?? this.local(artifact!, inspection, speech, context, abort),
+            abort,
+            progress,
+            'speech',
+          );
+        } finally {
+          count(this.options, 'asr_ms', Math.max(0, this.now() - start));
+        }
+        const { text, segments, timeRanges, detectedLanguage, provenance } = aggregate(
+          speechPlan,
+          job.speechChunks!,
+          speech,
+        );
+        const transcription =
+          provenance?.transcription ??
+          (engine === 'local'
+            ? { provider: engine, engine: 'sherpa-onnx', model }
+            : engine === 'codex'
+              ? { provider: engine, protocol: 'realtime-v3', model: null }
+              : { provider: engine, model });
+        return {
+          version: 1,
+          blobs: [],
+          transcript: {
+            text,
+            segments,
+            timeRanges,
+            detectedLanguage,
+            provenance: { transcription },
+          },
+        };
+      });
+    }
+    transcript = job.pins?.transcript?.manifest.transcript ?? transcript;
+    const plan =
+      job.plan ??
+      (request.kind !== 'understanding'
+        ? []
+        : native
+          ? remote
+            ? planChunks(
+                durationMs,
+                provider.chunkDurationMs(request),
+                this.options.maxChunks,
+                NO_PAUSES,
+              )
+            : await this.plan(artifact!, inspection, request, context, enter)
+          : request.mode === 'detailed'
+            ? planChunks(durationMs, 60000, this.options.maxChunks, NO_PAUSES)
+            : overviewPlan(transcript.segments, durationMs, this.options.maxChunks));
+    const periodic = request.kind === 'understanding' && request.mode === 'detailed';
+    const visuals = async (window: Chunk) => {
+      if (!hasVideo || native || request.kind === 'transcription') return [];
+      const strategy = periodic ? 'periodic' : 'scenes';
+      const key = digest([
+        fingerprint,
+        'video:0',
+        durationMs,
+        strategy,
+        window,
+        settings.sampler,
+        settings.decoder,
+        settings.interval,
+      ]);
+      return store.ensure(strategy + window.index, strategy, key, async () => {
+        requireRevisions('sampler', 'decoder', 'interval');
+        if (!provider.visuals)
+          throw new MediaError('unsupported_request', 'Visual preparation unavailable');
+        await enter('framing');
+        const frames = await provider.visuals(artifact!, window, strategy, context);
+        count(this.options, 'candidates', frames.length);
+        const blobs = [];
+        for (const { id, atMs, bytes } of frames)
+          blobs.push({ id, atMs, ...(await store.blob(bytes)) });
+        return { version: 1, blobs };
+      });
+    };
+    let frames: PreparedFrame[] = [];
+    let usable = false;
+    if (periodic) {
+      for (const window of plan) if ((await visuals(window)).length) usable = true;
+    } else if (!savedDraft) frames = await visuals(whole);
+    if (!savedDraft && !native && !usable && !frames.length && !transcript.text.trim())
+      throw new MediaError('invalid_media', 'No usable speech or visuals');
+    const resultKey = resultCacheKey(job);
+    if (!job.preparation!.resultKey) await save({ ...job.preparation!, resultKey });
+    if (!remote && !request.force && !job.plan && this.repository.completeFromCache) {
+      const cached = await this.repository.findResult(job.ownerId, media, resultKey);
+      if (cached) {
+        const reused = {
+          ...cached,
+          result: jobResultSchema.parse({ ...cached.result, provenance: receipt(job, true) }),
+        };
+        const signal = abort.signal;
+        await this.terminal(
+          () => this.repository.completeFromCache!(job.id, token, reused, this.now()),
+          progress,
+          signal,
+        );
+        this.emitEvent({
+          type: 'completed',
+          jobId: job.id,
+          attempt: job.attempt,
+          kind: job.request.kind,
+          provider: job.request.provider,
+          durationMs: Math.max(0, this.now() - claimedAt),
+          cached: true,
+          totalChunks: 0,
+        });
+        return;
+      }
+    }
+    progress.stage = 'processing';
+    if (!job.plan)
+      await this.persist(
+        () => this.repository.savePlan(job.id, token, plan, fingerprint, this.now(), details),
+        abort.signal,
+      );
+    if (request.kind === 'article') {
+      const adapter = this.options.article!;
+      const input = { artifact: artifact!, inspection, request };
+      const finalization: Finalization = { ...job.finalization };
+      if (!finalization.article) {
+        count(this.options, 'reasoning_calls');
+        finalization.article = await adapter.write(
+          { ...input, transcript, frames },
+          context,
+          enter,
+        );
+        abort.signal.throwIfAborted();
+        await this.persist(
+          async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+          abort.signal,
+        );
+      }
+      const draft = finalization.article;
+      await enter('rendering');
+      const rendered = await adapter.render({ ...input, draft }, context);
+      abort.signal.throwIfAborted();
+      return this.completeArticle(
+        lease,
+        request,
+        rendered,
+        draft.sourceLanguage,
+        details,
+        progress,
+        abort,
+        claimedAt,
+      );
+    }
+    if (request.kind === 'understanding') {
+      const prepared: Pick<Prepared, 'run'> =
+        remote ??
+        (native
+          ? this.local(artifact!, inspection, request, context, abort)
+          : {
+              run: async (window, stop) => {
+                if (!provider.reason)
+                  throw new MediaError('unsupported_request', 'Prepared reasoning unavailable');
+                const input = relativeInput(
+                  transcript,
+                  periodic ? await visuals(window) : frames,
+                  window,
+                  durationMs,
+                );
+                return this.retrying(
+                  () => {
+                    count(this.options, 'reasoning_calls');
+                    return provider.reason!(input, request, context);
+                  },
+                  abort.signal,
+                  stop,
+                );
+              },
+            });
+      await this.runChunks(lease, request, plan, prepared, abort, progress, 'answer');
+    }
+    return this.finishChunks(
+      lease,
+      request,
+      plan,
+      details,
+      context,
+      abort,
+      enter,
+      progress,
+      claimedAt,
     );
+  }
+  private async runChunks(
+    lease: Lease,
+    request: ChunkedRequest,
+    plan: Chunk[],
+    prepared: Pick<Prepared, 'run'>,
+    abort: AbortController,
+    progress: Progress,
+    stage: 'speech' | 'answer',
+  ) {
+    const { job, token } = lease;
+    const outputs = stage === 'speech' ? (job.speechChunks ??= {}) : job.chunks;
     let cursor = 0;
     let failure = undefined as { error: unknown } | undefined;
-    const pending = plan.filter((chunk) => !job.chunks[String(chunk.index)]);
+    const pending = plan.filter((chunk) => !outputs[String(chunk.index)]);
     // After a chunk fails for good, no new chunk starts; chunks already running finish and are
     // checkpointed so a retry reuses them. Cancellation (lease loss, shutdown) stops everything.
     const runners = Array.from({ length: Math.min(this.concurrency, pending.length) }, async () => {
@@ -466,10 +943,10 @@ export class JobWorker {
           return;
         }
         await this.persist(
-          () => this.repository.saveChunk(job.id, token, chunk.index, validated, this.now()),
+          () => this.repository.saveChunk(job.id, token, chunk.index, validated, this.now(), stage),
           abort.signal,
         );
-        job.chunks[String(chunk.index)] = validated;
+        outputs[String(chunk.index)] = validated;
       }
     });
     // A failed checkpoint (lost lease, database error) cancels the siblings like an abort.
@@ -477,19 +954,7 @@ export class JobWorker {
     await Promise.all(runners.map((runner) => runner.catch((error) => abort.abort(error))));
     abort.signal.throwIfAborted();
     if (failure) throw failure.error;
-    return this.finishChunks(
-      lease,
-      request,
-      plan,
-      media,
-      context,
-      abort,
-      enter,
-      progress,
-      claimedAt,
-    );
   }
-
   private async finishChunks(
     lease: Lease,
     request: ChunkedRequest,
@@ -502,7 +967,23 @@ export class JobWorker {
     claimedAt: number,
   ) {
     const { job, token } = lease;
-    const result = aggregate(plan, job.chunks, request);
+    const route = job.preparation!.route;
+    const result: MediaResult =
+      request.kind === 'transcription'
+        ? resultSchema.parse({
+            ...job.pins!.transcript!.manifest.transcript!,
+            provenance: receipt(job),
+            kind: 'transcription',
+            provider: route,
+            model:
+              route === 'youtube' || route === 'codex'
+                ? null
+                : route === 'local'
+                  ? job.settings!.localModel
+                  : request.model!,
+          })
+        : aggregate(plan, job.chunks, request);
+    result.provenance = receipt(job);
     const finalization: Finalization = { ...job.finalization };
     const checkpoint = async () => {
       await this.persist(
@@ -518,10 +999,10 @@ export class JobWorker {
         const whole = await synthesizeWhole(
           {
             synthesize: (input, request, adapterContext) =>
-              this.retrying(
-                () => provider.synthesize!(input, request, adapterContext),
-                abort.signal,
-              ),
+              this.retrying(() => {
+                count(this.options, 'reasoning_calls');
+                return provider.synthesize!(input, request, adapterContext);
+              }, abort.signal),
           },
           synthesisParts(plan, job.chunks),
           media.inspection.durationMs,
@@ -593,10 +1074,10 @@ export class JobWorker {
     if (translated.length < pieces.length) await enter('translating');
     while (translated.length < pieces.length) {
       const index = translated.length;
-      const piece = await this.retrying(
-        () => provider.translate!(pieces[index]!.text, request, context),
-        signal,
-      );
+      const piece = await this.retrying(() => {
+        count(this.options, 'reasoning_calls');
+        return provider.translate!(pieces[index]!.text, request, context);
+      }, signal);
       if (!piece.trim())
         throw new MediaError(
           'invalid_provider_output',
@@ -642,54 +1123,26 @@ export class JobWorker {
       ...(job.plan ? {} : { loudness: NO_PAUSES }),
       run: (chunk, stop) =>
         this.retrying(
-          () => provider.processRemote!(remote, chunk, request, context),
+          () => {
+            if (request.kind === 'understanding') count(this.options, 'reasoning_calls');
+            return provider.processRemote!(remote, chunk, request, context);
+          },
           context.signal,
           stop,
         ),
     };
   }
 
-  /** Downloads and inspects the source; returns undefined when a retained result completed the job. */
-  private async local(
-    lease: Lease,
+  private async plan(
+    artifact: Artifact,
+    inspection: MediaInspection,
     request: ChunkedRequest,
-    source: ResolvedSource,
     context: AdapterContext,
-    abort: AbortController,
     enter: (stage: RunningStage) => Promise<void>,
-    progress: Progress,
-    claimedAt: number,
-  ): Promise<Prepared | undefined> {
-    const { job } = lease;
-    await enter('downloading');
-    const audioOnly = this.options.provider.sourceMedia?.(request) === 'audio';
-    // Each call writes a fresh copy, so a dropped transfer can simply be fetched again.
-    const artifact = await this.retrying(
-      () =>
-        this.options.sources.materialize(source, context, audioOnly ? { audioOnly } : undefined),
-      abort.signal,
-    );
-    abort.signal.throwIfAborted();
-    assertSameSource(job.sourceFingerprint, artifact);
-    if (
-      await this.reuse(
-        lease,
-        { fingerprint: artifact.fingerprint },
-        abort.signal,
-        progress,
-        claimedAt,
-      )
-    )
-      return undefined;
-    await enter('inspecting');
-    const inspection = await this.options.media.inspect(artifact, context);
-    if (request.kind === 'transcription' && !inspection.hasAudio)
-      throw new MediaError('invalid_media', 'Source has no audio');
-    const inputFormat = this.options.provider.inputFormat?.(request, inspection) ?? request.kind;
+  ) {
     // A saved plan is authoritative; analysis only shapes the first attempt's boundaries.
     let loudness: LoudnessProfile | undefined;
     if (
-      !job.plan &&
       inspection.hasAudio &&
       inspection.durationMs > this.options.provider.chunkDurationMs(request) &&
       this.options.media.loudness
@@ -697,11 +1150,22 @@ export class JobWorker {
       await enter('planning');
       loudness = await this.options.media.loudness(artifact, context);
     }
+    return planChunks(
+      inspection.durationMs,
+      this.options.provider.chunkDurationMs(request),
+      this.options.maxChunks,
+      loudness,
+    );
+  }
+  private local(
+    artifact: Artifact,
+    inspection: MediaInspection,
+    request: ChunkedRequest,
+    context: AdapterContext,
+    abort: AbortController,
+  ): Pick<Prepared, 'run'> {
+    const inputFormat = this.options.provider.inputFormat?.(request, inspection) ?? request.kind;
     return {
-      fingerprint: artifact.fingerprint,
-      inspection,
-      ...(loudness ? { loudness } : {}),
-      ...(artifact.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
       run: async (chunk, stop) => {
         let media: Artifact | undefined;
         try {
@@ -709,6 +1173,7 @@ export class JobWorker {
             async () => {
               media ??= await this.options.media.chunk(artifact, chunk, inputFormat, context);
               abort.signal.throwIfAborted();
+              if (request.kind === 'understanding') count(this.options, 'reasoning_calls');
               return this.options.provider.process(media, request, context);
             },
             abort.signal,
@@ -719,160 +1184,5 @@ export class JobWorker {
         }
       },
     };
-  }
-
-  /**
-   * Writes an article: download, local transcript, candidate frames, one writer call, rendered
-   * frames. The transcript is checkpointed as the single chunk of a one-chunk plan and the
-   * validated draft in `finalization`, so a retry repeats neither while the source is unchanged.
-   */
-  private async article(
-    lease: Lease,
-    request: ArticleRequest,
-    source: ResolvedSource,
-    context: AdapterContext,
-    abort: AbortController,
-    enter: (stage: RunningStage) => Promise<void>,
-    progress: Progress,
-    claimedAt: number,
-  ): Promise<void> {
-    const { job, token } = lease;
-    const adapter = this.options.article;
-    if (!adapter)
-      throw new MediaError('unsupported_request', 'This service is not set up to write articles');
-    await enter('downloading');
-    const artifact = await this.retrying(
-      () =>
-        this.options.sources.materialize(source, context, {
-          maxVideoHeight: ARTICLE_MAX_VIDEO_HEIGHT,
-        }),
-      abort.signal,
-    );
-    abort.signal.throwIfAborted();
-    assertSameSource(job.sourceFingerprint, artifact);
-    if (
-      await this.reuse(
-        lease,
-        { fingerprint: artifact.fingerprint },
-        abort.signal,
-        progress,
-        claimedAt,
-      )
-    )
-      return;
-    await enter('inspecting');
-    const inspection = await this.options.media.inspect(artifact, context);
-    const whole: Chunk = { index: 0, startMs: 0, endMs: inspection.durationMs };
-    if (job.plan && job.plan.at(-1)?.endMs !== inspection.durationMs)
-      throw new MediaError('source_changed', 'Source duration changed since the saved plan');
-    await this.persist(
-      () =>
-        this.repository.savePlan(
-          job.id,
-          token,
-          job.plan ?? [whole],
-          artifact.fingerprint,
-          this.now(),
-        ),
-      abort.signal,
-    );
-    const input = { artifact, inspection, request };
-    let transcript = job.chunks['0'];
-    if (!transcript) {
-      await enter('transcribing');
-      transcript = validateChunk(
-        await this.retrying(() => adapter.transcribe(input, context), abort.signal),
-        request,
-        whole,
-      );
-      const saved = transcript;
-      await this.persist(
-        () => this.repository.saveChunk(job.id, token, 0, saved, this.now()),
-        abort.signal,
-      );
-      job.chunks['0'] = transcript;
-    }
-    const finalization: Finalization = { ...job.finalization };
-    if (!finalization.article) {
-      finalization.article = await adapter.write({ ...input, transcript }, context, enter);
-      abort.signal.throwIfAborted();
-      await this.persist(
-        async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
-        abort.signal,
-      );
-    }
-    const draft = finalization.article;
-    await enter('rendering');
-    const rendered = await adapter.render({ ...input, draft }, context);
-    abort.signal.throwIfAborted();
-    const result = articleResultSchema.parse({
-      kind: 'article',
-      article: rendered.article,
-      frames: rendered.frames,
-      text: articleText(rendered.article),
-      segments: transcript.segments,
-      detectedLanguage: transcript.detectedLanguage ?? draft.sourceLanguage,
-      provider: request.provider,
-      model: request.model,
-      ...(transcript.provenance ? { provenance: transcript.provenance } : {}),
-    });
-    await this.terminal(
-      () =>
-        this.repository.complete(job.id, token, result, this.now(), {
-          source,
-          inspection,
-          ...(artifact.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),
-        }),
-      progress,
-      abort.signal,
-    );
-    this.emitEvent({
-      type: 'completed',
-      jobId: job.id,
-      attempt: job.attempt,
-      kind: job.request.kind,
-      provider: job.request.provider,
-      durationMs: Math.max(0, this.now() - claimedAt),
-      cached: false,
-      totalChunks: 1,
-    });
-  }
-
-  /** Completes the job with an equivalent retained result unless the request forces a fresh run. */
-  private async reuse(
-    { job, token }: Lease,
-    lookup: ResultLookup,
-    signal: AbortSignal,
-    progress: Progress,
-    claimedAt: number,
-    site?: ResolvedSource,
-  ): Promise<boolean> {
-    if (job.request.force || !this.repository.findResults || !this.repository.completeFromCache)
-      return false;
-    const candidates = await this.repository.findResults(
-      job.ownerId,
-      lookup,
-      RESULT_CACHE_CANDIDATES,
-    );
-    signal.throwIfAborted();
-    const cached = findReusableResult(job.request, candidates, site);
-    if (!cached) return false;
-    const reused = { ...cached, result: jobResultSchema.parse(cached.result) };
-    await this.terminal(
-      () => this.repository.completeFromCache!(job.id, token, reused, this.now()),
-      progress,
-      signal,
-    );
-    this.emitEvent({
-      type: 'completed',
-      jobId: job.id,
-      attempt: job.attempt,
-      kind: job.request.kind,
-      provider: job.request.provider,
-      durationMs: Math.max(0, this.now() - claimedAt),
-      cached: true,
-      totalChunks: 0,
-    });
-    return true;
   }
 }

@@ -120,6 +120,11 @@ function detectCycles(graph: Map<string, string[]>): string[][] {
 }
 
 const failures: string[] = [];
+const modelScript = await readFile(resolve(root, 'scripts/fetch-asr-model.sh'), 'utf8');
+const modelChecksum = /^SHA256=([a-f0-9]{64})$/m.exec(modelScript)?.[1];
+const providers = await readFile(resolve(root, 'packages/adapters/src/providers.ts'), 'utf8');
+if (!modelChecksum || !providers.includes(`'${modelChecksum}'`))
+  failures.push('Speech cache checksum must match the pinned ASR model');
 const rootPackage = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 if (rootPackage.version !== RELEASE_VERSION)
   failures.push('Root and contract release versions differ');
@@ -153,7 +158,7 @@ for (const [name, { dir, deps: dependencies }] of Object.entries(allowed)) {
       if (
         name === 'sdk' &&
         !specifier.startsWith('.') &&
-        !['@media-ingest/contracts', 'node:crypto', 'node:util'].includes(specifier)
+        !['@media-ingest/contracts', 'node:crypto', 'node:util', 'zod'].includes(specifier)
       )
         failures.push(`${relative(root, path)}: unapproved SDK dependency ${specifier}`);
     }
@@ -408,7 +413,7 @@ for (const [directory, ids] of [
 }
 
 // Migrations: SQL files must be sequentially numbered 001..N and registered in migrations.ts.
-const migrationFiles = (await readdir(resolve(root, 'packages/adapters/migrations')))
+const migrationFiles = (await readdir(resolve(root, 'packages/adapters/migrations/v2')))
   .filter((name) => name.endsWith('.sql'))
   .sort();
 const migrationsSource = await readFile(
@@ -418,8 +423,8 @@ const migrationsSource = await readFile(
 for (const [index, file] of migrationFiles.entries()) {
   const expectedPrefix = String(index + 1).padStart(3, '0') + '_';
   if (!file.startsWith(expectedPrefix))
-    failures.push(`packages/adapters/migrations/${file}: expected prefix ${expectedPrefix}`);
-  if (!migrationsSource.includes(`'${file}'`))
+    failures.push(`packages/adapters/migrations/v2/${file}: expected prefix ${expectedPrefix}`);
+  if (!migrationsSource.includes(`'v2/${file}'`))
     failures.push(`packages/adapters/src/migrations.ts: unregistered migration ${file}`);
 }
 

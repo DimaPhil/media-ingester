@@ -23,6 +23,8 @@ it('removes attempt workspaces and old subscription temp dirs that no live attem
     attempt('other', 'done', '1'),
     join(workRoot, 'uploads', 'owner', 'kept'),
     join(tmpRoot, 'media-codex-audio-old'),
+    join(tmpRoot, 'media-visuals-old'),
+    join(tmpRoot, 'media-reason-old'),
     join(tmpRoot, 'media-understanding-fresh'),
     join(tmpRoot, 'unrelated-old'),
     outside,
@@ -33,7 +35,12 @@ it('removes attempt workspaces and old subscription temp dirs that no live attem
   await mkdir(join(workRoot, 'jobs', 'owner', 'linked'), { recursive: true });
   await symlink(outside, join(workRoot, 'jobs', 'owner', 'linked', '1'));
   const old = new Date(Date.now() - 7 * 60 * 60_000);
-  for (const name of ['media-codex-audio-old', 'unrelated-old'])
+  for (const name of [
+    'media-codex-audio-old',
+    'media-visuals-old',
+    'media-reason-old',
+    'unrelated-old',
+  ])
     await utimes(join(tmpRoot, name), old, old);
 
   const isLive = vi.fn(
@@ -42,7 +49,7 @@ it('removes attempt workspaces and old subscription temp dirs that no live attem
   );
   expect(await removeStaleWorkspaces({ workRoot, isLive, tmpRoot })).toEqual({
     attempts: 3,
-    temporary: 1,
+    temporary: 3,
   });
   expect(isLive).toHaveBeenCalledWith({ ownerId: 'owner', jobId: 'running', attempt: 3 });
   expect(await readdir(join(workRoot, 'jobs', 'owner'))).toEqual(

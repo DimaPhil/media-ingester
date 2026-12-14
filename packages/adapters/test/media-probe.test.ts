@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeFiles } from '../src/files.js';
 import { NodeMedia } from '../src/media.js';
 import { probeMedia } from '../src/probe.js';
-import { prepareSubscriptionMedia } from '../src/subscription-media.js';
+import { prepareVisuals } from '../src/subscription-media.js';
 
 const transcribe = vi.fn();
 
@@ -126,7 +126,7 @@ describe('media probing', () => {
     });
   });
 
-  it('allows one frame period of re-encoding slack for a low frame rate clip', async () => {
+  it('samples only inside the canonical window despite re-encoding slack', async () => {
     const { root, files, context } = await setup();
     const path = join(root, 'slides.mp4');
     await ffmpeg('-f lavfi -i testsrc=d=6:r=1:s=64x64 -pix_fmt yuv420p', path);
@@ -142,13 +142,24 @@ describe('media probing', () => {
     expect((await probeMedia(chunk.uri, { signal: context.signal })).durationMs).toBeGreaterThan(
       2600,
     );
-    const prepared = await prepareSubscriptionMedia(chunk, context, subscription, root);
-    expect(prepared.durationMs).toBe(2340);
-    expect(prepared.frames).toHaveLength(1);
+    const prepared = await prepareVisuals(
+      source,
+      { index: 0, startMs: 0, endMs: 2340 },
+      'periodic',
+      context,
+      subscription,
+    );
+    expect(prepared).toHaveLength(1);
     expect(transcribe).not.toHaveBeenCalled();
     await expect(
-      prepareSubscriptionMedia({ ...chunk, durationMs: 1000 }, context, subscription, root),
-    ).rejects.toMatchObject({ code: 'subscription_invalid_media', details: { slackMs: 1000 } });
+      prepareVisuals(
+        source,
+        { index: 0, startMs: 0, endMs: 60001 },
+        'periodic',
+        context,
+        subscription,
+      ),
+    ).rejects.toMatchObject({ code: 'subscription_invalid_media' });
   });
 
   it('stops frame sampling where a shorter video stream ends', async () => {
@@ -158,29 +169,35 @@ describe('media probing', () => {
       '-f lavfi -i sine=d=12 -f lavfi -i testsrc=d=1:r=5:s=64x64 -c:a aac -c:v libx264 -pix_fmt yuv420p',
       path,
     );
-    transcribe.mockResolvedValue({
-      text: '',
-      segments: [],
-      timeRanges: [],
-      detectedLanguage: null,
-    });
     const artifact = { ...(await files.artifact(path, 'intro.mp4')), durationMs: 12_000 };
-    const prepared = await prepareSubscriptionMedia(artifact, context, subscription, root);
-    expect(transcribe).toHaveBeenCalledOnce();
-    expect(prepared.frames.map((frame) => frame.timestampMs)).toEqual([0]);
+    const prepared = await prepareVisuals(
+      artifact,
+      { index: 0, startMs: 0, endMs: 12000 },
+      'periodic',
+      context,
+      subscription,
+    );
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(prepared.map((frame) => frame.atMs)).toEqual([0]);
   });
 
-  it('rejects silent video without a readable frame and classifies failed extraction', async () => {
+  it('distinguishes no readable frame from failed extraction', async () => {
     const { root, files, context } = await setup();
     const silent = join(root, 'silent.mp4');
     await ffmpeg('-f lavfi -i testsrc=d=2:r=5:s=64x64 -c:v libx264 -pix_fmt yuv420p', silent);
     const artifact = await files.artifact(silent, 'silent.mp4');
     // An extractor that exits 0 without writing stands in for a video with no frame at 0 s.
     await expect(
-      prepareSubscriptionMedia(artifact, context, { ...subscription, ffmpegPath: 'true' }, root),
-    ).rejects.toMatchObject({ code: 'subscription_invalid_media' });
+      prepareVisuals(artifact, { index: 0, startMs: 0, endMs: 2000 }, 'periodic', context, {
+        ...subscription,
+        ffmpegPath: 'true',
+      }),
+    ).resolves.toEqual([]);
     await expect(
-      prepareSubscriptionMedia(artifact, context, { ...subscription, ffmpegPath: 'false' }, root),
+      prepareVisuals(artifact, { index: 0, startMs: 0, endMs: 2000 }, 'periodic', context, {
+        ...subscription,
+        ffmpegPath: 'false',
+      }),
     ).rejects.toMatchObject({ code: 'invalid_media', details: { tool: 'false', exitCode: 1 } });
     expect(transcribe).not.toHaveBeenCalled();
   });

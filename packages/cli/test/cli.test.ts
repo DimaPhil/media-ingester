@@ -358,9 +358,8 @@ describe('agent-facing CLI output', () => {
     expect(unconfigured.out).not.toContain('<script>');
   });
 
-  it('suggests schema help that exists for the invoked command', async () => {
-    const rejected = () =>
-      Response.json({ error: { code: 'invalid_input', message: 'x' } }, { status: 400 });
+  it.each(['invalid_input', 'invalid_request'])('suggests schema help for %s', async (code) => {
+    const rejected = () => Response.json({ error: { code, message: 'x' } }, { status: 400 });
     vi.stubGlobal(
       'fetch',
       vi
@@ -475,7 +474,7 @@ describe('agent-facing CLI output', () => {
       }
     }
   });
-  it('queues an article with its prompt and offers no language flags', async () => {
+  it('queues an article with a source language but no translation flag', async () => {
     const cli = await runner();
     const queued = {
       id: '64e2f3cb-50ae-4ee4-9d7b-65150ba23488',
@@ -508,6 +507,10 @@ describe('agent-facing CLI output', () => {
       'codex',
       '--prompt',
       'Write in Russian. Categories: AI, Infra',
+      '--input-language',
+      'en',
+      '--speech',
+      'local',
       '--force',
       '--idempotency-key',
       'talk-1',
@@ -518,6 +521,8 @@ describe('agent-facing CLI output', () => {
         source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
         provider: 'codex',
         prompt: 'Write in Russian. Categories: AI, Infra',
+        inputLanguage: 'en',
+        speech: 'local',
         force: true,
       },
       idempotencyKey: 'talk-1',
@@ -531,6 +536,25 @@ describe('agent-facing CLI output', () => {
       (await runner()).run(['article', 'https://youtu.be/abc', '--provider', 'openai']),
     ).rejects.toMatchObject({ name: 'ZodError' });
     expect(complete(['art'])).toEqual(['article']);
+  });
+  it('rejects incompatible flags before submitting', async () => {
+    await expect(
+      (await runner()).run(['transcribe', 'https://youtu.be/abc', '--prompt', 'names']),
+    ).rejects.toMatchObject({ code: 'commander.unknownOption' });
+    for (const args of [
+      ['transcribe', 'https://youtu.be/abc', '--provider', 'auto', '--model', 'bad'],
+      [
+        'understand',
+        'https://youtu.be/abc',
+        '--provider',
+        'google-gemini',
+        '--prompt',
+        'Describe',
+        '--mode',
+        'detailed',
+      ],
+    ])
+      await expect((await runner()).run(args)).rejects.toMatchObject({ name: 'ZodError' });
   });
   it('writes a frame to a file or prints it as base64', async () => {
     const cli = await runner();

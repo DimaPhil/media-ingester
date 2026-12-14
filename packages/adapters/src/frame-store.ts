@@ -14,7 +14,7 @@ const ownerId = /^[a-zA-Z0-9_-]{1,100}$/;
 
 function frameReference(db: Database, owner: string, id: string) {
   return db
-    .selectFrom('media_v1.article_frames')
+    .selectFrom('media_v2.article_frames')
     .select('id')
     .where('owner_id', '=', owner)
     .where('id', '=', id)
@@ -58,7 +58,7 @@ export class PostgresFrameStore implements FrameStore {
       await sql`SELECT pg_advisory_xact_lock(${FRAME_LOCK})`.execute(transaction);
       // A new render of an old orphan restarts its retention period.
       await transaction
-        .insertInto('media_v1.article_frames')
+        .insertInto('media_v2.article_frames')
         .values({ owner_id: owner, id, job_id: jobId, bytes: bytes.length })
         .onConflict((conflict) =>
           conflict
@@ -95,7 +95,7 @@ export class PostgresFrameStore implements FrameStore {
     return this.db.transaction().execute(async (transaction) => {
       await sql`SELECT pg_advisory_xact_lock(${FRAME_LOCK})`.execute(transaction);
       const orphans = transaction
-        .selectFrom('media_v1.article_frames as o')
+        .selectFrom('media_v2.article_frames as o')
         .select(['o.owner_id', 'o.id', 'o.job_id'])
         .where(
           'o.created_at',
@@ -105,7 +105,7 @@ export class PostgresFrameStore implements FrameStore {
         .where(({ not, exists, selectFrom }) =>
           not(
             exists(
-              selectFrom('media_v1.processed_media as p')
+              selectFrom('media_v2.results as p')
                 .select('p.id')
                 .whereRef('p.id', '=', 'o.job_id')
                 .whereRef('p.owner_id', '=', 'o.owner_id'),
@@ -115,7 +115,7 @@ export class PostgresFrameStore implements FrameStore {
         .where(({ not, exists, selectFrom }) =>
           not(
             exists(
-              selectFrom('media_v1.jobs as j')
+              selectFrom('media_v2.jobs as j')
                 .select('j.id')
                 .whereRef('j.id', '=', 'o.job_id')
                 .whereRef('j.owner_id', '=', 'o.owner_id')
@@ -126,7 +126,7 @@ export class PostgresFrameStore implements FrameStore {
         .orderBy('o.created_at')
         .limit(limit);
       const removed = await transaction
-        .deleteFrom('media_v1.article_frames as f')
+        .deleteFrom('media_v2.article_frames as f')
         .using(orphans.as('expired'))
         .whereRef('f.owner_id', '=', 'expired.owner_id')
         .whereRef('f.id', '=', 'expired.id')

@@ -23,6 +23,7 @@ import { MediaClient } from '../../../packages/client/src/index.js';
 const publicUrl = 'http://localhost:4000';
 const ownerToken = 'unit-test-owner-token-with-at-least-thirty-two-characters';
 const source: Source = { kind: 'http', uri: 'https://example.com/media.wav' };
+const fingerprint = createHash('sha256').update('stable').digest('hex');
 const artifactPath = 'memory://bucket/fixture';
 const readArtifact = vi.fn(async () => Buffer.from('fixture'));
 let application: ReturnType<typeof createApplication>;
@@ -38,7 +39,7 @@ const materialize = vi.fn<SourceAdapter['materialize']>(async () => ({
   uri: artifactPath,
   fileName: 'media.wav',
   mimeType: 'audio/wav',
-  fingerprint: 'stable',
+  fingerprint,
 }));
 const sources: SourceAdapter = { resolve: resolveSource, materialize };
 const media: MediaAdapter = {
@@ -120,7 +121,7 @@ beforeEach(async () => {
     uri: artifactPath,
     fileName: 'media.wav',
     mimeType: 'audio/wav',
-    fingerprint: 'stable',
+    fingerprint,
   }));
   processChunk.mockReset().mockResolvedValue({
     text: 'transcript',
@@ -131,7 +132,18 @@ beforeEach(async () => {
   upload
     .mockReset()
     .mockImplementation(async () => ({ source: { kind: 'upload', uri: randomUUID() }, size: 3 }));
-  sdk = new MediaSdk({ sources, media, provider });
+  sdk = new MediaSdk({
+    sources,
+    media,
+    provider: {
+      ...provider,
+      assertConfigured({ kind, provider }) {
+        if (kind === 'article' && provider === 'codex')
+          throw new MediaError('provider_not_configured', 'Fixture writer unavailable');
+      },
+    },
+    article: { write: vi.fn(), render: vi.fn() },
+  });
   authStore = new MemoryAuthStore();
   application = createApplication({
     sdk,
@@ -151,31 +163,81 @@ afterEach(async () => {
 });
 
 describe('application security boundary', () => {
+  it('validates explicit and default methods before work starts', async () => {
+    const understand = { kind: 'understanding', source, prompt: 'Describe' };
+    for (const input of [
+      { kind: 'transcription', source, provider: 'auto', prompt: 'hint' },
+      { kind: 'transcription', source, model: 'model' },
+      { ...understand, provider: 'google-gemini', mode: 'overview' },
+    ]) {
+      const response = await post('/v1/jobs', { request: input });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.code).toBe('invalid_request');
+    }
+    const detailed = await post('/v1/jobs', {
+      request: { ...understand, mode: 'detailed', speech: 'local' },
+    });
+    expect((await detailed.json()).request).toMatchObject({
+      provider: 'codex',
+      mode: 'detailed',
+      speech: 'local',
+    });
+    const invalid = await mcp('tools/call', {
+      name: 'media_submit',
+      arguments: { request: { ...understand, provider: 'google-gemini', speech: 'local' } },
+    });
+    expect((await invalid.json()).result.isError).toBe(true);
+    const overview = await mcp('tools/call', {
+      name: 'media_submit',
+      arguments: { request: understand },
+    });
+    expect((await overview.json()).result.structuredContent.request).toMatchObject({
+      provider: 'codex',
+      mode: 'overview',
+      speech: 'auto',
+    });
+    expect(materialize).not.toHaveBeenCalled();
+  });
   it('discovers methods, resolves defaults once and honors explicit choices', async () => {
-    const defaults = { transcription: 'local', understanding: 'codex', article: 'claude-code' };
+    const defaults = { transcription: 'auto', understanding: 'codex', article: 'claude-code' };
     const catalog = await (await request('/v1/methods')).json();
     expect(catalog.defaults).toEqual(defaults);
-    expect(catalog.methods).toHaveLength(10);
+    expect(catalog.methods).toHaveLength(11);
+    expect(catalog.methods).toContainEqual(
+      expect.objectContaining({
+        kind: 'understanding',
+        provider: 'codex',
+        modes: ['overview', 'detailed'],
+        speech: ['auto', 'local'],
+      }),
+    );
     expect(
       catalog.methods
         .filter((method: { kind: string }) => method.kind === 'transcription')
         .map((method: { provider: string }) => method.provider),
-    ).toEqual(['openai', 'google-gemini', 'google-speech', 'codex', 'local']);
+    ).toEqual(
+      expect.arrayContaining([
+        'auto',
+        'openai',
+        'google-gemini',
+        'google-speech',
+        'codex',
+        'local',
+      ]),
+    );
     const save = (body: unknown) =>
       request('/admin/settings', { method: 'PUT', body: JSON.stringify(body) });
     const transcribe = async (provider?: string) =>
       (await post('/v1/jobs', { request: { kind: 'transcription', source, provider } })).json();
     const original = await transcribe();
-    expect(original.request.provider).toBe('local');
+    expect(original.request.provider).toBe('auto');
     expect((await save({ ...defaults, transcription: 'claude-code' })).status).toBe(400);
     expect((await save({ ...defaults, extra: true })).status).toBe(400);
     expect((await save({ ...defaults, article: 'codex' })).status).toBe(503);
     expect((await save({ ...defaults, transcription: 'codex' })).status).toBe(200);
     expect((await transcribe()).request.provider).toBe('codex');
     expect((await transcribe('local')).request.provider).toBe('local');
-    expect((await (await request(`/v1/jobs/${original.id}`)).json()).request.provider).toBe(
-      'local',
-    );
+    expect((await (await request(`/v1/jobs/${original.id}`)).json()).request.provider).toBe('auto');
   });
   it('lets write-only HTTP clients preflight metadata and mutate without granting read access', async () => {
     const token = 'write-only-test-token';
@@ -309,7 +371,7 @@ describe('catalog-backed REST operations', () => {
       fetch: async (input, init) => application.app.fetch(new Request(String(input), init)),
     });
     expect((await client.call('history', {})).items[0]?.id).toBe(queued.id);
-    expect((await client.call('result', { id: queued.id })).fingerprint).toBe('stable');
+    expect((await client.call('result', { id: queued.id })).fingerprint).toBe(fingerprint);
     const tool = await mcp('tools/call', { name: 'media_result', arguments: { id: queued.id } });
     expect((await tool.json()).result.structuredContent.result.text).toBe('transcript');
     expect((await request('/v1/history?before=invalid')).status).toBe(400);
@@ -506,7 +568,13 @@ describe('article frames', () => {
   it('accepts article requests and rejects providers and fields an article does not take', async () => {
     const article = { kind: 'article', source: { kind: 'youtube', uri: 'https://youtu.be/abc' } };
     const accepted = await post('/v1/jobs', {
-      request: { ...article, provider: 'claude-code', prompt: 'Categories: AI' },
+      request: {
+        ...article,
+        provider: 'claude-code',
+        prompt: 'Categories: AI',
+        speech: 'local',
+        inputLanguage: 'en',
+      },
     });
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toMatchObject({

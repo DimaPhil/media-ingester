@@ -10,7 +10,7 @@ export class PostgresAuthStore {
   async put(key: string, value: unknown, expiresAt: number): Promise<void> {
     const entry = { value: JSON.stringify(value), expires_at: expiresAt };
     await this.database
-      .insertInto('media_v1.auth_entries')
+      .insertInto('media_v2.auth_entries')
       .values({ key, ...entry })
       .onConflict((conflict) => conflict.column('key').doUpdateSet(entry))
       .execute();
@@ -18,7 +18,7 @@ export class PostgresAuthStore {
 
   async get<T = unknown>(key: string): Promise<T | null> {
     const row = await this.database
-      .selectFrom('media_v1.auth_entries')
+      .selectFrom('media_v2.auth_entries')
       .select('value')
       .where('key', '=', key)
       .where('expires_at', '>', String(this.now()))
@@ -28,7 +28,7 @@ export class PostgresAuthStore {
 
   async take<T = unknown>(key: string): Promise<T | null> {
     const row = await this.database
-      .deleteFrom('media_v1.auth_entries')
+      .deleteFrom('media_v2.auth_entries')
       .where('key', '=', key)
       .returning(['value', 'expires_at'])
       .executeTakeFirst();
@@ -36,12 +36,12 @@ export class PostgresAuthStore {
   }
 
   async delete(key: string): Promise<void> {
-    await this.database.deleteFrom('media_v1.auth_entries').where('key', '=', key).execute();
+    await this.database.deleteFrom('media_v2.auth_entries').where('key', '=', key).execute();
   }
 
   async prune(): Promise<number> {
     const result = await this.database
-      .deleteFrom('media_v1.auth_entries')
+      .deleteFrom('media_v2.auth_entries')
       .where('expires_at', '<=', String(this.now()))
       .executeTakeFirst();
     return Number(result.numDeletedRows);

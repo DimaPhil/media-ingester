@@ -16,7 +16,7 @@ async function lock(tx: DatabaseTransaction, ownerId: string, id: string) {
 
 function awaitingSubmit(tx: DatabaseTransaction, ownerId: string, id: string) {
   return tx
-    .insertInto('media_v1.upload_retention')
+    .insertInto('media_v2.upload_retention')
     .values({ owner_id: ownerId, upload_id: id.toLowerCase(), state: 'awaiting_submit' })
     .onConflict((conflict) =>
       conflict.columns(['owner_id', 'upload_id']).doUpdateSet({ state: 'awaiting_submit' }),
@@ -27,23 +27,23 @@ function awaitingSubmit(tx: DatabaseTransaction, ownerId: string, id: string) {
 function eligible(db: Database) {
   // Failed jobs can be retried. Include jobs submitted before the retention migration.
   return db
-    .selectFrom('media_v1.upload_retention as r')
+    .selectFrom('media_v2.upload_retention as r')
     .select(['r.owner_id', 'r.upload_id'])
     .where('r.state', '=', 'pending')
     .where('r.next_attempt_at', '<=', sql<Date>`clock_timestamp()`)
     .where(({ not, exists, selectFrom }) =>
       not(
         exists(
-          selectFrom('media_v1.jobs as j')
+          selectFrom('media_v2.jobs as j')
             .select('j.id')
             .whereRef('j.owner_id', '=', 'r.owner_id')
             .where('j.status', '!=', 'completed')
             .where(({ eb, ref }) =>
-              eb(sql<string>`${ref('j.data')} #>> '{request,source,kind}'`, '=', 'upload'),
+              eb(sql<string>`${ref('j.request')} #>> '{source,kind}'`, '=', 'upload'),
             )
             .where(({ eb, ref }) =>
               eb(
-                sql<string>`lower(${ref('j.data')} #>> '{request,source,uri}')`,
+                sql<string>`lower(${ref('j.request')} #>> '{source,uri}')`,
                 '=',
                 ref('r.upload_id'),
               ),
@@ -105,14 +105,14 @@ export class PostgresUploadRetention {
       // CLI replays may have just republished the file for an already completed job.
       // Read its current status after locking rather than using the enqueue snapshot.
       await tx
-        .updateTable('media_v1.upload_retention')
+        .updateTable('media_v2.upload_retention')
         .set({ state: 'pending', next_attempt_at: sql<Date>`now()` })
         .where('owner_id', '=', job.ownerId)
         .where('upload_id', '=', id)
         .where('state', '=', 'awaiting_submit')
         .where(({ exists, selectFrom }) =>
           exists(
-            selectFrom('media_v1.jobs')
+            selectFrom('media_v2.jobs')
               .select('id')
               .where('id', '=', job.id)
               .where('owner_id', '=', job.ownerId)
@@ -122,7 +122,7 @@ export class PostgresUploadRetention {
         .execute();
     }
     await tx
-      .deleteFrom('media_v1.upload_retention')
+      .deleteFrom('media_v2.upload_retention')
       .where('owner_id', '=', job.ownerId)
       .where('upload_id', '=', id)
       .where('state', '=', 'awaiting_submit')
@@ -137,14 +137,17 @@ export class PostgresUploadRetention {
     await lock(tx, job.ownerId, id);
     // Preserve any fresh publication that hasn't been submitted yet.
     await tx
-      .insertInto('media_v1.upload_retention')
+      .insertInto('media_v2.upload_retention')
       .values({ owner_id: job.ownerId, upload_id: id, state: 'pending' })
       .onConflict((conflict) => conflict.columns(['owner_id', 'upload_id']).doNothing())
       .execute();
   }
 
   /** Preserve failed inputs as standalone uploads when their execution records expire. */
-  async preserveExpiredInput(tx: DatabaseTransaction, job: JobSnapshot): Promise<void> {
+  async preserveExpiredInput(
+    tx: DatabaseTransaction,
+    job: Pick<JobSnapshot, 'request' | 'ownerId'>,
+  ): Promise<void> {
     if (job.request.source.kind !== 'upload') return;
     const id = job.request.source.uri.toLowerCase();
     await lock(tx, job.ownerId, id);
@@ -180,7 +183,7 @@ export class PostgresUploadRetention {
           } catch (error) {
             firstFailure ??= error;
             await tx
-              .updateTable('media_v1.upload_retention')
+              .updateTable('media_v2.upload_retention')
               .set({ next_attempt_at: sql<Date>`clock_timestamp() + interval '30 seconds'` })
               .where('owner_id', '=', ownerId)
               .where('upload_id', '=', id)
@@ -188,7 +191,7 @@ export class PostgresUploadRetention {
             return 'failed';
           }
           await tx
-            .deleteFrom('media_v1.upload_retention')
+            .deleteFrom('media_v2.upload_retention')
             .where('owner_id', '=', ownerId)
             .where('upload_id', '=', id)
             .execute();

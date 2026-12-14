@@ -8,6 +8,7 @@ import { NodeSources, YouTubeSource } from '../src/sources.js';
 import { YtDlpSourceRegistry } from '../src/source-registry.js';
 import { CommandError } from '../src/command-error.js';
 import { DownloadSource } from '../src/sources/download.js';
+import { parseCaptions } from '../src/sources/caption-parser.js';
 import { sourceHttpError } from '../src/source-errors.js';
 
 const mocks = vi.hoisted(() => ({
@@ -44,6 +45,311 @@ afterEach(async () => {
   mocks.run.mockReset();
   mocks.safe.mockReset();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+describe('original YouTube captions', () => {
+  const resolved = {
+    fileName: 'video.mp4',
+    source: { kind: 'youtube', uri: 'https://youtu.be/abcdefghijk' },
+    metadata: { mediaId: 'abcdefghijk', durationMs: 6000, live: false },
+  } as const;
+  const video = { id: 'abcdefghijk', duration: 6, live_status: 'not_live' };
+  const table = (...ids: string[]) =>
+    ['Language Name Formats', ...ids.map((id) => `${id} Name json3, vtt`)].join('\n');
+  const listing = (manual: string[], automatic: string[], streams: object[] = []) =>
+    `${JSON.stringify({ ...video, subtitles_table: table(...manual), automatic_captions_table: table(...automatic) })}\n${JSON.stringify(streams)}`;
+  const json = JSON.stringify({
+    events: [
+      { id: 1 },
+      {
+        tStartMs: 300,
+        dDurationMs: 5900,
+        segs: [
+          { utf8: 'Привет', tOffsetMs: 100 },
+          { utf8: ' &amp; &#x41;', tOffsetMs: 1500 },
+        ],
+      },
+    ],
+  });
+  const fetchTrack =
+    (id: string, params: string, payload?: string | Buffer, info = video) =>
+    async (_binary: string, args: string[]) => {
+      if (payload !== undefined)
+        await writeFile(args[args.indexOf('-o') + 1]!.replace('%(ext)s', `${id}.json3`), payload);
+      return `${JSON.stringify(info)}\n${JSON.stringify([{ ext: 'json3', url: `https://www.youtube.com/api/timedtext?${params}` }])}`;
+    };
+  it('prefers manual original over automatic and ignores dubbed audio', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files, ytDlpCookiesPath: '/config/cookies.txt' });
+    mocks.run
+      .mockResolvedValueOnce(
+        listing(
+          ['en', 'ru', 'live_chat'],
+          ['ru-orig'],
+          [
+            { language: 'en', format_note: 'dubbed' },
+            { language: 'ru', language_preference: 10 },
+          ],
+        ),
+      )
+      .mockImplementationOnce(fetchTrack('ru', 'lang=ru', json));
+    expect(await sources.captions(resolved, context, 'RU')).toEqual({
+      trackKind: 'manual',
+      trackId: 'ru',
+      language: 'ru',
+      format: 'json3',
+      durationMs: 6000,
+      bytes: Buffer.from(json),
+      segments: [
+        { startMs: 400, endMs: 1800, text: 'Привет' },
+        { startMs: 1800, endMs: 6000, text: '& A' },
+      ],
+    });
+    expect(mocks.run).toHaveBeenCalledTimes(2);
+    for (const [, args, signal, timeout] of mocks.run.mock.calls) {
+      expect(args).toEqual(
+        expect.arrayContaining([
+          '--skip-download',
+          '--no-playlist',
+          '--cookies',
+          '/config/cookies.txt',
+          '^youtube$',
+        ]),
+      );
+      expect(args).not.toContain('--dump-single-json');
+      expect(signal).toBe(mocks.run.mock.calls[0]![2]);
+      expect(timeout).toBe(30000);
+    }
+    const args = mocks.run.mock.calls[1]![1];
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '--no-simulate',
+        '--write-subs',
+        '--sub-langs',
+        '^ru$',
+        '--sub-format',
+        'json3/vtt',
+        '8388608',
+      ]),
+    );
+    expect(args).not.toContain('--write-auto-subs');
+  });
+  it('uses a unique regional automatic original and rejects translated results', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    for (const translated of [false, true]) {
+      mocks.run
+        .mockResolvedValueOnce(listing([], ['EN-us-orig', 'ru']))
+        .mockImplementationOnce(
+          fetchTrack('EN-us-orig', translated ? 'lang=ru&tlang=en-US' : 'lang=en-US', json),
+        );
+      expect(await sources.captions(resolved, context, 'en')).toMatchObject(
+        translated ? { reason: 'language' } : { language: 'en-US', trackKind: 'automatic' },
+      );
+      expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
+        expect.arrayContaining(['--write-auto-subs', '^EN-us-orig$']),
+      );
+    }
+    expect(mocks.run).toHaveBeenCalledTimes(4);
+  });
+  it('narrows a base language with an exact regional constraint', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    mocks.run
+      .mockResolvedValueOnce(listing(['en-US', 'en-GB'], [], [{ language: 'en' }]))
+      .mockImplementationOnce(fetchTrack('en-US', 'lang=en-US', json));
+    expect(await sources.captions(resolved, context, 'en-us')).toMatchObject({ language: 'en-US' });
+    mocks.run
+      .mockResolvedValueOnce(listing(['en'], ['en-US-orig']))
+      .mockImplementationOnce(fetchTrack('en-US-orig', 'lang=en-US', json));
+    expect(await sources.captions(resolved, context, 'en')).toMatchObject({
+      language: 'en-US',
+      trackKind: 'automatic',
+    });
+  });
+  it('rejects ambiguous or mismatched languages before fetching', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    for (const response of [
+      listing(['en'], ['ru-orig']),
+      listing([], ['ru-orig', 'en-orig']),
+      listing(['en-US', 'en-GB'], [], [{ language: 'en' }]),
+      listing(['en'], [], [{ language: 'en', format_note: 'dubbed' }]),
+      listing([], ['en-orig'], [{ language: 'en', format_note: 'dubbed' }]),
+      listing(['en'], []),
+    ]) {
+      mocks.run.mockResolvedValueOnce(response);
+      expect(await sources.captions(resolved, context, 'en')).toEqual({ reason: 'language' });
+    }
+    expect(mocks.run).toHaveBeenCalledTimes(6);
+  });
+  it('skips unsupported, unfinished or unknown-duration sources and rejects unsafe hosts', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    expect(
+      await sources.captions(
+        { ...resolved, source: { kind: 'x', uri: 'https://x.com/person/status/123' } },
+        context,
+      ),
+    ).toEqual({ reason: 'unavailable' });
+    for (const change of [{ live: true }, { durationMs: 0 }, { durationMs: Infinity }])
+      expect(
+        await sources.captions(
+          { ...resolved, metadata: { ...resolved.metadata, ...change } },
+          context,
+        ),
+      ).toEqual({ reason: 'duration' });
+    await expect(
+      sources.captions(
+        {
+          ...resolved,
+          source: { kind: 'youtube', uri: 'https://evil.example/watch?v=abcdefghijk' },
+        },
+        context,
+      ),
+    ).rejects.toThrow();
+    expect(mocks.run).not.toHaveBeenCalled();
+    mocks.run.mockResolvedValueOnce(JSON.stringify({ ...video, live_status: 'post_live' }));
+    expect(await sources.captions(resolved, context)).toEqual({ reason: 'duration' });
+  });
+  it('rejects changed identities when materializing video for visuals', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    mocks.run.mockImplementationOnce(async () => {
+      await writeFile(join(files.workspace(context), 'download-different.mp4'), 'wrong video');
+      return '';
+    });
+    await expect(sources.materialize(resolved, context)).rejects.toMatchObject({
+      code: 'source_changed',
+    });
+  });
+  it('rejects absent, wrong, malformed or oversized files on successful exit', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    for (const [id, payload, reason] of [
+      ['ru', undefined, 'missing'],
+      ['en', json, 'invalid'],
+      ['ru', '{}', 'invalid'],
+      ['ru', Buffer.alloc(8388609), 'limit'],
+    ] as const) {
+      mocks.run
+        .mockResolvedValueOnce(listing(['ru'], [], [{ language: 'ru' }]))
+        .mockImplementationOnce(fetchTrack(id, 'lang=ru', payload));
+      expect(await sources.captions(resolved, context)).toEqual({ reason });
+    }
+    expect(mocks.run).toHaveBeenCalledTimes(8);
+  });
+  it('propagates denial, identity changes and cancellation but allows timeout and throttling fallback', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    mocks.run.mockRejectedValueOnce(
+      new CommandError('yt-dlp', 1, null, false, false, {
+        stderr: 'ERROR: Sign in to confirm your age',
+      }),
+    );
+    await expect(sources.captions(resolved, context)).rejects.toMatchObject({
+      code: 'source_auth_required',
+    });
+    mocks.run.mockRejectedValueOnce(
+      new CommandError('yt-dlp', 1, null, false, false, {
+        stderr: 'ERROR: [youtube] HTTP Error 403',
+      }),
+    );
+    await expect(sources.captions(resolved, context)).rejects.toMatchObject({
+      code: 'source_unavailable',
+      retryable: true,
+    });
+    mocks.run
+      .mockResolvedValueOnce(listing([], ['ru-orig']))
+      .mockImplementationOnce(fetchTrack('ru-orig', 'lang=ru', json, { ...video, id: 'changed' }));
+    await expect(sources.captions(resolved, context)).rejects.toMatchObject({
+      code: 'source_changed',
+    });
+    mocks.run.mockRejectedValueOnce(new CommandError('yt-dlp', null, null, true, false));
+    expect(await sources.captions(resolved, context)).toEqual({ reason: 'timeout' });
+    mocks.run.mockRejectedValueOnce(
+      new CommandError('yt-dlp', 1, null, false, false, {
+        stderr: 'ERROR: subtitles HTTP Error 429',
+      }),
+    );
+    expect(await sources.captions(resolved, context)).toEqual({ reason: 'unavailable' });
+    const controller = new AbortController();
+    mocks.run.mockImplementationOnce(async () => {
+      controller.abort(new Error('lease lost'));
+      return listing([], ['ru-orig']);
+    });
+    await expect(
+      sources.captions(resolved, { ...context, signal: controller.signal }),
+    ).rejects.toThrow('lease lost');
+    expect(mocks.run).toHaveBeenCalledTimes(7);
+  });
+  it('keeps the earliest rolling words, whitespace payload and later deliberate repeat', () => {
+    const vtt = `WEBVTT\n\n00:00:00.400 --> 00:00:02.800 align:start\n  \nHello<00:00:01.200><c> world</c>\n\n00:02.790 --> 00:04.000\nHello world\n<i>Again</i> &amp; again\n\n00:04.000 --> 00:06.000\nAgain &amp; again`;
+    expect(parseCaptions(Buffer.from(vtt), 'vtt', 6000)).toEqual([
+      { startMs: 400, endMs: 1200, text: 'Hello' },
+      { startMs: 1200, endMs: 2790, text: 'world' },
+      { startMs: 2790, endMs: 4000, text: 'Again & again' },
+      { startMs: 4000, endMs: 6000, text: 'Again & again' },
+    ]);
+  });
+  it('collapses rolling display bridges without losing boundary words', () => {
+    const vtt = `WEBVTT\n\n00:00.400 --> 00:02.790\n \nHello<00:01.200> world<00:02.800> here\n\n00:02.790 --> 00:02.800\nHello world here\n \n\n00:02.800 --> 00:05.000\nHello world here\nnow<00:02.800> again`;
+    expect(parseCaptions(Buffer.from(vtt), 'vtt', 5000)).toEqual([
+      { startMs: 400, endMs: 1200, text: 'Hello' },
+      { startMs: 1200, endMs: 2800, text: 'world' },
+      { startMs: 2800, endMs: 5000, text: 'here now again' },
+    ]);
+  });
+  it('handles overlapping long JSON3 tracks, line breaks and repeated words', () => {
+    const events = Array.from({ length: 1900 }, (_, index) => [
+      {
+        tStartMs: index * 1000,
+        dDurationMs: 2000,
+        segs: [
+          { utf8: 'yes' },
+          { utf8: ' &AMP;', tOffsetMs: 300 },
+          { utf8: ' yes', tOffsetMs: 600 },
+          { utf8: '!' },
+        ],
+      },
+      { tStartMs: index * 1000 + 900, segs: [{ utf8: '\n' }] },
+    ]).flat();
+    const parsed = parseCaptions(Buffer.from(JSON.stringify({ events })), 'json3', 1900000)!;
+    expect(parsed).toHaveLength(5700);
+    expect(parsed[2]).toEqual({ text: 'yes!', startMs: 600, endMs: 1000 });
+    expect(
+      parsed.every((segment, index) => !index || parsed[index - 1]!.endMs === segment.startMs),
+    ).toBe(true);
+  });
+  it('rejects incomplete, reversed and malformed timed text', () => {
+    for (const offset of [-1, 500, 6000, 1.5]) {
+      const payload = JSON.stringify({
+        events: [
+          {
+            tStartMs: 0,
+            dDurationMs: 6000,
+            segs: [
+              { utf8: 'one', tOffsetMs: 1000 },
+              { utf8: 'two', tOffsetMs: offset },
+            ],
+          },
+        ],
+      });
+      expect(parseCaptions(Buffer.from(payload), 'json3', 6000)).toBeNull();
+    }
+    for (const [duration, cues] of [
+      [100000, '00:00.000 --> 00:30.000\nstart\n\n01:10.000 --> 01:40.000\nend'],
+      [100000, '00:31.000 --> 01:40.000\nlate'],
+      [100000, '00:00.000 --> 00:40.000\nearly'],
+      [6000, '00:00.000 --> 00:02.999\nshort'],
+      [6000, '00:00.000 --> 00:07.001\nlong'],
+      [6000, '00:01.000 --> 00:06.000\nhello<00:00.500> world'],
+      [6000, '00:00.000 --> 00:00.000\nzero'],
+      [6000, 'bad'],
+      [6000, '00:00.000 --> 00:06.000\ninvalid &#0;'],
+      [6000, '00:00.000 --> 00:06.000\ninvalid &#xd800;'],
+    ] as const)
+      expect(parseCaptions(Buffer.from(`WEBVTT\n\n${cues}`), 'vtt', duration)).toBeNull();
+  });
 });
 describe('source adapters', () => {
   it('restricts standalone named adapters to their source in both phases', async () => {
@@ -131,10 +437,7 @@ describe('source adapters', () => {
     );
     mocks.run.mockImplementationOnce(async (_binary: string, args: string[]) => {
       const template = args[args.indexOf('-o') + 1]!;
-      await writeFile(
-        template.replace('%(autonumber)05d', '00001').replace('%(ext)s', 'mp4'),
-        'video',
-      );
+      await writeFile(template.replace('%(id)s', 'abcdefghijk').replace('%(ext)s', 'mp4'), 'video');
       return '';
     });
     expect((await sources.materialize(resolved, context)).fileName).toBe('Title.mp4');
@@ -144,7 +447,7 @@ describe('source adapters', () => {
     mocks.run.mockImplementationOnce(async (_binary: string, args: string[]) => {
       const template = args[args.indexOf('-o') + 1]!;
       await writeFile(
-        template.replace('%(autonumber)05d', '00001').replace('%(ext)s', 'webm'),
+        template.replace('%(id)s', 'abcdefghijk').replace('%(ext)s', 'webm'),
         'audio',
       );
       return '';

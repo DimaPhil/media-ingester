@@ -5,20 +5,18 @@ import {
   jobSchema,
   resultSchema,
   type ChunkedRequest,
-  type MediaRequest,
-  type ProcessedMedia,
+  type ResolvedSource,
 } from '@media-ingest/contracts';
+import { digest, mediaIdentity, outputDigest } from '../src/cache.js';
 import {
   aggregate,
   assertChunkPlanInvariants,
   assertJobRecordInvariants,
   describeFailure,
-  findReusableResult,
   jobView,
   joinTranslation,
   MediaError,
   planChunks,
-  resultCacheKey,
   sanitizeDetails,
   stitchOverlap,
   translationPieces,
@@ -260,136 +258,51 @@ describe('property-based tests: translation piece splitting', () => {
 });
 
 describe('property-based tests: result cache equivalence and security sanitization', () => {
-  const sourceArb = fc.record({
-    kind: fc.constantFrom<'http' | 'youtube' | 'upload'>('http', 'youtube', 'upload'),
-    uri: fc.constant('https://example.test/media'),
-  });
-  const transcriptionArb = fc.record({
-    kind: fc.constant('transcription' as const),
-    provider: fc.constantFrom<'openai' | 'google-gemini' | 'local'>(
-      'openai',
-      'google-gemini',
-      'local',
-    ),
-    source: sourceArb,
-    model: fc.option(fc.constantFrom('m1', 'm2'), { nil: undefined }),
-    prompt: fc.option(fc.string({ minLength: 1, maxLength: 20 }), { nil: undefined }),
-    inputLanguage: fc.option(fc.constantFrom('en', 'ru'), { nil: undefined }),
-    targetLanguage: fc.option(fc.constantFrom('en', 'fr'), { nil: undefined }),
-  });
-
-  it('transcription cache key is invariant under prompt changes while understanding requires exact prompt', () => {
+  it('hashes canonical objects while preserving exact hints and ordered inputs', () => {
     fc.assert(
-      fc.property(
-        transcriptionArb,
-        fc.string({ minLength: 1, maxLength: 30 }),
-        fc.string({ minLength: 1, maxLength: 30 }),
-        (req, p1, p2) => {
-          expect(resultCacheKey({ ...req, prompt: p1 })).toBe(
-            resultCacheKey({ ...req, prompt: p2 }),
-          );
-          const u1: MediaRequest = {
-            kind: 'understanding',
-            provider: 'google-gemini',
-            source: req.source,
-            prompt: p1,
-            model: req.model,
-          };
-          const u2: MediaRequest = { ...u1, prompt: p2 };
-          expect(resultCacheKey(u1) === resultCacheKey(u2)).toBe(p1 === p2);
-          const candidate: ProcessedMedia = {
-            id: randomUUID(),
-            mediaId: 'm-1',
-            request: u1,
-            fingerprint: 'fp',
-            media: null,
-            createdAt: '2026-01-01T00:00:00.000Z',
-            completedAt: '2026-01-01T00:00:00.000Z',
-            result: {
-              kind: 'understanding',
-              text: 'ok',
-              segments: [],
-              timeRanges: [],
-              detectedLanguage: null,
-              provider: 'google-gemini',
-              model: req.model ?? 'default',
-            },
-          };
-          expect(findReusableResult(u2, [candidate]) !== undefined).toBe(p1 === p2);
-        },
-      ),
-      { numRuns: 100 },
+      fc.property(fc.string(), fc.jsonValue(), (prompt, settings) => {
+        const key = digest({ prompt, settings });
+        expect(key).toMatch(/^[0-9a-f]{64}$/);
+        expect(digest({ settings, prompt })).toBe(key);
+        expect(digest({ settings, prompt: `${prompt} ` })).not.toBe(key);
+        expect(digest([prompt, null])).not.toBe(digest([null, prompt]));
+      }),
     );
   });
 
-  it('enforces site-kind, downloadProvider, and article-vs-chunked cache key boundaries', () => {
-    const articleReq: MediaRequest = {
-      kind: 'article',
-      provider: 'claude-code',
-      source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
-      prompt: 'Write',
-    };
-    const understandingReq: MediaRequest = {
-      kind: 'understanding',
-      provider: 'claude-code',
-      source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
-      prompt: 'Write',
-    };
-    expect(resultCacheKey(articleReq)).not.toBe(resultCacheKey(understandingReq));
-    expect(JSON.parse(resultCacheKey(articleReq))).toHaveLength(6);
+  it('binds ordered preview times and hashes but not private storage paths', () => {
+    const first = { ref: 'private/a', id: 'a', sha256: digest('a'), sizeBytes: 1, atMs: 1 };
+    const second = { ...first, id: 'b', atMs: 2, sha256: digest('b') };
+    const key = outputDigest({ version: 1, blobs: [first, second] });
+    expect(outputDigest({ version: 1, blobs: [{ ...first, ref: 'private/c' }, second] })).toBe(key);
+    for (const blobs of [
+      [second, first],
+      [{ ...first, atMs: 0 }, second],
+      [{ ...first, sha256: digest('c') }, second],
+    ]) {
+      expect(outputDigest({ version: 1, blobs })).not.toBe(key);
+    }
+  });
 
-    const makeCandidate = (
-      sourceKind: 'youtube' | 'instagram',
-      downloadProvider: string | undefined,
-      withMedia = true,
-    ): ProcessedMedia => ({
-      id: randomUUID(),
-      mediaId: 'same-id',
-      request: { ...understandingReq, source: { kind: sourceKind, uri: 'https://example.test/x' } },
-      fingerprint: 'fp',
-      media: withMedia
-        ? {
-            source: {
-              source: { kind: sourceKind, uri: 'https://example.test/x' },
-              fileName: 'x.mp4',
-              metadata: downloadProvider ? { downloadProvider } : {},
-            },
-            inspection: { durationMs: 1000, hasAudio: true, hasVideo: true },
-          }
-        : null,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      completedAt: '2026-01-01T00:00:00.000Z',
-      result: {
-        kind: 'understanding',
-        text: 'ok',
-        segments: [],
-        timeRanges: [],
-        detectedLanguage: null,
-        provider: 'claude-code',
-        model: 'sonnet',
-      },
-    });
-    const site = {
-      source: understandingReq.source,
-      fileName: 'x.mp4',
-      metadata: { downloadProvider: 'youtube' },
-    };
-    // Same downloadProvider but different source kind -> must NOT reuse.
+  it('scopes stable IDs to adapters, hashes locators, and identifies uploads by verified bytes', () => {
+    const identity = (
+      kind: ResolvedSource['source']['kind'],
+      uri: string,
+      metadata: ResolvedSource['metadata'] = {},
+      fingerprint = digest('bytes'),
+    ) => mediaIdentity({ source: { kind, uri }, fileName: 'media', metadata }, fingerprint);
+    const site = { mediaId: 'abc', downloadProvider: 'youtube' };
+    const original = identity('youtube', 'https://youtu.be/abc', site);
+    expect(identity('youtube', 'https://youtube.com/watch?v=abc', site)).toEqual(original);
+    expect(identity('instagram', 'https://instagram.com/p/abc', site)).not.toEqual(original);
     expect(
-      findReusableResult(understandingReq, [makeCandidate('instagram', 'youtube')], site),
-    ).toBeUndefined();
-    // Same source kind but different downloadProvider -> must NOT reuse.
-    expect(
-      findReusableResult(understandingReq, [makeCandidate('youtube', 'vimeo')], site),
-    ).toBeUndefined();
-    // Same source kind with null media metadata -> must NOT reuse when site demands downloadProvider.
-    expect(
-      findReusableResult(understandingReq, [makeCandidate('youtube', undefined, false)], site),
-    ).toBeUndefined();
-    // Both source kind and downloadProvider match -> MUST reuse.
-    expect(
-      findReusableResult(understandingReq, [makeCandidate('youtube', 'youtube')], site),
-    ).toBeDefined();
+      identity('youtube', 'https://youtu.be/abc', { ...site, downloadProvider: 'other' }),
+    ).not.toEqual(original);
+    const url = 'https://example.test/media';
+    expect(identity('http', url)).not.toEqual(identity('http', `${url}2`));
+    expect(identity('http', url).sourceKey).not.toContain(url);
+    expect(identity('upload', 'one')).toEqual(identity('upload', 'two'));
+    expect(identity('upload', 'one')).not.toEqual(identity('upload', 'one', {}, digest('changed')));
   });
 
   it('sanitizeDetails drops every URL-shaped value, non-finite number, and nested object', () => {

@@ -21,7 +21,12 @@ const methods = [
   { kind: 'understanding', provider: 'codex', billing: 'subscription', configured: true },
   { kind: 'understanding', provider: 'google-gemini', billing: 'metered', configured: true },
   { kind: 'article', provider: 'claude-code', billing: 'subscription', configured: true },
-];
+  { kind: 'transcription', provider: 'auto', billing: 'local', configured: true },
+].map((method) => ({
+  ...method,
+  modes: method.provider === 'codex' ? ['overview', 'detailed'] : [],
+  speech: method.billing === 'subscription' ? ['auto', 'local'] : [],
+}));
 
 function methodSelect(kind: string) {
   return document.querySelector<HTMLSelectElement>(`select[name="${kind}"]`)!;
@@ -29,7 +34,7 @@ function methodSelect(kind: string) {
 
 function summary(value: ProcessedMedia): ProcessedMediaSummary {
   const { result, ...rest } = value;
-  return { ...rest, preview: result.text.slice(0, 240) };
+  return { ...rest, provenance: result.provenance, preview: result.text.slice(0, 240) };
 }
 function element<T extends HTMLElement = HTMLElement>(name: string): T {
   return document.getElementById(name) as T;
@@ -164,6 +169,10 @@ describe('admin workspace', () => {
     expect(transcript.options[1]?.disabled).toBe(true);
     expect(transcript.options[1]?.textContent).toBe('[Metered API] openai · not configured');
     expect(analysis.options[0]?.textContent).toContain('subscription');
+    expect(analysis.options[0]?.textContent).toContain(
+      'modes: overview/detailed · speech: auto/local',
+    );
+    expect(transcript.options[2]?.textContent).toContain('YouTube captions then local');
     expect(analysis.options[1]?.textContent).toBe('[Metered API] google-gemini');
     transcript.value = 'openai';
     element('settings-form').dispatchEvent(new Event('submit', { cancelable: true }));
@@ -272,6 +281,43 @@ describe('admin workspace', () => {
     await vi.advanceTimersByTimeAsync(1000);
     element('close-result').click();
     expect(element<HTMLDialogElement>('result-dialog').open).toBe(false);
+  });
+
+  it('distinguishes caption production from the requested policy and displays receipt hashes', async () => {
+    record.request = { kind: 'transcription', provider: 'auto', source: record.request.source };
+    record.result = {
+      kind: 'transcription',
+      provider: 'youtube',
+      model: null,
+      text: 'Caption words',
+      segments: [],
+      timeRanges: [],
+      detectedLanguage: 'en',
+      provenance: {
+        reused: true,
+        evidenceDigests: ['ab'.repeat(32)],
+        transcription: {
+          provider: 'youtube',
+          trackKind: 'manual',
+          language: 'en',
+          format: 'vtt',
+          sha256: 'cd'.repeat(32),
+          parserVersion: '1',
+        },
+      },
+    };
+    history = [summary(record)];
+    await signIn();
+    expect(element('history-rows').textContent).toContain('youtube · reused');
+    await openResult();
+    for (const text of [
+      'auto',
+      'Not applicable',
+      'YouTube · manual · en · vtt',
+      'ab'.repeat(32),
+      'cd'.repeat(32),
+    ])
+      expect(element('result-content').textContent).toContain(text);
   });
 
   it('escapes source titles and output text and excludes unsafe source links', async () => {

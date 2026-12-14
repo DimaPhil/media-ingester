@@ -56,11 +56,13 @@ describe('background tasks', () => {
     const cleanUploads = vi.fn(async () => 0);
     const expireJobs = vi.fn(async () => 0);
     const pruneAuth = vi.fn(async () => {});
+    const sweepEvidence = vi.fn(async () => {});
     const onError = vi.fn();
     const maintenance = startMaintenance({
       cleanUploads,
       expireJobs,
       pruneAuth,
+      sweepEvidence,
       intervalMs: HOUR,
       onError,
     });
@@ -75,6 +77,7 @@ describe('background tasks', () => {
     // Idle workers only release uploads; expiry and auth pruning wait for the timer.
     maintenance.workersIdle();
     await settle();
+    expect(sweepEvidence).toHaveBeenCalledTimes(1);
     expect([cleanUploads, expireJobs, pruneAuth].map((task) => task.mock.calls.length)).toEqual([
       2, 1, 1,
     ]);
@@ -84,18 +87,44 @@ describe('background tasks', () => {
       3, 2, 2,
     ]);
     expireJobs.mockRejectedValueOnce(new Error('db'));
+    expect(sweepEvidence).toHaveBeenCalledTimes(2);
+    sweepEvidence.mockRejectedValueOnce(new Error('blob'));
     pruneAuth.mockRejectedValueOnce(new Error('db'));
     cleanUploads.mockRejectedValueOnce(new Error('disk'));
     await vi.advanceTimersByTimeAsync(HOUR);
     await settle();
     expect(onError.mock.calls.map(([task, error]) => `${task}:${error.message}`).sort()).toEqual([
       'auth:db',
+      'evidence:blob',
       'jobs:db',
       'uploads:disk',
     ]);
     await maintenance.stop();
     await vi.advanceTimersByTimeAsync(10 * HOUR);
     expect(expireJobs).toHaveBeenCalledTimes(3);
+    expect(sweepEvidence).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for an active evidence sweep before shutdown', async () => {
+    let release!: () => void;
+    const sweep = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const maintenance = startMaintenance({
+      cleanUploads: async () => 0,
+      expireJobs: async () => 0,
+      pruneAuth: async () => {},
+      sweepEvidence: () => sweep,
+      intervalMs: HOUR,
+      onError: vi.fn(),
+    });
+    const stopped = vi.fn();
+    const shutdown = maintenance.stop().then(stopped);
+    await settle();
+    expect(stopped).not.toHaveBeenCalled();
+    release();
+    await shutdown;
+    expect(stopped).toHaveBeenCalledOnce();
   });
 
   it('sweeps orphaned article frames at startup and on the timer, reporting failures', async () => {
@@ -106,6 +135,7 @@ describe('background tasks', () => {
       expireJobs: async () => 0,
       pruneAuth: async () => {},
       sweepFrames,
+      sweepEvidence: async () => {},
       intervalMs: HOUR,
       onError,
     });

@@ -41,9 +41,11 @@ function fixture(overrides: Partial<SdkOptions> = {}) {
     cleanup: vi.fn(async () => {}),
   };
   const provider = {
-    resolveModel: vi.fn(() => 'test-model'),
+    resolveModel: vi.fn((value: MediaRequest) => value.model ?? 'test-model'),
     chunkDurationMs: vi.fn(() => 1000),
     process: vi.fn(async () => structuredClone(output)),
+    reason: vi.fn(async () => structuredClone(output)),
+    visuals: vi.fn(async () => [{ id: 'F1', atMs: 200, bytes: Uint8Array.of(1) }]),
     translate: vi.fn(async () => 'bonjour'),
   };
   const sdk = new MediaSdk({ repository, sources, media, provider, ...overrides });
@@ -51,6 +53,98 @@ function fixture(overrides: Partial<SdkOptions> = {}) {
 }
 
 describe('SDK execution', () => {
+  it('checks only revisions needed by queued speech work', async () => {
+    const revisions = { parser: '1', renderer: '1', sampler: '1', segmenter: '1' };
+    const { sdk, provider } = fixture({ revisions });
+    const first = await sdk.submit('alice', request);
+    Object.assign(revisions, { parser: '2', renderer: '2', sampler: '2' });
+    await sdk.runNext();
+    expect((await sdk.get('alice', first.id)).status).toBe('completed');
+    const second = await sdk.submit('alice', { ...request, force: true });
+    revisions.segmenter = '2';
+    await sdk.runNext();
+    expect((await sdk.get('alice', second.id)).error).toMatchObject({
+      code: 'invalid_configuration',
+      retryable: false,
+    });
+    expect(provider.process).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes translation from saved answers after preparation revisions change', async () => {
+    const revisions = { sampler: '1', decoder: '1', segmenter: '1' };
+    const { sdk, provider, sources } = fixture({ revisions });
+    provider.translate.mockRejectedValueOnce(
+      new MediaError('invalid_provider_output', 'bad', true),
+    );
+    const job = await sdk.submit('alice', {
+      kind: 'understanding',
+      source: request.source,
+      provider: 'codex',
+      prompt: 'Explain',
+      targetLanguage: 'fr',
+    });
+    await sdk.runNext();
+    Object.assign(revisions, { sampler: '2', decoder: '2', segmenter: '2' });
+    await sdk.retry('alice', job.id);
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).result?.translatedText).toBe('bonjour');
+    expect(sources.resolve).toHaveBeenCalledOnce();
+    expect(provider.reason).toHaveBeenCalledOnce();
+  });
+
+  it.each(['timeout', 'unavailable'] as const)(
+    'keeps pinned captions retryable on %s',
+    async (reason) => {
+      const { repository, sources, provider, media } = fixture();
+      const track = {
+        trackKind: 'manual' as const,
+        language: 'en',
+        format: 'json3' as const,
+        trackId: 'en',
+        durationMs: 2000,
+        bytes: Uint8Array.of(1),
+        segments: output.segments,
+      };
+      const captions = vi
+        .fn<NonNullable<SdkOptions['sources']['captions']>>()
+        .mockResolvedValueOnce(track)
+        .mockResolvedValueOnce({ reason })
+        .mockResolvedValue(track);
+      const get = vi
+        .fn<NonNullable<SdkOptions['blobs']>['get']>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(track.bytes);
+      const sdk = new MediaSdk({
+        repository,
+        sources: { ...sources, captions },
+        provider,
+        media,
+        blobs: { put: async () => 'caption', get },
+        providerAttempts: 1,
+      });
+      const job = await sdk.submit('alice', {
+        kind: 'transcription',
+        provider: 'auto',
+        source: { kind: 'youtube', uri: 'https://youtu.be/abcdefghijk' },
+      });
+      await sdk.runNext();
+      await sdk.retry('alice', job.id);
+      await sdk.runNext();
+      expect((await sdk.get('alice', job.id)).error).toMatchObject({
+        code: `source_${reason}`,
+        retryable: true,
+      });
+      await sdk.retry('alice', job.id);
+      await sdk.runNext();
+      expect((await sdk.get('alice', job.id)).result?.provider).toBe('youtube');
+      expect(captions).toHaveBeenCalledTimes(3);
+      expect(sources.materialize).not.toHaveBeenCalled();
+      expect(provider.process).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps existing repository implementations usable without history support', async () => {
     const base = fixture();
     const legacy = new Proxy(base.repository, {
@@ -115,22 +209,23 @@ describe('SDK execution', () => {
   });
   it('reuses an equivalent retained result by content fingerprint until forced', async () => {
     const { sdk, provider, sources } = fixture();
-    const first = await sdk.submit('alice', { ...request, prompt: 'names' });
+    const first = await sdk.submit('alice', request);
     await sdk.runNext();
     expect(provider.process).toHaveBeenCalledTimes(2);
 
-    // Transcription ignores its prompt hint and a different URI with identical bytes still matches.
-    const cached = await sdk.submit('alice', {
-      ...request,
-      source: { kind: 'http', uri: 'https://mirror.test/media' },
-    });
+    const cached = await sdk.submit('alice', request);
     await sdk.runNext();
     const view = await sdk.get('alice', cached.id);
     expect(view).toMatchObject({ status: 'completed', cachedFrom: first.id, completedChunks: 0 });
-    expect(view.result).toEqual((await sdk.get('alice', first.id)).result);
+    const original = (await sdk.get('alice', first.id)).result!;
+    expect(view.result).toEqual({
+      ...original,
+      provenance: { ...original.provenance, reused: true },
+    });
     expect(provider.process).toHaveBeenCalledTimes(2);
     expect(sources.materialize).toHaveBeenCalledTimes(2);
-    expect((await sdk.history('alice')).items).toHaveLength(1);
+    expect((await sdk.history('alice')).items).toHaveLength(2);
+    expect((await sdk.getResult('alice', cached.id)).result).toEqual(view.result);
 
     provider.process.mockResolvedValue({ ...output, text: 'fresh' });
     const forced = await sdk.submit('alice', { ...request, force: true });
@@ -165,10 +260,10 @@ describe('SDK execution', () => {
       { ...understanding, inputLanguage: 'en' },
       { ...request },
     ];
-    provider.resolveModel.mockImplementation((value: MediaRequest) => value.model ?? 'test-model');
     for (const variant of variants) {
       const job = await sdk.submit('alice', variant);
       await sdk.runNext();
+      expect((await sdk.get('alice', job.id)).status).toBe('completed');
       expect((await sdk.get('alice', job.id)).cachedFrom).toBeUndefined();
     }
     const bob = await sdk.submit('bob', understanding);
@@ -178,9 +273,157 @@ describe('SDK execution', () => {
     await sdk.runNext();
     expect((await sdk.get('alice', same.id)).cachedFrom).toBe(first.id);
     expect(provider.process).toHaveBeenCalledTimes(2 * (variants.length + 2));
+    expect(provider.reason).toHaveBeenCalledOnce();
   });
 
-  it('reuses by site media ID before download, scoped to source kind and download site', async () => {
+  it('uses original captions without media, falls back to local on a miss and bypasses captions for explicit local', async () => {
+    const { repository, sources, provider, media } = fixture();
+    const captions = vi
+      .fn<NonNullable<SdkOptions['sources']['captions']>>()
+      .mockResolvedValueOnce({
+        trackKind: 'manual',
+        language: 'en',
+        format: 'json3',
+        trackId: 'en',
+        durationMs: 2000,
+        bytes: Uint8Array.of(1, 2),
+        segments: output.segments,
+      })
+      .mockResolvedValue({ reason: 'language' });
+    const sdk = new MediaSdk({ repository, sources: { ...sources, captions }, provider, media });
+    const run = async (engine: 'auto' | 'local') => {
+      const job = await sdk.submit('alice', {
+        kind: 'transcription',
+        source: { kind: 'youtube', uri: 'https://youtu.be/abcdefghijk' },
+        provider: engine,
+        inputLanguage: 'en',
+      });
+      await sdk.runNext();
+      return sdk.get('alice', job.id);
+    };
+    expect(await run('auto')).toMatchObject({
+      status: 'completed',
+      result: {
+        provider: 'youtube',
+        model: null,
+        text: 'hello',
+        segments: output.segments,
+        provenance: { transcription: { trackKind: 'manual', language: 'en', format: 'json3' } },
+      },
+    });
+    expect(captions).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'en');
+    expect(sources.materialize).not.toHaveBeenCalled();
+    expect(media.inspect).not.toHaveBeenCalled();
+    expect(provider.process).not.toHaveBeenCalled();
+    expect(await run('auto')).toMatchObject({
+      status: 'completed',
+      result: { provider: 'local', provenance: { fallbackReason: 'language' } },
+    });
+    const explicit = await run('local');
+    expect(explicit.result?.provider).toBe('local');
+    expect(explicit.result?.provenance?.fallbackReason).toBeUndefined();
+    expect(captions).toHaveBeenCalledTimes(2);
+    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect(provider.reason).not.toHaveBeenCalled();
+  });
+
+  it('shares local speech and scene previews across questions but only reuses exact answers', async () => {
+    const { sdk, provider } = fixture();
+    const ask = async (prompt: string) => {
+      const job = await sdk.submit('alice', {
+        kind: 'understanding',
+        source: request.source,
+        provider: 'codex',
+        prompt,
+      });
+      await sdk.runNext();
+      const done = await sdk.get('alice', job.id);
+      expect(done).toMatchObject({
+        status: 'completed',
+        request: { mode: 'overview', speech: 'auto' },
+        result: { provenance: { mode: 'overview', visuals: { strategy: 'scenes', count: 1 } } },
+      });
+      return done;
+    };
+    const first = await ask('Summarize');
+    const second = await ask('Describe the chart');
+    expect(second.cachedFrom).toBeUndefined();
+    expect(second.result?.provenance?.evidenceDigests).toEqual(
+      first.result?.provenance?.evidenceDigests,
+    );
+    expect(await ask('Summarize')).toMatchObject({
+      cachedFrom: first.id,
+      result: { provenance: { reused: true } },
+    });
+    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect(provider.process).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: 'transcription', provider: 'local' }),
+      expect.anything(),
+    );
+    expect(provider.visuals).toHaveBeenCalledOnce();
+    expect(provider.reason).toHaveBeenCalledTimes(2);
+    expect(provider.reason).toHaveBeenCalledWith(
+      expect.objectContaining({
+        durationMs: 2000,
+        segmentIds: [0, 1],
+        frames: [{ id: 'F1', atMs: 200, bytes: Uint8Array.of(1) }],
+      }),
+      expect.objectContaining({ prompt: 'Describe the chart' }),
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    { hasAudio: false, hasVideo: true },
+    { hasAudio: true, hasVideo: false },
+  ])('prepares only available tracks for $hasAudio audio and $hasVideo video', async (tracks) => {
+    const { sdk, media, provider } = fixture();
+    media.inspect.mockResolvedValue({ durationMs: 2000, ...tracks });
+    const job = await sdk.submit('alice', {
+      kind: 'understanding',
+      source: request.source,
+      provider: 'codex',
+      prompt: 'Summarize',
+    });
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).status).toBe('completed');
+    expect(provider.process).toHaveBeenCalledTimes(tracks.hasAudio ? 2 : 0);
+    expect(provider.visuals).toHaveBeenCalledTimes(tracks.hasVideo ? 1 : 0);
+    expect(provider.reason).toHaveBeenCalledOnce();
+  });
+
+  it('shares speech but separates periodic samples and answers from scene overviews', async () => {
+    const { sdk, provider, sources } = fixture();
+    for (const mode of ['overview', 'detailed'] as const) {
+      const job = await sdk.submit('alice', {
+        kind: 'understanding',
+        source: request.source,
+        provider: 'codex',
+        prompt: 'Describe the chart',
+        mode,
+      });
+      await sdk.runNext();
+      expect(sources.materialize).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), {
+        maxVideoHeight: 720,
+      });
+      expect(await sdk.get('alice', job.id)).toMatchObject({
+        status: 'completed',
+        result: {
+          provenance: {
+            mode,
+            reused: false,
+            visuals: { strategy: mode === 'overview' ? 'scenes' : 'periodic' },
+          },
+        },
+      });
+    }
+    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect(provider.visuals).toHaveBeenCalledTimes(2);
+    expect(provider.reason).toHaveBeenCalledTimes(2);
+  });
+
+  it('verifies bytes before reuse and scopes site IDs to the download site', async () => {
     const { sdk, provider, sources } = fixture();
     const youtube: MediaRequest = {
       ...request,
@@ -199,36 +442,47 @@ describe('SDK execution', () => {
     });
     await sdk.runNext();
     expect((await sdk.get('alice', cached.id)).cachedFrom).toBe(first.id);
-    expect(sources.materialize).toHaveBeenCalledOnce();
+    expect(sources.materialize).toHaveBeenCalledTimes(2);
     expect(provider.process).toHaveBeenCalledTimes(2);
 
-    // Same site ID on another site is not the same media; identical bytes still match afterwards.
     const other = await sdk.submit('alice', {
       ...youtube,
       source: { kind: 'instagram', uri: 'https://instagram.com/p/abc' },
     });
     await sdk.runNext();
-    expect((await sdk.get('alice', other.id)).cachedFrom).toBe(first.id);
-    expect(sources.materialize).toHaveBeenCalledTimes(2);
-    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect((await sdk.get('alice', other.id)).cachedFrom).toBeUndefined();
+    expect(sources.materialize).toHaveBeenCalledTimes(3);
+    expect(provider.process).toHaveBeenCalledTimes(4);
+    sources.materialize.mockResolvedValueOnce({
+      uri: 'input',
+      fileName: 'input',
+      fingerprint: 'content-v2',
+    });
+    const changed = await sdk.submit('alice', youtube);
+    await sdk.runNext();
+    expect((await sdk.get('alice', changed.id)).cachedFrom).toBeUndefined();
+    expect(provider.process).toHaveBeenCalledTimes(6);
   });
 
-  it('processes normally when the repository does not support result reuse', async () => {
-    const base = fixture();
-    const legacy = new Proxy(base.repository, {
-      get(target, key) {
-        if (key === 'findResults' || key === 'completeFromCache') return undefined;
-        const value = Reflect.get(target, key);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
+  it('rejects unsupported hints and isolates language constraints and locator aliases', async () => {
+    const { sdk, provider } = fixture();
+    const unsupported = { ...request, prompt: 'names' };
+    await expect(sdk.submit('alice', unsupported)).rejects.toMatchObject({
+      code: 'invalid_request',
     });
-    const { sdk, provider } = fixture({ repository: legacy });
-    await sdk.submit('alice', request);
-    await sdk.runNext();
-    const second = await sdk.submit('alice', request);
-    await sdk.runNext();
-    expect((await sdk.get('alice', second.id)).cachedFrom).toBeUndefined();
-    expect(provider.process).toHaveBeenCalledTimes(4);
+    for (const variant of [
+      request,
+      { ...request, inputLanguage: 'en' },
+      { ...request, inputLanguage: 'fr' },
+      { ...request, source: { kind: 'http' as const, uri: 'https://mirror.test/media' } },
+    ]) {
+      const job = await sdk.submit('alice', variant);
+      await sdk.runNext();
+      const done = await sdk.get('alice', job.id);
+      expect(done.status).toBe('completed');
+      expect(done.cachedFrom).toBeUndefined();
+    }
+    expect(provider.process).toHaveBeenCalledTimes(8);
   });
 
   it('lets a provider select video for transcription while preserving fallback request-kind behavior', async () => {
@@ -244,7 +498,7 @@ describe('SDK execution', () => {
     await sdk.runNext();
     expect(inputFormat).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'transcription', provider: 'google-gemini' }),
-      { durationMs: 2000, hasAudio: true, hasVideo: true },
+      { durationMs: 2000, hasAudio: true, hasVideo: true, basis: 'media' },
     );
     expect(base.media.chunk).toHaveBeenCalledWith(
       expect.anything(),
@@ -300,7 +554,7 @@ describe('SDK execution', () => {
     // Unknown errors keep the generic code but record their class and where they happened.
     expect(failed.error?.details).toMatchObject({
       errorName: 'Error',
-      stage: 'processing',
+      stage: 'transcribing',
       provider: 'openai',
       model: 'test-model',
       attempt: 1,
@@ -333,12 +587,14 @@ describe('SDK execution', () => {
         throw cause;
       });
     const sdk = new MediaSdk({
+      repository: base.repository,
       sources: base.sources,
       media: base.media,
       provider: { ...base.provider, process },
       chunkConcurrency: 2,
       onProcessingError,
     });
+    const saveChunk = vi.spyOn(base.repository, 'saveChunk');
     const job = await sdk.submit('alice', request);
     await sdk.runNext();
     expect(onProcessingError).toHaveBeenCalledWith(
@@ -352,7 +608,7 @@ describe('SDK execution', () => {
       message: 'Provider rejected the media',
       retryable: false,
       details: {
-        stage: 'processing',
+        stage: 'transcribing',
         attempt: 1,
         provider: 'openai',
         model: 'test-model',
@@ -363,6 +619,7 @@ describe('SDK execution', () => {
     });
     // The running sibling was saved; the third chunk never started.
     expect(view.completedChunks).toBe(1);
+    expect(saveChunk.mock.calls.map((call) => [call[5], call[2]])).toEqual([['speech', 0]]);
     expect(process).toHaveBeenCalledTimes(2);
     expect(base.media.cleanup).toHaveBeenCalledOnce();
   });
@@ -400,14 +657,21 @@ describe('SDK execution', () => {
   });
 
   it('pins model, processes ordered chunks, offsets timestamps and strips internal persistence data', async () => {
-    const { sdk, provider, media } = fixture();
+    const { sdk, provider, media, repository } = fixture();
+    const savePlan = vi.spyOn(repository, 'savePlan');
+    const saveChunk = vi.spyOn(repository, 'saveChunk');
     const job = await sdk.submit('alice', request);
     expect(job.request.model).toBe('test-model');
     expect(job).not.toHaveProperty('ownerId');
     expect(await sdk.runNext()).toBe(true);
     const completed = await sdk.get('alice', job.id);
     expect(completed.status).toBe('completed');
-    expect(completed.completedChunks).toBe(2);
+    expect(completed).toMatchObject({ completedChunks: 2, totalChunks: 2 });
+    expect(savePlan.mock.calls.map((call) => call[2])).toEqual([[]]);
+    expect(saveChunk.mock.calls.map((call) => [call[5], call[2]])).toEqual([
+      ['speech', 0],
+      ['speech', 1],
+    ]);
     expect(completed.result?.segments.map((segment) => segment.startMs)).toEqual([0, 1000]);
     expect(provider.process).toHaveBeenCalledTimes(2);
     expect(media.cleanup).toHaveBeenCalledOnce();
@@ -616,11 +880,13 @@ describe('repository concurrency and fencing', () => {
   it('fences cached completion and refuses another owner’s retained result', async () => {
     let time = 1000;
     const { sdk, repository } = fixture({ clock: () => time });
+    const lookup = vi.spyOn(repository, 'findResult');
     const bobJob = await sdk.submit('bob', request);
     await sdk.runNext();
     const bobResult = await sdk.getResult('bob', bobJob.id);
-    expect(await repository.findResults('alice', { fingerprint: 'content-v1' }, 10)).toEqual([]);
-    expect(await repository.findResults('bob', { mediaId: 'content-v1' }, 10)).toHaveLength(1);
+    const [, identity, key] = lookup.mock.calls[0]!;
+    expect(await repository.findResult('alice', identity, key)).toBeNull();
+    expect(await repository.findResult('bob', identity, key)).toEqual(bobResult);
     const job = await sdk.submit('alice', request);
     const first = (await repository.claim(time, 100))!;
     await expect(
@@ -696,10 +962,9 @@ describe('planning and aggregation', () => {
           ...output,
           provenance: {
             transcription: { provider: 'codex', protocol: 'realtime-v3', model: null },
-            frameIntervalMs: 5000,
           },
         },
-        '1': { ...output, provenance: { frameIntervalMs: 5000 } },
+        '1': { ...output, text: '', segments: [] },
       },
       {
         ...request,
@@ -712,7 +977,6 @@ describe('planning and aggregation', () => {
     expect(result.provider).toBe('claude-code');
     expect(result.provenance).toEqual({
       transcription: { provider: 'codex', protocol: 'realtime-v3', model: null },
-      frameIntervalMs: 5000,
     });
   });
 
@@ -720,8 +984,9 @@ describe('planning and aggregation', () => {
     const plan = planChunks(2000, 1000);
     const modelRequest = { ...request, model: 'test' };
     const transcription = { provider: 'codex', protocol: 'realtime-v3', model: null } as const;
-    const first = { ...output, provenance: { frameIntervalMs: 5000, transcription } };
-    const second = { ...output, provenance: { frameIntervalMs: 1000 } };
+    const visuals = { strategy: 'periodic', version: '1', count: 1 } as const;
+    const first = { ...output, provenance: { visuals, frameIntervalMs: 5000, transcription } };
+    const second = { ...output, provenance: { visuals, frameIntervalMs: 1000 } };
     expect(() => aggregate(plan, { 0: first, 1: second }, modelRequest)).toThrowError(
       expect.objectContaining({
         code: 'inconsistent_provenance',
@@ -739,9 +1004,10 @@ describe('planning and aggregation', () => {
         message: expect.stringContaining('transcription'),
       }),
     );
+    const speech = { ...output, provenance: { transcription } };
     expect(
-      aggregate(plan, { 0: first, 1: structuredClone(first) }, modelRequest).provenance,
-    ).toEqual(first.provenance);
+      aggregate(plan, { 0: speech, 1: structuredClone(speech) }, modelRequest).provenance,
+    ).toEqual(speech.provenance);
   });
 
   it('emits structured lifecycle events without failing when the observer throws', async () => {
@@ -764,7 +1030,7 @@ describe('planning and aggregation', () => {
           type: 'completed',
           jobId: first.id,
           cached: false,
-          totalChunks: 2,
+          totalChunks: 0,
         }),
       ]),
     );

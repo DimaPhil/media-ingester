@@ -29,6 +29,7 @@ export const providerSchema = z.enum([
   'local',
 ]);
 const transcriptionProviderSchema = z.enum([
+  'auto',
   'openai',
   'google-gemini',
   'google-speech',
@@ -36,6 +37,13 @@ const transcriptionProviderSchema = z.enum([
   'local',
 ]);
 const understandingProviderSchema = z.enum(['google-gemini', 'codex', 'claude-code']);
+const writerSchema = z.enum(['claude-code', 'codex']);
+export const speechSchema = z
+  .enum(['auto', 'local'])
+  .describe('Original YouTube captions then local speech, or local only');
+export const modeSchema = z
+  .enum(['overview', 'detailed'])
+  .describe('Overview uses scenes and can miss brief events; detailed uses periodic samples');
 const requestFields = {
   model: z.string().min(1).max(200).optional(),
   prompt: z.string().min(1).max(20000).optional(),
@@ -44,14 +52,15 @@ const requestFields = {
   force: z
     .boolean()
     .optional()
-    .describe('Process from scratch instead of reusing a retained result for the same media'),
+    .describe('Bypass cross-job evidence and result reuse. Use a new idempotency key.'),
 };
 const transcriptionRequest = z
   .object({
     ...requestFields,
     kind: z.literal('transcription'),
+    prompt: z.never().optional(),
     source: sourceSchema,
-    provider: transcriptionProviderSchema,
+    provider: transcriptionProviderSchema.exclude(['auto']),
   })
   .strict();
 const understandingRequest = z
@@ -59,31 +68,43 @@ const understandingRequest = z
     ...requestFields,
     kind: z.literal('understanding'),
     source: sourceSchema,
-    provider: understandingProviderSchema,
+    provider: writerSchema,
+    mode: modeSchema.optional(),
+    speech: speechSchema.optional(),
     prompt: z.string().min(1).max(20000),
   })
   .strict();
-/**
- * A short structured article with real video frames. Frames and the transcript are produced
- * locally; one subscription agent call writes the article. The optional prompt carries reader
- * focus, output language and categories to choose from.
- */
+const automaticRequest = transcriptionRequest.extend({
+  provider: z.literal('auto'),
+  model: z.never().optional(),
+});
+const nativeRequest = understandingRequest.extend({
+  provider: z.literal('google-gemini'),
+  mode: z.never().optional(),
+  speech: z.never().optional(),
+});
 const articleRequest = z
   .object({
     kind: z.literal('article'),
     source: sourceSchema,
-    provider: z.enum(['claude-code', 'codex']),
+    provider: writerSchema,
+    speech: speechSchema.optional(),
+    inputLanguage: requestFields.inputLanguage,
     prompt: requestFields.prompt,
     model: requestFields.model,
     force: requestFields.force,
   })
   .strict();
-export const requestSchema = z.discriminatedUnion('kind', [
+export const requestSchema = z.union([
+  automaticRequest,
+  nativeRequest,
   transcriptionRequest,
   understandingRequest,
   articleRequest,
 ]);
-export const remoteRequestSchema = z.discriminatedUnion('kind', [
+export const remoteRequestSchema = z.union([
+  automaticRequest.extend({ source: remoteSourceSchema }),
+  nativeRequest.extend({ source: remoteSourceSchema }),
   transcriptionRequest.extend({ source: remoteSourceSchema }),
   understandingRequest.extend({ source: remoteSourceSchema }),
   articleRequest.extend({ source: remoteSourceSchema }),
@@ -92,12 +113,16 @@ export type MediaRequest = z.infer<typeof requestSchema>;
 const transcriptionInput = transcriptionRequest.partial({ provider: true });
 const understandingInput = understandingRequest.partial({ provider: true });
 const articleInput = articleRequest.partial({ provider: true });
-export const submissionSchema = z.discriminatedUnion('kind', [
+export const submissionSchema = z.union([
+  automaticRequest,
+  nativeRequest,
   transcriptionInput,
   understandingInput,
   articleInput,
 ]);
-export const remoteSubmissionSchema = z.discriminatedUnion('kind', [
+export const remoteSubmissionSchema = z.union([
+  automaticRequest.extend({ source: remoteSourceSchema }),
+  nativeRequest.extend({ source: remoteSourceSchema }),
   transcriptionInput.extend({ source: remoteSourceSchema }),
   understandingInput.extend({ source: remoteSourceSchema }),
   articleInput.extend({ source: remoteSourceSchema }),
@@ -110,34 +135,86 @@ export const processingDefaultsSchema = z.strictObject({
 });
 export type ProcessingDefaults = z.infer<typeof processingDefaultsSchema>;
 export const initialDefaults: ProcessingDefaults = Object.freeze({
-  transcription: 'local',
+  transcription: 'auto',
   understanding: 'codex',
   article: 'claude-code',
 });
 /** Requests processed chunk by chunk through a provider; an article request has its own pipeline. */
 export type ChunkedRequest = Exclude<MediaRequest, { kind: 'article' }>;
 export type ArticleRequest = Extract<MediaRequest, { kind: 'article' }>;
-export const segmentSchema = z.object({
+export const segmentSchema = z.strictObject({
   startMs: z.number().nonnegative(),
   endMs: z.number().nonnegative(),
   text: z.string(),
   speaker: z.string().optional(),
 });
-export const rangeSchema = z.object({
+export const rangeSchema = z.strictObject({
   startMs: z.number().nonnegative(),
   endMs: z.number().nonnegative(),
   label: z.string().optional(),
 });
-/** Speech recognition behind a result: the Codex realtime route or the local CPU engine. */
-export const transcriptionProvenanceSchema = z.discriminatedUnion('provider', [
-  z.object({ provider: z.literal('codex'), protocol: z.literal('realtime-v3'), model: z.null() }),
-  z.object({ provider: z.literal('local'), engine: z.string().min(1), model: z.string().min(1) }),
+const digestSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export const fallbackReasonSchema = z.enum([
+  'missing',
+  'language',
+  'invalid',
+  'limit',
+  'timeout',
+  'unavailable',
+  'duration',
 ]);
-export const provenanceSchema = z.object({
-  transcription: transcriptionProvenanceSchema.optional(),
-  frameIntervalMs: z.number().positive().optional(),
+const captionSchema = z.strictObject({
+  provider: z.literal('youtube'),
+  trackKind: z.enum(['manual', 'automatic']),
+  language: z.string().min(2).max(35),
+  format: z.enum(['json3', 'vtt']),
+  sha256: digestSchema,
+  parserVersion: z.string().min(1),
 });
-export const resultSchema = z.object({
+export const transcriptionProvenanceSchema = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.literal('codex'),
+    protocol: z.literal('realtime-v3'),
+    model: z.null(),
+  }),
+  z.strictObject({
+    provider: z.literal('local'),
+    engine: z.string().min(1),
+    model: z.string().min(1),
+  }),
+  z.strictObject({
+    provider: z.enum(['openai', 'google-speech', 'google-gemini']),
+    model: z.string().min(1),
+  }),
+  captionSchema,
+]);
+const visualFields = {
+  count: z.number().int().nonnegative(),
+  version: z.string().min(1),
+};
+function provenanceWith<Receipt extends z.ZodType>(transcription: Receipt) {
+  const common = {
+    transcription,
+    fallbackReason: fallbackReasonSchema.optional(),
+    mode: modeSchema.optional(),
+    evidenceDigests: z.array(digestSchema).optional(),
+    reused: z.boolean().optional(),
+  };
+  return z.union([
+    z.strictObject({
+      ...common,
+      visuals: z.strictObject({ ...visualFields, strategy: z.literal('scenes') }).optional(),
+      frameIntervalMs: z.never().optional(),
+    }),
+    z.strictObject({
+      ...common,
+      visuals: z.strictObject({ ...visualFields, strategy: z.literal('periodic') }),
+      frameIntervalMs: z.number().positive().optional(),
+    }),
+  ]);
+}
+export const provenanceSchema = provenanceWith(transcriptionProvenanceSchema.optional());
+const engineResult = z.strictObject({
   kind: z.enum(['transcription', 'understanding']),
   text: z.string(),
   segments: z.array(segmentSchema),
@@ -148,10 +225,24 @@ export const resultSchema = z.object({
   model: z.string(),
   provenance: provenanceSchema.optional(),
 });
+export const resultSchema = z.union([
+  engineResult,
+  engineResult.extend({
+    kind: z.literal('transcription'),
+    provider: z.literal('codex'),
+    model: z.null(),
+  }),
+  engineResult.extend({
+    kind: z.literal('transcription'),
+    provider: z.literal('youtube'),
+    model: z.null(),
+    provenance: provenanceWith(captionSchema),
+  }),
+]);
 export type MediaResult = z.infer<typeof resultSchema>;
 /** SHA-256 of a stored frame's bytes, lowercase hex. */
-export const frameIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
-const articleFigureSchema = z.object({
+export const frameIdSchema = digestSchema;
+const articleFigureSchema = z.strictObject({
   /** One of the result's `frames[].id`. */
   frameId: frameIdSchema,
   atMs: z.number().nonnegative(),
@@ -159,13 +250,13 @@ const articleFigureSchema = z.object({
   alt: z.string().min(1),
 });
 /** A downstream service parses these field names and those of articleResultSchema: add fields, never rename or remove them. */
-export const articleSchema = z.object({
+export const articleSchema = z.strictObject({
   title: z.string().min(1).max(120),
   /** The thesis in one or two sentences. */
   dek: z.string().min(1),
   takeaways: z
     .array(
-      z.object({
+      z.strictObject({
         label: z.string().min(1),
         text: z.string().min(1),
         atMs: z.number().nonnegative(),
@@ -175,7 +266,7 @@ export const articleSchema = z.object({
     .max(4),
   sections: z
     .array(
-      z.object({
+      z.strictObject({
         heading: z.string().min(1),
         atMs: z.number().nonnegative(),
         /** Plain text; inline backticks mark code, no other markdown. */
@@ -193,7 +284,7 @@ export const articleSchema = z.object({
   language: z.string().min(2).max(35),
 });
 export type Article = z.infer<typeof articleSchema>;
-export const articleFrameSchema = z.object({
+export const articleFrameSchema = z.strictObject({
   id: frameIdSchema,
   atMs: z.number().nonnegative(),
   width: z.number().int().positive(),
@@ -202,7 +293,7 @@ export const articleFrameSchema = z.object({
   bytes: z.number().int().positive(),
 });
 export type ArticleFrame = z.infer<typeof articleFrameSchema>;
-export const articleResultSchema = z.object({
+export const articleResultSchema = z.strictObject({
   kind: z.literal('article'),
   article: articleSchema,
   /** Only frames referenced by figures; fetch the bytes with the `frame` operation. */
@@ -212,13 +303,13 @@ export const articleResultSchema = z.object({
   /** The transcript the article was written from. */
   segments: z.array(segmentSchema),
   detectedLanguage: z.string().nullable(),
-  provider: providerSchema,
+  provider: writerSchema,
   model: z.string(),
   provenance: provenanceSchema.optional(),
 });
 export type ArticleResult = z.infer<typeof articleResultSchema>;
 /** Any completed job's result, discriminated by `kind`. */
-export const jobResultSchema = z.discriminatedUnion('kind', [resultSchema, articleResultSchema]);
+export const jobResultSchema = z.union([resultSchema, articleResultSchema]);
 export type JobResult = z.infer<typeof jobResultSchema>;
 export const statusSchema = z.enum(['queued', 'running', 'completed', 'failed']);
 /** Where a job is in its lifecycle. Running stages change only at transitions, never per chunk. */
@@ -310,7 +401,8 @@ export type ResolvedSource = z.infer<typeof resolvedSourceSchema>;
 export const processedMediaDetailsSchema = z.object({
   source: resolvedSourceSchema,
   sizeBytes: z.number().int().nonnegative().optional(),
-  inspection: z.object({
+  inspection: z.strictObject({
+    basis: z.enum(['media', 'source-metadata']).optional(),
     durationMs: z.number().nonnegative(),
     hasAudio: z.boolean(),
     hasVideo: z.boolean(),
@@ -319,6 +411,7 @@ export const processedMediaDetailsSchema = z.object({
 export type ProcessedMediaDetails = z.infer<typeof processedMediaDetailsSchema>;
 export const processedMediaSchema = z.object({
   id: z.uuid(),
+  cachedFrom: z.uuid().optional(),
   mediaId: z.string().min(1),
   request: requestSchema,
   fingerprint: z.string().nullable(),
@@ -330,7 +423,7 @@ export const processedMediaSchema = z.object({
 export type ProcessedMedia = z.infer<typeof processedMediaSchema>;
 export const processedMediaSummarySchema = processedMediaSchema
   .omit({ result: true })
-  .extend({ preview: z.string().max(240) });
+  .extend({ preview: z.string().max(240), provenance: provenanceSchema.optional() });
 export type ProcessedMediaSummary = z.infer<typeof processedMediaSummarySchema>;
 export const historyInputSchema = z
   .object({

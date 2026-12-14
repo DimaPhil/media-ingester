@@ -12,10 +12,12 @@ export function makeProcessedMedia(
   result: JobResult,
   now: number,
   media?: ProcessedMediaDetails,
+  cachedFrom?: string,
 ): ProcessedMedia {
   const sourceId = media?.source.metadata.mediaId;
   return processedMediaSchema.parse({
     id: job.id,
+    ...(cachedFrom ? { cachedFrom } : {}),
     mediaId:
       typeof sourceId === 'string' && sourceId.length
         ? sourceId
@@ -31,5 +33,9 @@ export function makeProcessedMedia(
 
 export function summarizeProcessedMedia(record: ProcessedMedia): ProcessedMediaSummary {
   const { result, ...summary } = record;
-  return { ...summary, preview: result.text.slice(0, 240) };
+  return {
+    ...summary,
+    preview: result.text.slice(0, 240),
+    ...(result.provenance ? { provenance: result.provenance } : {}),
+  };
 }

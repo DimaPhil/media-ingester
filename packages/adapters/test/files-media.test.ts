@@ -248,7 +248,7 @@ describe('ffmpeg adapter', () => {
       });
       const job = await sdk.submit('owner', {
         kind: 'understanding',
-        provider: 'codex',
+        provider: 'google-gemini',
         source,
         prompt: 'Describe this photo',
       });

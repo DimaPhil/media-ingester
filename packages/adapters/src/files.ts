@@ -279,6 +279,8 @@ const DIRECT_WORKSPACE_MAX_AGE_MS = 10 * 60_000;
 export const subscriptionWorkspacePrefixes = [
   'media-codex-audio-',
   'media-understanding-',
+  'media-visuals-',
+  'media-reason-',
   'media-synthesis-',
   'media-translation-',
   'media-article-',

@@ -59,17 +59,30 @@ export function registerMediaCommands(
       )
       .argument('<source>', 'File path or remote URI')
       .option('--source-kind <kind>', 'Explicit source kind')
-      .option('--provider <provider>', 'Override the server default (see media methods)')
-      .option('--model <model>')
       .option(
+        '--provider <provider>',
+        kind === 'transcription'
+          ? 'auto tries original YouTube captions then local; local skips captions (see media methods)'
+          : 'Override the server default (see media methods)',
+      )
+      .option('--input-language <language>', 'Source language hint and caption constraint')
+      .option('--model <model>');
+    if (kind !== 'transcription')
+      command.option(
         '--prompt <prompt>',
         article ? 'Reader focus, output language and categories to choose from' : undefined,
       );
-    if (!article)
-      command.option('--input-language <language>').option('--target-language <language>');
+    if (!article) command.option('--target-language <language>');
+    if (kind !== 'transcription')
+      command.option('--speech <policy>', 'Subscription speech: auto (default) or local');
+    if (kind === 'understanding')
+      command.option(
+        '--mode <mode>',
+        'Subscription sampling: overview (default, may miss brief events) or detailed',
+      );
     command
       .option('--idempotency-key <key>')
-      .option('--force', 'Process from scratch instead of reusing a retained result')
+      .option('--force', 'Process from scratch; use a new idempotency key')
       .action(
         async (
           sourceValue: string,
@@ -80,6 +93,8 @@ export function registerMediaCommands(
             prompt?: string;
             inputLanguage?: string;
             targetLanguage?: string;
+            mode?: string;
+            speech?: string;
             idempotencyKey?: string;
             force?: boolean;
           },
@@ -91,13 +106,11 @@ export function registerMediaCommands(
             source,
             provider: options.provider,
             model: options.model,
-            prompt: options.prompt,
-            ...(article
-              ? {}
-              : {
-                  inputLanguage: options.inputLanguage,
-                  targetLanguage: options.targetLanguage,
-                }),
+            ...(kind !== 'transcription' ? { prompt: options.prompt } : {}),
+            inputLanguage: options.inputLanguage,
+            ...(!article ? { targetLanguage: options.targetLanguage } : {}),
+            ...(options.mode !== undefined ? { mode: options.mode } : {}),
+            ...(options.speech !== undefined ? { speech: options.speech } : {}),
             ...(options.force ? { force: true } : {}),
           });
           if (source.kind === 'local_file')

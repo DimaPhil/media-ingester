@@ -20,5 +20,6 @@
 | [0016 · Retry transient failures in the worker and survive brief database errors](0016-worker-resilience.md) | Worker retries, heartbeats, terminal writes, attempt limits |
 | [0017 · Finish Codex ASR on final text and recover locks after a restart](0017-codex-asr-completion-and-lock-recovery.md) | Codex ASR completion, credential locks, subscription error codes |
 | [0018 · Transcribe locally for subscription paths and write articles in one call](0018-local-transcription-and-article-jobs.md) | Local ASR, the `local` provider, article jobs, frames |
+| [0019 · Prepare evidence independently of the question](0019-reusable-evidence.md) | Caption policy, overview and detailed reasoning, verified reuse, v2 lifecycle |
 
 These records explain accepted choices. For a change that alters a boundary or recovery guarantee, add a numbered record with status, context, decision, consequences, and links to the implementing code and tests. If a new decision replaces one here, mark the earlier record superseded and link both ways. Keep operational procedures in the [README](../../README.md) and the [Ubuntu runbook](../ubuntu-deployment.md).

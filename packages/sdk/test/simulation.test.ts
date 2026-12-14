@@ -61,7 +61,17 @@ async function runDeterministicSimulation(seed: number): Promise<SimulationOutco
     list: (ownerId, input) => baseRepo.list(ownerId, input),
     history: (ownerId, input) => baseRepo.history(ownerId, input),
     getResult: (ownerId, id) => baseRepo.getResult(ownerId, id),
-    findResults: (ownerId, lookup, limit) => baseRepo.findResults(ownerId, lookup, limit),
+    findSubmission: (...args) => baseRepo.findSubmission(...args),
+    findEvidence: (...args) => baseRepo.findEvidence(...args),
+    findResult: (...args) => baseRepo.findResult(...args),
+    savePreparation: async (...args) => {
+      maybeDropDb('savePreparation');
+      return baseRepo.savePreparation(...args);
+    },
+    publishEvidence: async (...args) => {
+      maybeDropDb('publishEvidence');
+      return baseRepo.publishEvidence(...args);
+    },
     claim: async (now, leaseMs) => {
       const lease = await baseRepo.claim(now, leaseMs);
       if (lease) trace.push(`claim:${lease.job.attempt}`);
@@ -76,15 +86,15 @@ async function runDeterministicSimulation(seed: number): Promise<SimulationOutco
       trace.push(`stage:${stage}`);
       return baseRepo.saveStage(id, token, stage, now);
     },
-    savePlan: async (id, token, plan, fp, now) => {
+    savePlan: async (id, token, plan, fp, now, media) => {
       maybeDropDb('savePlan');
       trace.push(`savePlan:${plan.length}`);
-      return baseRepo.savePlan(id, token, plan, fp, now);
+      return baseRepo.savePlan(id, token, plan, fp, now, media);
     },
-    saveChunk: async (id, token, index, output, now) => {
+    saveChunk: async (id, token, index, output, now, stage) => {
       maybeDropDb('saveChunk');
       trace.push(`saveChunk:${index}`);
-      return baseRepo.saveChunk(id, token, index, output, now);
+      return baseRepo.saveChunk(id, token, index, output, now, stage);
     },
     saveFinalization: async (id, token, finalization: Finalization, now) => {
       maybeDropDb('saveFinalization');

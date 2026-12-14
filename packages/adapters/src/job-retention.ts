@@ -12,21 +12,17 @@ export class PostgresJobRetention {
   async drain(): Promise<number> {
     return this.db.transaction().execute(async (tx) => {
       const rows = await tx
-        .selectFrom('media_v1.jobs as j')
-        .select('j.data')
+        .selectFrom('media_v2.jobs as j')
+        .select(['j.id', 'j.owner_id as ownerId', 'j.status', 'j.request'])
         .where('j.expires_at', '<=', sql<Date>`clock_timestamp()`)
         .where('j.status', 'in', ['completed', 'failed'])
-        .where(({ eb, or, exists, selectFrom, ref }) =>
+        .where(({ eb, or, exists, selectFrom }) =>
           or([
             eb('j.status', '=', 'failed'),
             exists(
-              selectFrom('media_v1.processed_media as p')
+              selectFrom('media_v2.results as p')
                 .select('p.id')
-                .where(
-                  'p.id',
-                  '=',
-                  sql<string>`coalesce((${ref('j.data')}->>'cachedFrom')::uuid, ${ref('j.id')})`,
-                )
+                .whereRef('p.id', '=', 'j.id')
                 .whereRef('p.owner_id', '=', 'j.owner_id'),
             ),
           ]),
@@ -37,10 +33,10 @@ export class PostgresJobRetention {
         .forUpdate('j')
         .skipLocked()
         .execute();
-      for (const { data: job } of rows) {
+      for (const job of rows) {
         if (job.status === 'failed') await this.uploads.preserveExpiredInput(tx, job);
         await tx
-          .deleteFrom('media_v1.jobs')
+          .deleteFrom('media_v2.jobs')
           .where('id', '=', job.id)
           .where('owner_id', '=', job.ownerId)
           .execute();

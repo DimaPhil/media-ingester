@@ -7,11 +7,11 @@ import {
   MediaError,
   MediaSdk,
   MemoryJobRepository,
-  resultCacheKey,
 } from '../src/index.js';
 import type { ArticleAdapter, ArticleDraft, ChunkOutput, SdkOptions } from '../src/index.js';
 
 const frameId = 'a'.repeat(64);
+const previews = [{ id: 'F1', atMs: 3000, bytes: Uint8Array.of(1, 2, 3) }];
 const request: MediaRequest = {
   kind: 'article',
   source: { kind: 'youtube', uri: 'https://youtu.be/abc' },
@@ -76,7 +76,7 @@ function fixture(overrides: Partial<SdkOptions> = {}, adapter: Partial<ArticleAd
       fileName: 'talk.webm',
       metadata: { mediaId: 'abc', downloadProvider: 'youtube' },
     })),
-    materialize: vi.fn(async () => ({
+    materialize: vi.fn<SdkOptions['sources']['materialize']>(async () => ({
       uri: '/work/talk.webm',
       fileName: 'talk.webm',
       fingerprint: 'content-v1',
@@ -85,18 +85,19 @@ function fixture(overrides: Partial<SdkOptions> = {}, adapter: Partial<ArticleAd
   };
   const media = {
     inspect: vi.fn(async () => ({ durationMs: 10_000, hasAudio: true, hasVideo: true })),
-    chunk: vi.fn(),
+    chunk: vi.fn(async () => ({ uri: 'speech', fileName: 'speech.wav' })),
     cleanup: vi.fn(async () => {}),
   };
   const provider = {
-    resolveModel: vi.fn(() => 'sonnet'),
+    resolveModel: vi.fn(
+      (input: MediaRequest) => input.model ?? (input.provider === 'local' ? 'parakeet' : 'sonnet'),
+    ),
     chunkDurationMs: vi.fn(() => 60_000),
-    process: vi.fn(),
+    process: vi.fn(async (): Promise<ChunkOutput> => structuredClone(transcript)),
+    visuals: vi.fn(async () => structuredClone(previews)),
   };
   const articles = {
-    transcribe: vi.fn<ArticleAdapter['transcribe']>(async () => structuredClone(transcript)),
     write: vi.fn<ArticleAdapter['write']>(async (_input, _context, stage) => {
-      await stage('framing');
       await stage('writing');
       return structuredClone(draft);
     }),
@@ -128,14 +129,6 @@ describe('article jobs', () => {
     expect(await sdk.runNext()).toBe(true);
     const done = await sdk.get('alice', job.id);
     expect(done.status).toBe('completed');
-    expect(stages).toEqual([
-      'downloading',
-      'inspecting',
-      'transcribing',
-      'framing',
-      'writing',
-      'rendering',
-    ]);
     expect(sources.materialize.mock.calls[0]![2]).toEqual({
       maxVideoHeight: ARTICLE_MAX_VIDEO_HEIGHT,
     });
@@ -153,13 +146,30 @@ describe('article jobs', () => {
     expect(result.text).toBe(articleText(article));
     expect(result.article.sections[0]!.figure!.frameId).toBe(result.frames[0]!.id);
     expect(articles.write).toHaveBeenCalledTimes(1);
-    expect(articles.write.mock.calls[0]![0]).toMatchObject({ transcript, request: job.request });
-    expect(provider.process).not.toHaveBeenCalled();
-    expect(media.chunk).not.toHaveBeenCalled();
+    expect(vi.mocked(articles.write).mock.calls[0]![0]).toMatchObject({
+      transcript,
+      frames: previews,
+      request: job.request,
+    });
+    expect(provider.process).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ provider: 'local' }),
+      expect.anything(),
+    );
+    expect(provider.visuals).toHaveBeenCalledOnce();
+    expect(media.chunk).toHaveBeenCalledOnce();
     expect(media.cleanup).toHaveBeenCalled();
     const retained = await sdk.getResult('alice', job.id);
     expect(retained).toMatchObject({ mediaId: 'abc', fingerprint: 'content-v1' });
     expect(retained.result.text).toContain('A claim worth reading');
+    expect(stages).toEqual([
+      'downloading',
+      'inspecting',
+      'transcribing',
+      'framing',
+      'writing',
+      'rendering',
+    ]);
   });
 
   it('reuses the saved transcript and draft when a failed job is retried', async () => {
@@ -174,14 +184,15 @@ describe('article jobs', () => {
         throw new MediaError('provider_invalid_output', 'unusable', true);
       })
       .mockResolvedValue(structuredClone(draft));
-    const { sdk, articles } = fixture({}, { write, render });
+    const revisions = { sampler: '1', template: '1', segmenter: '1' };
+    const { sdk, provider } = fixture({ revisions }, { write, render });
     const job = await sdk.submit('alice', request);
     await sdk.runNext();
     const failed = await sdk.get('alice', job.id);
     expect(failed).toMatchObject({
       status: 'failed',
-      completedChunks: 1,
-      totalChunks: 1,
+      completedChunks: 0,
+      totalChunks: 0,
       error: {
         code: 'provider_invalid_output',
         retryable: true,
@@ -191,10 +202,12 @@ describe('article jobs', () => {
     await sdk.retry('alice', job.id);
     await sdk.runNext();
     expect((await sdk.get('alice', job.id)).status).toBe('failed');
+    Object.assign(revisions, { sampler: '2', template: '2', segmenter: '2' });
     await sdk.retry('alice', job.id);
     await sdk.runNext();
     expect((await sdk.get('alice', job.id)).status).toBe('completed');
-    expect(articles.transcribe).toHaveBeenCalledTimes(1);
+    expect(provider.process).toHaveBeenCalledOnce();
+    expect(provider.visuals).toHaveBeenCalledOnce();
     expect(write).toHaveBeenCalledTimes(2);
     expect(render).toHaveBeenCalledTimes(2);
   });
@@ -222,7 +235,7 @@ describe('article jobs', () => {
   });
 
   it('reuses a retained article only for the same provider, model and exact prompt, unless forced', async () => {
-    const { sdk, sources, articles } = fixture();
+    const { sdk, sources, articles, provider } = fixture();
     const first = await sdk.submit('alice', request);
     await sdk.runNext();
     const again = await sdk.submit('alice', request);
@@ -232,26 +245,28 @@ describe('article jobs', () => {
       cachedFrom: first.id,
       result: { kind: 'article', frames },
     });
-    expect(sources.materialize).toHaveBeenCalledTimes(1);
+    expect(sources.materialize).toHaveBeenCalledTimes(2);
     for (const changed of [
       { ...request, prompt: 'Another focus' },
       { ...request, prompt: undefined },
+      { ...request, provider: 'codex' as const },
+      { ...request, model: 'other' },
       { ...request, force: true },
     ]) {
       const job = await sdk.submit('alice', changed);
       await sdk.runNext();
-      expect((await sdk.get('alice', job.id)).cachedFrom).toBeUndefined();
+      const done = await sdk.get('alice', job.id);
+      expect(done.status).toBe('completed');
+      expect(done.cachedFrom).toBeUndefined();
     }
-    expect(articles.write).toHaveBeenCalledTimes(4);
-    expect(resultCacheKey({ ...request, prompt: undefined })).not.toBe(resultCacheKey(request));
-    expect(resultCacheKey({ ...request, provider: 'codex' })).not.toBe(resultCacheKey(request));
+    expect(articles.write).toHaveBeenCalledTimes(6);
+    expect(provider.process).toHaveBeenCalledTimes(2);
+    expect(provider.visuals).toHaveBeenCalledTimes(2);
   });
 
   it('fails clearly without an article adapter and rejects fields an article does not take', async () => {
     const { sdk } = fixture({ article: undefined });
-    const job = await sdk.submit('alice', request);
-    await sdk.runNext();
-    expect((await sdk.get('alice', job.id)).error).toMatchObject({
+    await expect(sdk.submit('alice', request)).rejects.toMatchObject({
       code: 'unsupported_request',
       retryable: false,
     });
@@ -264,12 +279,8 @@ describe('article jobs', () => {
   });
 
   it('falls back to the writer-reported source language only when the transcript has none', async () => {
-    const { sdk } = fixture(
-      {},
-      {
-        transcribe: vi.fn(async () => ({ ...structuredClone(transcript), detectedLanguage: 'ru' })),
-      },
-    );
+    const { sdk, provider } = fixture();
+    provider.process.mockResolvedValue({ ...structuredClone(transcript), detectedLanguage: 'ru' });
     const job = await sdk.submit('alice', request);
     await sdk.runNext();
     expect((await sdk.get('alice', job.id)).result).toMatchObject({ detectedLanguage: 'ru' });

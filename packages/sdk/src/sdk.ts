@@ -10,6 +10,8 @@ import {
   type ListHistory,
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
+import { digest } from './cache.js';
+import { checkConfiguration, settingsFor } from './routing.js';
 import { MemoryJobRepository } from './memory-repository.js';
 import { JobWorker } from './worker.js';
 import { jobView } from './job-view.js';
@@ -44,19 +46,23 @@ export class MediaSdk {
       processingDefaultsSchema.shape[kind].options.map((provider) => {
         let configured = kind !== 'article' || !!this.options.article;
         try {
-          this.options.provider.assertConfigured?.({ kind, provider });
+          if (configured) checkConfiguration(this.options, { kind, provider });
         } catch (error) {
           if (!(error instanceof MediaError) || error.code !== 'provider_not_configured')
             throw error;
           configured = false;
         }
         const billing =
-          provider === 'local'
+          provider === 'local' || provider === 'auto'
             ? 'local'
             : provider === 'codex' || provider === 'claude-code'
               ? 'subscription'
               : 'metered';
-        return { kind, provider, billing, configured } as const;
+        const subscription = kind !== 'transcription' && billing === 'subscription';
+        const modes: ('overview' | 'detailed')[] =
+          subscription && kind === 'understanding' ? ['overview', 'detailed'] : [];
+        const speech: ('auto' | 'local')[] = subscription ? ['auto', 'local'] : [];
+        return { kind, provider, billing, configured, modes, speech } as const;
       }),
     );
     return { defaults: { ...defaults }, methods };
@@ -83,21 +89,50 @@ export class MediaSdk {
       (idempotencyKey !== undefined && (!idempotencyKey.length || idempotencyKey.length > 200))
     )
       throw new MediaError('invalid_request', 'Owner and idempotency key must be valid');
-    const submission = submissionSchema.parse(input);
-    const parsed = requestSchema.parse({
+    const submitted = submissionSchema.safeParse(input);
+    if (!submitted.success) throw new MediaError('invalid_request', 'Invalid job submission');
+    const submission = submitted.data;
+    const submittedHash = digest(submission);
+    if (idempotencyKey) {
+      const prior = await this.repository.findSubmission(ownerId, idempotencyKey, submittedHash);
+      if (prior) {
+        if (prior.submittedHash !== submittedHash)
+          throw new MediaError(
+            'idempotency_conflict',
+            'Idempotency key was already used for a different request',
+          );
+        this.wake();
+        return this.view(prior);
+      }
+    }
+    const validated = requestSchema.safeParse({
       ...submission,
       provider: submission.provider ?? (await this.readDefaults())[submission.kind],
     });
-    const request = requestSchema.parse({
-      ...parsed,
-      model: this.options.provider.resolveModel(parsed),
-    });
+    if (!validated.success)
+      throw new MediaError('invalid_request', 'Request is incompatible with the selected provider');
+    const parsed = validated.data;
+    const request =
+      parsed.provider === 'auto'
+        ? parsed
+        : requestSchema.parse({
+            ...parsed,
+            ...(parsed.kind !== 'transcription' && parsed.provider !== 'google-gemini'
+              ? { speech: parsed.speech ?? 'auto' }
+              : {}),
+            ...(parsed.kind === 'understanding' && parsed.provider !== 'google-gemini'
+              ? { mode: parsed.mode ?? 'overview' }
+              : {}),
+            model: this.options.provider.resolveModel(parsed),
+          });
     // Fail before accepting work that would download the source and then fail on configuration.
-    this.options.provider.assertConfigured?.(request);
+    checkConfiguration(this.options, request);
     const timestamp = new Date(this.now()).toISOString();
     const job: JobRecord = {
       id: randomUUID(),
       ownerId,
+      submittedHash,
+      settings: settingsFor(this.options, request),
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       request,
       status: 'queued',
@@ -134,6 +169,8 @@ export class MediaSdk {
   }
 
   async retry(ownerId: string, id: string): Promise<JobView> {
+    const current = await this.repository.get(ownerId, id);
+    if (current?.status === 'failed') checkConfiguration(this.options, current.request);
     const job = this.view(await this.repository.retry(ownerId, id, this.now()));
     this.wake();
     return job;

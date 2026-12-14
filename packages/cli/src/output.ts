@@ -101,6 +101,7 @@ const clientHelp: Record<string, (operation?: string) => string[]> = {
     'MEDIA_API_TIMEOUT_MS=600000 media <command>  # allow more time on a slow connection',
   ],
   invalid_input: inputHelp,
+  invalid_request: inputHelp,
   not_found: () => ['media list  # find the job ID'],
   provider_not_configured: (operation) => [
     `media ${operation ?? '<command>'} --provider <another>  # or ask the operator for the server's missing setting`,
@@ -160,7 +161,7 @@ export function describeCliError(
         },
         ...(help.length ? { help } : {}),
       },
-      exitCode: code === 'invalid_input' ? 2 : 1,
+      exitCode: code === 'invalid_input' || code === 'invalid_request' ? 2 : 1,
     };
   }
   return {
@@ -201,15 +202,15 @@ export const commandExamples: Record<string, string[]> = {
   info: ['media info'],
   transcribe: [
     'media transcribe ./recording.mp3 --provider local',
-    'media transcribe https://youtu.be/abc --input-language ru',
+    'media transcribe https://youtu.be/abc --provider auto --input-language ru',
     'media transcribe ./meeting.wav --provider codex --idempotency-key meeting-1',
   ],
   understand: [
     "media understand ./demo.mp4 --prompt 'Summarize the demonstration'",
-    "media understand https://youtu.be/abc --provider codex --prompt 'List the steps' --force",
+    "media understand https://youtu.be/abc --provider codex --mode detailed --speech local --prompt 'List the steps' --force",
   ],
   article: [
-    'media article https://youtu.be/abc --provider claude-code',
+    'media article https://youtu.be/abc --provider claude-code --speech auto --input-language en',
     "media article https://youtu.be/abc --provider codex --prompt 'Write in Russian for backend engineers. Categories: AI, Databases, Infra' --force",
   ],
   setup: ['media setup --url https://media.example.com --token-stdin < token.txt'],

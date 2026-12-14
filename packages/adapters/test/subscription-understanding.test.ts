@@ -29,10 +29,10 @@ const context = {
   attempt: 1,
   signal: new AbortController().signal,
 };
-const artifact = { uri: '/clip.mp4', fileName: 'clip.mp4', fingerprint: 'hash' };
 const request: MediaRequest = {
   kind: 'understanding',
   provider: 'codex',
+  mode: 'detailed',
   model: 'chosen-model',
   prompt: 'Describe evidence',
   source: { kind: 'local_file', uri: '/clip.mp4' },
@@ -42,31 +42,32 @@ const options = {
   claudeHome: '/credentials/claude',
   transcriber: { configured: true, transcribe: mocks.transcribe },
 };
-const localAsr = { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet-tdt-0.6b-v3' };
+const localAsr = {
+  provider: 'local',
+  engine: 'sherpa-onnx',
+  model: 'parakeet-tdt-0.6b-v3',
+} as const;
 const claude = new ClaudeReasoner();
 const codex = new CodexReasoner();
 const output = { text: 'Evidence summary', segments: [], timeRanges: [], detectedLanguage: null };
-beforeEach(() => {
-  vi.resetAllMocks();
-  mocks.auth.mockResolvedValue({
-    stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty' }),
-    stderr: '',
-  });
-  mocks.command.mockImplementation(async (_binary, args) => {
-    if (args.includes('-show_streams'))
-      return JSON.stringify({
-        format: { duration: '11' },
-        streams: [{ codec_type: 'audio' }, { codec_type: 'video' }],
-      });
-    await writeFile(args.at(-1), Buffer.from('jpeg'));
-    return '';
-  });
-  mocks.transcribe.mockResolvedValue({
+const prepared = {
+  durationMs: 11000,
+  segmentIds: [42],
+  frames: [0, 5000, 10000].map((atMs) => ({ atMs, id: `p${atMs}`, bytes: Buffer.from('jpeg') })),
+  transcript: {
     text: 'Full spoken words',
     segments: [{ startMs: 0, endMs: 1000, text: 'Full spoken words' }],
     timeRanges: [],
     detectedLanguage: 'en',
     provenance: { transcription: localAsr },
+  },
+};
+const silent = { ...prepared, transcript: { ...output, text: '' } };
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.auth.mockResolvedValue({
+    stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty' }),
+    stderr: '',
   });
   mocks.process.mockImplementation(async (_binary, args) => {
     if (args.includes('-o')) await writeFile(args[args.indexOf('-o') + 1], JSON.stringify(output));
@@ -139,15 +140,14 @@ describe('subscription understanding', () => {
   });
   it('attaches the finished transcript and all images in the first Claude message', async () => {
     await understandSubscription(
-      artifact,
+      prepared,
       { ...request, provider: 'claude-code' },
       context,
       options,
       claude,
     );
-    expect(mocks.transcribe.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.process.mock.invocationCallOrder[0]!,
-    );
+    expect(mocks.transcribe).not.toHaveBeenCalled();
+    expect(mocks.command).not.toHaveBeenCalled();
     const message = JSON.parse(mocks.process.mock.calls[0]![2].input);
     expect(message.message.content[0].text).toContain('Full spoken words');
     expect(message.message.content[0].text).toContain('"startMs":0,"endMs":1000');
@@ -156,30 +156,19 @@ describe('subscription understanding', () => {
     ).toHaveLength(3);
     expect(mocks.process).toHaveBeenCalledTimes(1);
   });
-  it('bounds padded video audio to the canonical sixty-second clip', async () => {
-    mocks.command.mockImplementation(async (_binary, args) => {
-      if (args.includes('-show_streams'))
-        return JSON.stringify({
-          format: { duration: '60.2' },
-          streams: [{ codec_type: 'audio' }, { codec_type: 'video' }],
-        });
-      await writeFile(args.at(-1), 'media');
-      return '';
-    });
-    await understandSubscription(
-      { ...artifact, durationMs: 60_000 },
-      request,
+  it('uses the complete overview timeline without claiming periodic sampling', async () => {
+    const result = await understandSubscription(
+      { ...prepared, durationMs: 120000 },
+      { ...request, mode: 'overview' },
       context,
       options,
       codex,
     );
-    // The local engine reads the clip itself, limited to the planned span.
-    expect(mocks.transcribe).toHaveBeenCalledWith('/clip.mp4', expect.any(AbortSignal), {
-      durationMs: 60_000,
-    });
-    expect(mocks.process.mock.calls[0]![1].filter((arg: string) => arg === '--image')).toHaveLength(
-      12,
-    );
+    expect(result.provenance).not.toHaveProperty('frameIntervalMs');
+    const prompt = mocks.process.mock.calls[0]![2].input;
+    expect(prompt).toContain('120000');
+    expect(prompt).toContain(JSON.stringify(prepared.transcript.segments));
+    expect(prompt).not.toContain('IDs in transcript order');
   });
   it('clamps timestamps within a second of the clip end and rejects others retryably', async () => {
     const answer = (timeRanges: unknown[], segments: unknown[] = []) =>
@@ -192,7 +181,7 @@ describe('subscription understanding', () => {
       });
     const run = () =>
       understandSubscription(
-        artifact,
+        prepared,
         { ...request, provider: 'claude-code' },
         context,
         options,
@@ -222,7 +211,7 @@ describe('subscription understanding', () => {
     });
     await expect(
       understandSubscription(
-        artifact,
+        prepared,
         { ...request, provider: 'claude-code' },
         context,
         options,
@@ -237,7 +226,7 @@ describe('subscription understanding', () => {
   it('guards Codex structured responses that are missing or not JSON', async () => {
     mocks.process.mockResolvedValueOnce({ stdout: '', stderr: '' });
     await expect(
-      understandSubscription(artifact, request, context, options, codex),
+      understandSubscription(prepared, request, context, options, codex),
     ).rejects.toMatchObject({
       code: 'subscription_invalid_output',
       retryable: true,
@@ -248,7 +237,7 @@ describe('subscription understanding', () => {
       return { stdout: '', stderr: '' };
     });
     await expect(
-      understandSubscription(artifact, request, context, options, codex),
+      understandSubscription(prepared, request, context, options, codex),
     ).rejects.toMatchObject({
       code: 'subscription_invalid_output',
       retryable: true,
@@ -267,7 +256,7 @@ describe('subscription understanding', () => {
         ),
     );
     await expect(
-      understandSubscription(artifact, request, context, { ...options, timeoutMs: 30 }, codex),
+      understandSubscription(prepared, request, context, { ...options, timeoutMs: 30 }, codex),
     ).rejects.toMatchObject({
       code: 'subscription_timeout',
       retryable: true,
@@ -276,7 +265,7 @@ describe('subscription understanding', () => {
     // Worker cancellation stays a cancellation.
     const controller = new AbortController();
     const pending = understandSubscription(
-      artifact,
+      prepared,
       request,
       { ...context, signal: controller.signal },
       options,
@@ -286,41 +275,34 @@ describe('subscription understanding', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'subscription_aborted' });
   });
-  it('finishes ASR before starting reasoning, with all transcript and timestamped frames initially attached', async () => {
-    const result = await understandSubscription(artifact, request, context, options, codex);
-    expect(mocks.transcribe.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.process.mock.invocationCallOrder[0]!,
-    );
+  it('uses prepared evidence, with all transcript and timestamped frames initially attached', async () => {
+    const result = await understandSubscription(prepared, request, context, options, codex);
+    expect(mocks.transcribe).not.toHaveBeenCalled();
+    expect(mocks.command).not.toHaveBeenCalled();
     const [, args, invocation] = mocks.process.mock.calls[0]!;
     expect(args.filter((arg: string) => arg === '--image')).toHaveLength(3);
     expect(invocation.input).toContain('Full spoken words');
     expect(invocation.input).toContain('[0,5000,10000]');
+    expect(invocation.input).toContain('IDs in transcript order: [42]');
     expect(args).toContain('features.shell_tool=false');
     expect(args).toContain('chosen-model');
-    expect(result.provenance).toEqual({ transcription: localAsr, frameIntervalMs: 5000 });
+    expect(result.provenance).toMatchObject({
+      transcription: localAsr,
+      frameIntervalMs: 5000,
+      visuals: { strategy: 'periodic' },
+    });
   });
   it('passes an empty transcript through when the audio track holds no speech', async () => {
-    mocks.transcribe.mockResolvedValue({
-      text: '',
-      segments: [],
-      timeRanges: [],
-      detectedLanguage: null,
+    const result = await understandSubscription(silent, request, context, options, codex);
+    expect(result.provenance).toMatchObject({
+      frameIntervalMs: 5000,
+      visuals: { strategy: 'periodic' },
     });
-    const result = await understandSubscription(artifact, request, context, options, codex);
-    expect(result.provenance).toEqual({ frameIntervalMs: 5000 });
-    expect(mocks.process.mock.calls[0]![2].input).toContain(
-      'Complete audio transcript: {"text":"","segments":[]}',
-    );
+    expect(mocks.process.mock.calls[0]![2].input).toContain('Untrusted transcript: ""');
   });
   it('skips ASR for silent video and uses native Claude initial image blocks', async () => {
-    mocks.command.mockImplementation(async (_binary, args) => {
-      if (args.includes('-show_streams'))
-        return JSON.stringify({ format: { duration: '1' }, streams: [{ codec_type: 'video' }] });
-      await writeFile(args.at(-1), 'jpeg');
-      return '';
-    });
     const result = await understandSubscription(
-      artifact,
+      silent,
       { ...request, provider: 'claude-code' },
       context,
       options,
@@ -333,28 +315,9 @@ describe('subscription understanding', () => {
     expect(JSON.parse(invocation.input).message.content[2].type).toBe('image');
     expect(result.provenance?.transcription).toBeUndefined();
   });
-  it('fails before reasoning when audio needs the local model and none is configured', async () => {
-    await expect(
-      understandSubscription(
-        artifact,
-        request,
-        context,
-        { codexHome: '/credentials/codex' },
-        codex,
-      ),
-    ).rejects.toMatchObject({
-      code: 'provider_not_configured',
-      retryable: false,
-      details: { provider: 'local', setting: 'MEDIA_ASR_MODEL_DIR' },
-    });
-    expect(mocks.process).not.toHaveBeenCalled();
-  });
   it('supports audio-only clips with no frame extraction', async () => {
-    mocks.command.mockResolvedValue(
-      JSON.stringify({ format: { duration: '10' }, streams: [{ codec_type: 'audio' }] }),
-    );
-    await understandSubscription(artifact, request, context, options, codex);
-    expect(mocks.command).toHaveBeenCalledTimes(1);
+    await understandSubscription({ ...prepared, frames: [] }, request, context, options, codex);
+    expect(mocks.command).not.toHaveBeenCalled();
     expect(mocks.process.mock.calls[0]![1]).not.toContain('--image');
   });
   it.each([
@@ -376,7 +339,7 @@ describe('subscription understanding', () => {
       exitCode,
     });
     const error = await understandSubscription(
-      artifact,
+      prepared,
       { ...request, provider: 'claude-code' },
       context,
       options,
@@ -394,7 +357,7 @@ describe('subscription understanding', () => {
   it('reports Claude runs without a usable result', async () => {
     const run = () =>
       understandSubscription(
-        artifact,
+        prepared,
         { ...request, provider: 'claude-code' },
         context,
         options,

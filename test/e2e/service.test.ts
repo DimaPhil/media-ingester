@@ -16,6 +16,7 @@ import {
 } from '../../packages/adapters/src/postgres.js';
 import { createUploadStorage } from '../../apps/api/src/upload-storage.js';
 import { PostgresFrameStore } from '../../packages/adapters/src/frame-store.js';
+import { NodeEvidenceBlobs } from '../../packages/adapters/src/evidence-blobs.js';
 import { jobSchema, operationIds, type JobView } from '../../packages/contracts/src/index.js';
 import {
   lockDatabase,
@@ -49,14 +50,41 @@ let sdk: MediaSdk;
 let storage: ReturnType<typeof createUploadStorage>;
 let failSecondChunk = false;
 const processed: number[] = [];
+let materializations = 0;
+const captionUrl = 'https://youtu.be/captionTest';
+const captionBytes = Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello there\n');
 const sources: SourceAdapter = {
   async resolve(source) {
-    return { source, fileName: 'fixture.wav', metadata: { fixture: true } };
+    return {
+      source,
+      fileName: 'fixture.wav',
+      metadata:
+        source.kind === 'youtube'
+          ? { mediaId: new URL(source.uri).pathname.slice(1), durationMs: 2000 }
+          : { fixture: true },
+    };
+  },
+  async captions({ source }) {
+    if (source.uri !== captionUrl) return { reason: 'missing' };
+    return {
+      trackKind: 'manual',
+      language: 'en',
+      format: 'vtt',
+      trackId: 'fixture-en',
+      durationMs: 2000,
+      bytes: captionBytes,
+      segments: [{ startMs: 0, endMs: 2000, text: 'Hello there' }],
+    };
   },
   async materialize(source) {
+    materializations++;
     const path = join(directory, 'source.wav');
     await writeFile(path, 'deterministic media fixture');
-    return { uri: path, fileName: source.fileName, fingerprint: 'stable-fixture-v1' };
+    return {
+      uri: path,
+      fileName: source.fileName,
+      fingerprint: createHash('sha256').update('deterministic media fixture').digest('hex'),
+    };
   },
 };
 const media: MediaAdapter = {
@@ -75,7 +103,10 @@ const provider: ProviderAdapter = {
   chunkDurationMs() {
     return 1000;
   },
-  async process(artifact) {
+  async visuals() {
+    return [{ id: 'F001', atMs: 1000, bytes: frameBytes }];
+  },
+  async process(artifact, request) {
     const index = Number(artifact.uri);
     processed.push(index);
     if (index === 1 && failSecondChunk) throw new Error('Expected test provider interruption');
@@ -84,28 +115,31 @@ const provider: ProviderAdapter = {
       segments: [{ startMs: 0, endMs: 500, text: `chunk ${index}` }],
       timeRanges: [],
       detectedLanguage: 'en',
+      ...(request.provider === 'local'
+        ? {
+            provenance: {
+              transcription: {
+                provider: 'local' as const,
+                engine: 'fixture',
+                model: 'deterministic-test-model',
+              },
+            },
+          }
+        : {}),
     };
   },
 };
 let frames: PostgresFrameStore;
 const frameBytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 e2e frame', 'latin1');
-const articleCalls = { transcribe: 0, write: 0 };
+let articleWrites = 0;
 /** Deterministic article pipeline; the frame goes through the real store. */
 const article: ArticleAdapter = {
-  async transcribe() {
-    articleCalls.transcribe++;
-    return {
-      text: 'Spoken words.',
-      segments: [{ startMs: 0, endMs: 900, text: 'Spoken words.' }],
-      timeRanges: [],
-      detectedLanguage: null,
-      provenance: { transcription: { provider: 'local', engine: 'fixture', model: 'fixture' } },
-    };
-  },
-  async write({ request }, _context, stage) {
+  async write({ request, transcript, frames }, _context, stage) {
+    expect(transcript.text).toBe('chunk 0 chunk 1');
+    expect(frames.map((frame) => frame.atMs)).toEqual([1000]);
     await stage('framing');
     await stage('writing');
-    articleCalls.write++;
+    articleWrites++;
     const section = (heading: string) => ({ heading, atMs: 0, paragraphs: [`About ${heading}.`] });
     return {
       article: {
@@ -158,6 +192,7 @@ function newSdk() {
     media,
     provider,
     article,
+    blobs: new NodeEvidenceBlobs(directory),
     chunkConcurrency: 1,
   });
 }
@@ -242,11 +277,11 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`.execute(
+  await sql`TRUNCATE media_v2.media, media_v2.artifacts, media_v2.evidence, media_v2.evidence_artifacts, media_v2.jobs, media_v2.job_chunks, media_v2.job_evidence, media_v2.results, media_v2.auth_entries, media_v2.upload_retention, media_v2.article_frames, media_v2.processing_defaults`.execute(
     database,
   );
   processed.length = 0;
-  articleCalls.transcribe = articleCalls.write = 0;
+  materializations = articleWrites = 0;
   failSecondChunk = false;
 });
 
@@ -262,6 +297,42 @@ afterAll(async () => {
 });
 
 describe('real HTTP, CLI and durable worker', () => {
+  it('returns the same caption receipt through CLI, MCP and REST without downloading media', async () => {
+    const queued = jobSchema.parse(
+      await cliJson(['transcribe', captionUrl, '--provider', 'auto', '--input-language', 'en']),
+    );
+    expect(await sdk.runNext()).toBe(true);
+    const done = jobSchema.parse(await cliJson(['get', queued.id]));
+    expect(done).toMatchObject({
+      status: 'completed',
+      request: { provider: 'auto' },
+      result: {
+        provider: 'youtube',
+        model: null,
+        text: 'Hello there',
+        provenance: {
+          reused: false,
+          evidenceDigests: [expect.stringMatching(/^[a-f0-9]{64}$/)],
+          transcription: {
+            provider: 'youtube',
+            trackKind: 'manual',
+            language: 'en',
+            format: 'vtt',
+            sha256: createHash('sha256').update(captionBytes).digest('hex'),
+            parserVersion: expect.any(String),
+          },
+        },
+      },
+    });
+    const call = await rpc('tools/call', { name: 'media_get', arguments: { id: queued.id } });
+    expect((await call.json()).result.structuredContent.result).toEqual(done.result);
+    const history = await fetch(`${baseUrl}/v1/history`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect((await history.json()).items[0].provenance).toEqual(done.result!.provenance);
+    expect(materializations).toBe(0);
+    expect(processed).toEqual([]);
+  });
   it('uploads a local file through the CLI, processes persisted jobs, and reads results over HTTP', async () => {
     const fixture = join(directory, 'input.wav');
     await writeFile(fixture, 'fixture bytes');
@@ -283,19 +354,26 @@ describe('real HTTP, CLI and durable worker', () => {
     );
     expect(repeated.id).toBe(queued.id);
     expect(await sdk.runNext()).toBe(true);
+    const result = jobSchema.parse(await cliJson(['get', queued.id]));
+    expect(result.status).toBe('completed');
+    expect(await storage.retention.drain()).toBe(1);
+    await expect(storage.files.uploadMetadata('owner', upload.source.uri)).rejects.toThrow();
+    const completedReplay = jobSchema.parse(
+      await cliJson(['transcribe', fixture, '--idempotency-key', 'local-fixture']),
+    );
+    expect(completedReplay).toEqual(result);
     expect(await storage.retention.drain()).toBe(1);
     await expect(storage.files.uploadMetadata('owner', upload.source.uri)).rejects.toThrow();
     expect(await readFile(fixture, 'utf8')).toBe('fixture bytes');
-    const result = jobSchema.parse(await cliJson(['get', queued.id]));
-    expect(result.status).toBe('completed');
     expect(result.result?.text).toBe('chunk 0 chunk 1');
     expect(result.result?.segments.map((segment) => segment.startMs)).toEqual([0, 1000]);
     const listed = (await cliJson(['list'])) as { items: JobView[] };
     expect(listed.items.map((item) => item.id)).toEqual([queued.id]);
     const durable = await database
-      .selectFrom('media_v1.job_chunks')
+      .selectFrom('media_v2.job_chunks')
       .select('chunk_index')
       .where('job_id', '=', queued.id)
+      .where('stage', '=', 'speech')
       .orderBy('chunk_index')
       .execute();
     expect(durable.map((row) => row.chunk_index)).toEqual([0, 1]);
@@ -306,7 +384,7 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(archive.result.text).toBe('chunk 0 chunk 1');
     expect(archive.mediaId).toBeTruthy();
     // Result reads remain available after the separate execution row has been removed.
-    await database.deleteFrom('media_v1.jobs').where('id', '=', queued.id).execute();
+    await database.deleteFrom('media_v2.jobs').where('id', '=', queued.id).execute();
     expect(((await cliJson(['result', queued.id])) as typeof archive).result.text).toBe(
       'chunk 0 chunk 1',
     );
@@ -327,6 +405,10 @@ describe('real HTTP, CLI and durable worker', () => {
       'https://youtu.be/fixture',
       '--provider',
       'codex',
+      '--speech',
+      'local',
+      '--input-language',
+      'en',
       '--prompt',
       'Categories: AI',
     ];
@@ -334,14 +416,21 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(queued.request).toMatchObject({ kind: 'article', provider: 'codex' });
     expect(await sdk.runNext()).toBe(true);
     const done = jobSchema.parse(await cliJson(['get', queued.id]));
-    expect(done).toMatchObject({ status: 'completed', stage: 'completed', totalChunks: 1 });
+    expect(done).toMatchObject({
+      status: 'completed',
+      stage: 'completed',
+      result: { provider: 'codex', provenance: { visuals: { strategy: 'scenes', count: 1 } } },
+    });
     if (done.result?.kind !== 'article') throw new Error('Expected an article result');
     const { article: written, frames: listed } = done.result;
     expect(written.dek).toBe('Written for: Categories: AI');
     expect(listed).toHaveLength(1);
     expect(written.sections[0]!.figure!.frameId).toBe(listed[0]!.id);
     expect(done.result.text).toContain('A fixture article');
-    expect(done.result.segments).toEqual([{ startMs: 0, endMs: 900, text: 'Spoken words.' }]);
+    expect(done.result.segments).toEqual([
+      { startMs: 0, endMs: 500, text: 'chunk 0' },
+      { startMs: 1000, endMs: 1500, text: 'chunk 1' },
+    ]);
     expect(done.result.provenance?.transcription).toMatchObject({ provider: 'local' });
     const frameId = listed[0]!.id;
     const response = await fetch(`${baseUrl}/v1/frames/${frameId}`, {
@@ -374,13 +463,14 @@ describe('real HTTP, CLI and durable worker', () => {
       status: 'completed',
       cachedFrom: queued.id,
     });
-    expect(articleCalls).toEqual({ transcribe: 1, write: 1 });
-    await sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - interval '40 days'`.execute(
+    expect(processed).toEqual([0, 1]);
+    expect(articleWrites).toBe(1);
+    await sql`UPDATE media_v2.article_frames SET created_at = clock_timestamp() - interval '40 days'`.execute(
       database,
     );
     expect(await frames.sweep()).toBe(0);
     const history = (await cliJson(['history'])) as { items: { id: string; preview: string }[] };
-    expect(history.items).toHaveLength(1);
+    expect(history.items).toHaveLength(2);
     expect(history.items[0]!.preview).toContain('A fixture article');
   });
 
@@ -390,6 +480,8 @@ describe('real HTTP, CLI and durable worker', () => {
       await cliJson([
         'transcribe',
         'https://example.com/media.wav',
+        '--provider',
+        'local',
         '--idempotency-key',
         'retry-fixture',
       ]),
@@ -401,23 +493,29 @@ describe('real HTTP, CLI and durable worker', () => {
     const failed = jobSchema.parse(failedOutput);
     expect(failed.status).toBe('failed');
     expect(failed.stage).toBe('failed');
-    expect(failed.completedChunks).toBe(1);
+    expect(failed).toMatchObject({ completedChunks: 1, totalChunks: 2 });
+    expect(
+      await database
+        .selectFrom('media_v2.job_chunks')
+        .select('chunk_index')
+        .where('job_id', '=', queued.id)
+        .where('stage', '=', 'speech')
+        .execute(),
+    ).toEqual([{ chunk_index: 0 }]);
     expect(failed.error).toMatchObject({
       code: 'processing_failed',
       retryable: true,
       details: {
         errorName: 'Error',
-        stage: 'processing',
+        stage: 'transcribing',
         attempt: 1,
-        provider: 'local',
-        model: 'deterministic-test-model',
         chunkIndex: 1,
         chunkStartMs: 1000,
         chunkEndMs: 2000,
       },
     });
     expect(failedOutput.help).toEqual([
-      `media retry ${queued.id}  # Failure may be transient; retry reuses 1 completed chunks`,
+      `media retry ${queued.id}  # Failure may be transient; retry reuses 1 completed chunk`,
     ]);
     // MCP returns the same structured suggestions as data.
     const overMcp = await rpc('tools/call', {
@@ -429,7 +527,7 @@ describe('real HTTP, CLI and durable worker', () => {
     );
     expect(processed).toEqual([0, 1]);
     const retried = jobSchema.parse(await cliJson(['retry', queued.id]));
-    expect(retried.status).toBe('queued');
+    expect(retried).toMatchObject({ status: 'queued', completedChunks: 1, totalChunks: 2 });
     failSecondChunk = false;
     const restartedWorker = newSdk();
     await restartedWorker.runNext();
@@ -437,6 +535,7 @@ describe('real HTTP, CLI and durable worker', () => {
     const completed = jobSchema.parse(await cliJson(['get', queued.id]));
     expect(completed.status).toBe('completed');
     expect(completed.attempt).toBe(2);
+    expect(completed).toMatchObject({ completedChunks: 2, totalChunks: 2 });
     await expect(cli(['retry', queued.id])).rejects.toMatchObject({ code: 1 });
   });
 
@@ -446,7 +545,7 @@ describe('real HTTP, CLI and durable worker', () => {
     await sdk.runNext();
     expect(processed).toEqual([0, 1]);
 
-    const cached = jobSchema.parse(await cliJson(['transcribe', url, '--prompt', 'names']));
+    const cached = jobSchema.parse(await cliJson(['transcribe', url]));
     await sdk.runNext();
     const cachedView = jobSchema.parse(await cliJson(['get', cached.id]));
     expect(cachedView).toMatchObject({ status: 'completed', cachedFrom: first.id });
@@ -482,7 +581,7 @@ describe('real HTTP, CLI and durable worker', () => {
     expect((await sdk.get('owner', forcedMcp.id)).cachedFrom).toBeUndefined();
     expect(processed).toHaveLength(10);
     const history = (await cliJson(['history'])) as { items: unknown[] };
-    expect(history.items).toHaveLength(5);
+    expect(history.items).toHaveLength(7);
   });
 
   it('deduplicates concurrent submissions and rejects changed requests with the same key', async () => {
@@ -494,7 +593,7 @@ describe('real HTTP, CLI and durable worker', () => {
     ];
     const jobs = await Promise.all([cliJson(args), cliJson(args)]);
     expect(jobSchema.parse(jobs[0]).id).toBe(jobSchema.parse(jobs[1]).id);
-    await expect(cli([...args, '--model', 'different-model'])).rejects.toMatchObject({ code: 1 });
+    await expect(cli([...args, '--force'])).rejects.toMatchObject({ code: 1 });
     expect((await new PostgresJobRepository(database).list('owner', { limit: 100 })).length).toBe(
       1,
     );
@@ -541,8 +640,21 @@ describe('current MCP transport and owner-approved OAuth', () => {
   it('lists the same processing methods and defaults through CLI and MCP', async () => {
     const catalog = await cliJson(['methods']);
     expect(catalog).toMatchObject({
-      defaults: { transcription: 'local', understanding: 'codex', article: 'claude-code' },
+      defaults: { transcription: 'auto', understanding: 'codex', article: 'claude-code' },
       methods: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'transcription',
+          provider: 'auto',
+          billing: 'local',
+          modes: [],
+          speech: [],
+        }),
+        expect.objectContaining({
+          kind: 'understanding',
+          provider: 'codex',
+          modes: ['overview', 'detailed'],
+          speech: ['auto', 'local'],
+        }),
         expect.objectContaining({
           kind: 'transcription',
           provider: 'codex',

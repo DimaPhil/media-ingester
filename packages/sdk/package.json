@@ -1,6 +1,6 @@
 {
   "name": "@media-ingest/sdk",
-  "version": "1.8.1",
+  "version": "2.0.0",
   "files": [
     "dist",
     "README.md"
@@ -16,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@media-ingest/contracts": "workspace:*"
+    "@media-ingest/contracts": "workspace:*",
+    "zod": "^4.3.6"
   }
 }

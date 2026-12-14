@@ -93,6 +93,18 @@ describe('HTTP client', () => {
       await expect(client.call('info', {})).rejects.toMatchObject({ status });
     },
   );
+  it.each([
+    ['invalid_request', 'media methods'],
+    ['unsupported_translation', 'omit --target-language'],
+  ])('explains %s without exposing the server message', async (code, hint) => {
+    const { client } = mockClient([
+      Response.json(info),
+      Response.json({ error: { code, message: 'private detail' } }, { status: 400 }),
+    ]);
+    const failure = client.call('submit', { request });
+    await expect(failure).rejects.toMatchObject({ code, message: expect.stringContaining(hint) });
+    await expect(failure).rejects.not.toThrow('private detail');
+  });
   it('handles malformed JSON and network failure', async () => {
     const { client, fetcher } = mockClient([new Response('not-json')]);
     await expect(client.call('info', {})).rejects.toMatchObject({ code: 'invalid_response' });

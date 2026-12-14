@@ -54,7 +54,7 @@ const ytDlpFailures: ReadonlyArray<[RegExp, string, string, string]> = [
  * Classifies a failed yt-dlp run from its exit and error lines. The output itself is never
  * copied into the error: it can contain the URL, titles or cookie paths.
  */
-function ytDlpError(error: unknown, maxBytes?: number): unknown {
+export function ytDlpError(error: unknown, maxBytes?: number): unknown {
   if (!(error instanceof CommandError)) return error;
   const { exitCode } = error;
   if (maxBytes !== undefined && oversized.test(`${error.stdout}\n${error.stderr}`))
@@ -122,7 +122,7 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
   protected selectSite(source: Source) {
     return this.registry.select(source);
   }
-  private async socialSource(
+  protected async socialSource(
     source: Source,
   ): Promise<{ uri: string; args: string[]; siteId: string }> {
     const { site, url } = this.selectSite(source);
@@ -223,11 +223,12 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
     };
   }
   protected async download(
-    { source }: ResolvedSource,
+    { source, metadata }: ResolvedSource,
     { signal }: AdapterContext,
     { directory, maxBytes, audioOnly, maxVideoHeight }: DownloadTarget,
   ) {
     const { uri, args } = await this.socialSource(source);
+    const expectedId = source.kind === 'youtube' && metadata.mediaId;
     // A retried download shares the attempt workspace; `--no-part` leaves a failed try's partial
     // file under the final name, which yt-dlp would resume or count as a second output.
     const downloads = (name: string) => name.startsWith('download-');
@@ -254,7 +255,10 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         // compares the file's fingerprint with the one its checkpoints were made from.
         ...(heightLimit(maxVideoHeight) ? ['--ppa', 'Merger+ffmpeg_o:-fflags +bitexact'] : []),
         '-o',
-        join(directory, 'download-%(autonumber)05d.%(ext)s'),
+        join(
+          directory,
+          expectedId ? 'download-%(id)s.%(ext)s' : 'download-%(autonumber)05d.%(ext)s',
+        ),
         '--',
         uri,
       ],
@@ -281,6 +285,8 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
         },
       );
     }
+    if (expectedId && !entries[0]!.startsWith(`download-${expectedId}.`))
+      throw new MediaError('source_changed', 'YouTube video changed after resolution');
     return join(directory, entries[0]!);
   }
 }
