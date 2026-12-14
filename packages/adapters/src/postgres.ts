@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { Sql, TransactionSql } from 'postgres';
+import { sql } from 'kysely';
 import type {
   JobError,
   JobResult,
@@ -28,43 +28,68 @@ import {
   type ResultLookup,
   type RunningStage,
 } from '@media-ingest/sdk';
+import type { Database, DatabaseTransaction } from './database.js';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
 export { applyMigrations, LATEST_MIGRATION_VERSION } from './migrations.js';
 export { PostgresAuthStore } from './postgres-auth-store.js';
 
-type Db = Sql | TransactionSql;
 type Header = Omit<JobRecord, 'chunks'>;
-type JobRow = { data: Header };
-function data(rows: JobRow[]): Header | null {
-  return rows[0]?.data ?? null;
-}
 
-async function hydrate(sql: Db, header: Header): Promise<JobRecord> {
+async function hydrate(transaction: DatabaseTransaction, header: Header): Promise<JobRecord> {
   const job: JobRecord = { ...header, chunks: {} };
   if (header.completedChunks) {
-    const rows = await sql<{ chunk_index: number; output: ChunkOutput }[]>`
-      SELECT chunk_index, jsonb_build_object('text',output_text,'detectedLanguage',detected_language,
-        'segments',segments,'timeRanges',time_ranges) || CASE WHEN provenance IS NULL THEN '{}'::jsonb
-        ELSE jsonb_build_object('provenance',provenance) END AS output
-      FROM media_v1.job_chunks WHERE job_id=${header.id}`;
-    for (const row of rows) job.chunks[row.chunk_index] = row.output;
+    const rows = await transaction
+      .selectFrom('media_v1.job_chunks')
+      .select([
+        'chunk_index',
+        'output_text',
+        'detected_language',
+        'segments',
+        'time_ranges',
+        'provenance',
+      ])
+      .where('job_id', '=', header.id)
+      .execute();
+    for (const row of rows) {
+      job.chunks[row.chunk_index] = {
+        text: row.output_text,
+        detectedLanguage: row.detected_language,
+        segments: row.segments,
+        timeRanges: row.time_ranges,
+        ...(row.provenance === null ? {} : { provenance: row.provenance }),
+      };
+    }
   }
   assertJobRecordInvariants(job);
   return job;
 }
 
-async function putChunk(sql: Db, id: string, index: number, output: ChunkOutput) {
-  const json = (value: unknown) => sql.json(JSON.parse(JSON.stringify(value)));
-  const inserted = await sql`INSERT INTO media_v1.job_chunks
-    (job_id,chunk_index,output_text,detected_language,segments,time_ranges,provenance)
-    VALUES (${id},${index},${output.text},${output.detectedLanguage},${json(output.segments)},
-      ${json(output.timeRanges)},${output.provenance ? json(output.provenance) : null})
-    ON CONFLICT (job_id,chunk_index) DO NOTHING`;
-  if (inserted.count) return true;
-  await sql`UPDATE media_v1.job_chunks SET output_text=${output.text}, detected_language=${output.detectedLanguage},
-    segments=${json(output.segments)}, time_ranges=${json(output.timeRanges)},
-    provenance=${output.provenance ? json(output.provenance) : null} WHERE job_id=${id} AND chunk_index=${index}`;
+async function putChunk(
+  transaction: DatabaseTransaction,
+  id: string,
+  index: number,
+  output: ChunkOutput,
+) {
+  const values = {
+    output_text: output.text,
+    detected_language: output.detectedLanguage,
+    segments: JSON.stringify(output.segments),
+    time_ranges: JSON.stringify(output.timeRanges),
+    provenance: output.provenance ? JSON.stringify(output.provenance) : null,
+  };
+  const inserted = await transaction
+    .insertInto('media_v1.job_chunks')
+    .values({ job_id: id, chunk_index: index, ...values })
+    .onConflict((conflict) => conflict.columns(['job_id', 'chunk_index']).doNothing())
+    .executeTakeFirstOrThrow();
+  if (inserted.numInsertedOrUpdatedRows) return true;
+  await transaction
+    .updateTable('media_v1.job_chunks')
+    .set(values)
+    .where('job_id', '=', id)
+    .where('chunk_index', '=', index)
+    .execute();
   return false;
 }
 
@@ -72,45 +97,54 @@ async function putChunk(sql: Db, id: string, index: number, output: ChunkOutput)
  * Reads return the job without worker-only fields. Heartbeats renew only the lease column, so
  * the column is the current lease expiry.
  */
-function snapshotColumn(sql: Db) {
-  return sql`(data - 'plan' - 'plannedMedia' - 'finalization')
-    || jsonb_build_object('leaseExpiresAt', lease_expires_at) AS data`;
-}
+const snapshotColumn = sql<JobSnapshot>`(data - 'plan' - 'plannedMedia' - 'finalization')
+    || jsonb_build_object('leaseExpiresAt', lease_expires_at)`.as('data');
 
 // clock_timestamp() advances while waiting for locks. PostgreSQL now() is fixed at BEGIN.
-function clockExpression(sql: Db, clock?: () => number) {
+function clockExpression(clock?: () => number) {
   return clock
-    ? sql`${clock()}::bigint`
-    : sql`floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint`;
+    ? sql<string>`${clock()}::bigint`
+    : sql<string>`floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint`;
 }
 
-async function readClock(sql: Db, clock?: () => number): Promise<number> {
-  const [row] = await sql<{ ms: string }[]>`SELECT ${clockExpression(sql, clock)} AS ms`;
-  return Number(row!.ms);
+async function readClock(transaction: DatabaseTransaction, clock?: () => number): Promise<number> {
+  const row = await transaction
+    .selectNoFrom(clockExpression(clock).as('ms'))
+    .executeTakeFirstOrThrow();
+  return Number(row.ms);
 }
 
 async function writeJob(
-  sql: Db,
+  transaction: DatabaseTransaction,
   job: Header,
   fence?: { token: string; clock?: () => number },
 ): Promise<void> {
   assertJobHeaderInvariants(job);
-  const guard = fence
-    ? sql`AND lease_token=${fence.token} AND lease_expires_at > ${clockExpression(sql, fence.clock)}`
-    : sql``;
-  const result =
-    await sql`UPDATE media_v1.jobs SET status=${job.status}, lease_token=${job.leaseToken},
-    lease_expires_at=${job.leaseExpiresAt},
-    expires_at=CASE WHEN ${job.status} IN ('completed','failed')
-      THEN COALESCE(expires_at, clock_timestamp() + interval '30 days') ELSE NULL END,
-    data=${sql.json(JSON.parse(JSON.stringify(job)))} WHERE id=${job.id} ${guard}`;
-  if (fence && !result.count) throw new LeaseLostError();
+  let query = transaction
+    .updateTable('media_v1.jobs')
+    .set({
+      status: job.status,
+      lease_token: job.leaseToken,
+      lease_expires_at: job.leaseExpiresAt,
+      expires_at:
+        job.status === 'completed' || job.status === 'failed'
+          ? sql<Date>`coalesce(expires_at, clock_timestamp() + interval '30 days')`
+          : null,
+      data: JSON.stringify(job),
+    })
+    .where('id', '=', job.id);
+  if (fence)
+    query = query
+      .where('lease_token', '=', fence.token)
+      .where('lease_expires_at', '>', clockExpression(fence.clock));
+  const result = await query.executeTakeFirstOrThrow();
+  if (fence && !result.numUpdatedRows) throw new LeaseLostError();
 }
 
 /** Row locks serialize checkpoints, while lease tokens fence out superseded workers. */
 export class PostgresJobRepository implements JobRepository {
   constructor(
-    private readonly sql: Sql,
+    private readonly db: Database,
     private readonly clock?: () => number,
     private readonly uploads?: Pick<PostgresUploadRetention, 'submitted' | 'completed'>,
   ) {}
@@ -118,30 +152,45 @@ export class PostgresJobRepository implements JobRepository {
   async enqueue(job: JobRecord): Promise<JobRecord> {
     assertJobRecordInvariants(job);
     const { chunks, ...header } = job;
-    const document = JSON.parse(JSON.stringify(header));
-    return this.sql.begin(async (transaction) => {
-      const inserted = await transaction<JobRow[]>`INSERT INTO media_v1.jobs
-        (id, owner_id, idempotency_key, status, lease_token, lease_expires_at, created_at, data)
-        VALUES (${job.id}, ${job.ownerId}, ${job.idempotencyKey ?? null}, ${job.status},
-          ${job.leaseToken}, ${job.leaseExpiresAt}, ${job.createdAt}, ${transaction.json(document)})
-        ON CONFLICT (owner_id, idempotency_key) DO NOTHING RETURNING data`;
+    const document = JSON.stringify(header);
+    return this.db.transaction().execute(async (transaction) => {
+      const inserted = await transaction
+        .insertInto('media_v1.jobs')
+        .values({
+          id: job.id,
+          owner_id: job.ownerId,
+          idempotency_key: job.idempotencyKey ?? null,
+          status: job.status,
+          lease_token: job.leaseToken,
+          lease_expires_at: job.leaseExpiresAt,
+          created_at: job.createdAt,
+          data: document,
+        })
+        .onConflict((conflict) => conflict.columns(['owner_id', 'idempotency_key']).doNothing())
+        .returning('data')
+        .executeTakeFirst();
       const accepted =
-        data(inserted) ??
-        data(
-          await transaction<JobRow[]>`SELECT data FROM media_v1.jobs
-          WHERE owner_id=${job.ownerId} AND idempotency_key=${job.idempotencyKey ?? null} FOR SHARE`,
-        );
+        inserted?.data ??
+        (
+          await transaction
+            .selectFrom('media_v1.jobs')
+            .select('data')
+            .where('owner_id', '=', job.ownerId)
+            .where('idempotency_key', '=', job.idempotencyKey ?? null)
+            .forShare()
+            .executeTakeFirst()
+        )?.data;
       if (
         !accepted ||
-        (!inserted.length && !isDeepStrictEqual(accepted.request, document.request))
+        (!inserted && !isDeepStrictEqual(accepted.request, JSON.parse(document).request))
       ) {
         throw new MediaError(
           'idempotency_conflict',
           'Idempotency key was already used with a different request',
         );
       }
-      await this.uploads?.submitted(transaction, accepted, inserted.length > 0);
-      if (inserted.length) {
+      await this.uploads?.submitted(transaction, accepted, !!inserted);
+      if (inserted) {
         for (const [index, output] of Object.entries(chunks))
           await putChunk(transaction, job.id, Number(index), output);
         return { ...accepted, chunks };
@@ -156,34 +205,63 @@ export class PostgresJobRepository implements JobRepository {
    */
   async holdsLease(ownerId: string, id: string, attempt: number): Promise<boolean> {
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return false;
-    const [row] = await this.sql`SELECT 1 FROM media_v1.jobs
-      WHERE owner_id=${ownerId} AND id=${id} AND status='running'
-      AND (data->>'attempt')::int=${attempt}
-      AND lease_expires_at > ${clockExpression(this.sql, this.clock)}`;
+    const row = await this.db
+      .selectFrom('media_v1.jobs')
+      .select('id')
+      .where('owner_id', '=', ownerId)
+      .where('id', '=', id)
+      .where('status', '=', 'running')
+      .where(sql<number>`(data->>'attempt')::int`, '=', attempt)
+      .where('lease_expires_at', '>', clockExpression(this.clock))
+      .executeTakeFirst();
     return row !== undefined;
   }
 
   async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
-    const [row] = await this.sql<{ data: JobSnapshot }[]>`SELECT ${snapshotColumn(this.sql)}
-      FROM media_v1.jobs WHERE owner_id=${ownerId} AND id=${id}`;
+    const row = await this.db
+      .selectFrom('media_v1.jobs')
+      .select(snapshotColumn)
+      .where('owner_id', '=', ownerId)
+      .where('id', '=', id)
+      .executeTakeFirst();
     return row?.data ?? null;
   }
 
   async list(ownerId: string, input: ListJobs): Promise<JobSnapshot[]> {
     const limit = Math.max(1, Math.min(100, Math.floor(input.limit)));
-    const status = input.status ? this.sql`AND status=${input.status}` : this.sql``;
-    const rows = await this.sql<{ data: JobSnapshot }[]>`SELECT ${snapshotColumn(this.sql)}
-      FROM media_v1.jobs WHERE owner_id=${ownerId} ${status}
-      ORDER BY created_at DESC, id DESC LIMIT ${limit}`;
+    let query = this.db
+      .selectFrom('media_v1.jobs')
+      .select(snapshotColumn)
+      .where('owner_id', '=', ownerId);
+    if (input.status) query = query.where('status', '=', input.status);
+    const rows = await query
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(limit)
+      .execute();
     return rows.map((row) => row.data);
   }
 
   async claim(_now: number, leaseMs: number): Promise<Lease | null> {
-    return this.sql.begin(async (transaction) => {
-      const [row] = await transaction<{ data: Header; status: JobRecord['status'] }[]>`
-        SELECT data, status FROM media_v1.jobs
-        WHERE status='queued' OR (status='running' AND lease_expires_at <= ${clockExpression(transaction, this.clock)})
-        ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`;
+    return this.db.transaction().execute(async (transaction) => {
+      const row = await transaction
+        .selectFrom('media_v1.jobs')
+        .select(['data', 'status'])
+        .where((eb) =>
+          eb.or([
+            eb('status', '=', 'queued'),
+            eb.and([
+              eb('status', '=', 'running'),
+              eb('lease_expires_at', '<=', clockExpression(this.clock)),
+            ]),
+          ]),
+        )
+        .orderBy('created_at')
+        .orderBy('id')
+        .forUpdate()
+        .skipLocked()
+        .limit(1)
+        .executeTakeFirst();
       if (!row) return null;
       const job = row.data;
       const now = await readClock(transaction, this.clock);
@@ -205,23 +283,39 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async getResult(ownerId: string, id: string): Promise<ProcessedMedia | null> {
-    const [row] = await this.sql<{ data: ProcessedMedia }[]>`
-      SELECT data FROM media_v1.processed_media WHERE owner_id=${ownerId} AND id=${id}`;
+    const row = await this.db
+      .selectFrom('media_v1.processed_media')
+      .select('data')
+      .where('owner_id', '=', ownerId)
+      .where('id', '=', id)
+      .executeTakeFirst();
     return row?.data ?? null;
   }
 
   async history(ownerId: string, input: ListHistory): Promise<HistoryPage> {
-    const before = input.before
-      ? this.sql`AND (completed_at,id) < (
-          SELECT completed_at,id FROM media_v1.processed_media
-          WHERE owner_id=${ownerId} AND id=${input.before}
-        )`
-      : this.sql``;
-    const media = input.mediaId ? this.sql`AND media_id=${input.mediaId}` : this.sql``;
-    const rows = await this.sql<{ data: ProcessedMediaSummary }[]>`
-      SELECT (data - 'result') || jsonb_build_object('preview',left(data #>> '{result,text}',240)) AS data
-      FROM media_v1.processed_media WHERE owner_id=${ownerId} ${before} ${media}
-      ORDER BY completed_at DESC,id DESC LIMIT ${input.limit + 1}`;
+    let query = this.db
+      .selectFrom('media_v1.processed_media')
+      .select(
+        sql<ProcessedMediaSummary>`(data - 'result') || jsonb_build_object('preview',left(data #>> '{result,text}',240))`.as(
+          'data',
+        ),
+      )
+      .where('owner_id', '=', ownerId);
+    if (input.before) {
+      const cursor = this.db
+        .selectFrom('media_v1.processed_media')
+        .select(['completed_at', 'id'])
+        .where('owner_id', '=', ownerId)
+        .where('id', '=', input.before)
+        .$asTuple('completed_at', 'id');
+      query = query.where((eb) => eb(eb.refTuple('completed_at', 'id'), '<', cursor));
+    }
+    if (input.mediaId) query = query.where('media_id', '=', input.mediaId);
+    const rows = await query
+      .orderBy('completed_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(input.limit + 1)
+      .execute();
     return {
       // PostgreSQL counts characters; enforce the wire schema's UTF-16 length as well.
       items: rows.slice(0, input.limit).map(({ data }) => ({
@@ -237,13 +331,19 @@ export class PostgresJobRepository implements JobRepository {
     lookup: ResultLookup,
     limit: number,
   ): Promise<ProcessedMedia[]> {
-    const identity =
+    const query = this.db
+      .selectFrom('media_v1.processed_media')
+      .select('data')
+      .where('owner_id', '=', ownerId);
+    const matches =
       'mediaId' in lookup
-        ? this.sql`media_id=${lookup.mediaId}`
-        : this.sql`data->>'fingerprint'=${lookup.fingerprint}`;
-    const rows = await this.sql<{ data: ProcessedMedia }[]>`
-      SELECT data FROM media_v1.processed_media WHERE owner_id=${ownerId} AND ${identity}
-      ORDER BY completed_at DESC, id DESC LIMIT ${Math.max(1, Math.min(1000, Math.floor(limit)))}`;
+        ? query.where('media_id', '=', lookup.mediaId)
+        : query.where(sql<string>`data->>'fingerprint'`, '=', lookup.fingerprint);
+    const rows = await matches
+      .orderBy('completed_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(Math.max(1, Math.min(1000, Math.floor(limit))))
+      .execute();
     return rows.map((row) => row.data);
   }
 
@@ -254,9 +354,12 @@ export class PostgresJobRepository implements JobRepository {
     _now: number,
   ): Promise<void> {
     await this.fenced(id, token, async (job, _now, transaction) => {
-      const [row] = await transaction<{ result: JobResult }[]>`
-        SELECT data->'result' AS result FROM media_v1.processed_media
-        WHERE owner_id=${job.ownerId} AND id=${cached.id}`;
+      const row = await transaction
+        .selectFrom('media_v1.processed_media')
+        .select((eb) => eb.ref('data', '->').key('result').as('result'))
+        .where('owner_id', '=', job.ownerId)
+        .where('id', '=', cached.id)
+        .executeTakeFirst();
       if (!row) throw new MediaError('not_found', 'Cached result not found');
       Object.assign(job, {
         status: 'completed',
@@ -274,12 +377,17 @@ export class PostgresJobRepository implements JobRepository {
   private async fenced(
     id: string,
     token: string,
-    update: (job: Header, now: number, transaction: TransactionSql) => void | Promise<void>,
+    update: (job: Header, now: number, transaction: DatabaseTransaction) => void | Promise<void>,
   ): Promise<void> {
-    await this.sql.begin(async (transaction) => {
-      const [row] = await transaction<(JobRow & { lease_expires_at: string | null })[]>`
-        SELECT data, lease_expires_at FROM media_v1.jobs
-        WHERE id=${id} AND status='running' AND lease_token=${token} FOR UPDATE`;
+    await this.db.transaction().execute(async (transaction) => {
+      const row = await transaction
+        .selectFrom('media_v1.jobs')
+        .select(['data', 'lease_expires_at'])
+        .where('id', '=', id)
+        .where('status', '=', 'running')
+        .where('lease_token', '=', token)
+        .forUpdate()
+        .executeTakeFirst();
       if (!row) throw new LeaseLostError();
       const job = row.data;
       // Heartbeats renew only the column; carry its value into the rewritten document.
@@ -293,15 +401,24 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async heartbeat(id: string, token: string, _now: number, leaseMs: number): Promise<void> {
-    await this.sql.begin(async (transaction) => {
-      const [row] = await transaction<{ lease_expires_at: string }[]>`
-        SELECT lease_expires_at FROM media_v1.jobs
-        WHERE id=${id} AND status='running' AND lease_token=${token} FOR UPDATE`;
+    await this.db.transaction().execute(async (transaction) => {
+      const row = await transaction
+        .selectFrom('media_v1.jobs')
+        .select('lease_expires_at')
+        .where('id', '=', id)
+        .where('status', '=', 'running')
+        .where('lease_token', '=', token)
+        .forUpdate()
+        .executeTakeFirst();
       if (!row) throw new LeaseLostError();
       // Read the clock after the row lock: a renewal delayed past expiry must fail.
       const now = await readClock(transaction, this.clock);
       if (Number(row.lease_expires_at) <= now) throw new LeaseLostError();
-      await transaction`UPDATE media_v1.jobs SET lease_expires_at=${now + leaseMs} WHERE id=${id}`;
+      await transaction
+        .updateTable('media_v1.jobs')
+        .set({ lease_expires_at: now + leaseMs })
+        .where('id', '=', id)
+        .execute();
     });
   }
 
@@ -375,10 +492,16 @@ export class PostgresJobRepository implements JobRepository {
       if (!job.plan || job.plan.length !== job.completedChunks)
         throw new MediaError('incomplete_job', 'Cannot complete a job with missing chunks');
       const record = makeProcessedMedia(job, result, now, media);
-      await transaction`INSERT INTO media_v1.processed_media
-        (id,owner_id,media_id,completed_at,data)
-        VALUES (${job.id},${job.ownerId},${record.mediaId},${record.completedAt},
-          ${transaction.json(JSON.parse(JSON.stringify(record)))})`;
+      await transaction
+        .insertInto('media_v1.processed_media')
+        .values({
+          id: job.id,
+          owner_id: job.ownerId,
+          media_id: record.mediaId,
+          completed_at: record.completedAt,
+          data: JSON.stringify(record),
+        })
+        .execute();
       Object.assign(job, {
         status: 'completed',
         stage: 'completed',
@@ -405,12 +528,15 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
-    return this.sql.begin(async (transaction) => {
-      const job = data(
-        await transaction<
-          JobRow[]
-        >`SELECT data FROM media_v1.jobs WHERE owner_id=${ownerId} AND id=${id} FOR UPDATE`,
-      );
+    return this.db.transaction().execute(async (transaction) => {
+      const row = await transaction
+        .selectFrom('media_v1.jobs')
+        .select('data')
+        .where('owner_id', '=', ownerId)
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      const job = row?.data;
       if (!job) throw new MediaError('not_found', 'Job not found');
       if (job.status !== 'failed')
         throw new MediaError('conflict', 'Only failed jobs can be retried');

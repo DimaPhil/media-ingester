@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
-import postgres from 'postgres';
 import { MediaSdk } from '@media-ingest/sdk';
 import {
+  createDatabase,
   PostgresJobRepository,
   PostgresDefaults,
   PostgresJobRetention,
@@ -24,11 +24,17 @@ import { createUploadStorage } from './upload-storage.js';
 import { jobEventLog, jobFailureLog, operationalErrorLog } from './logging.js';
 
 const config = loadConfig();
-const sql = postgres(config.DATABASE_URL, { max: 10 });
+const sql = createDatabase(config.DATABASE_URL, 10, (error) =>
+  console.error(operationalErrorLog('database_connection_failed', error)),
+);
 // Migrations are an explicit deployment step, never a side effect of a request or startup.
-await sql`SELECT id FROM media_v1.jobs LIMIT 0`;
-const [migration] = await sql<{ version: number | null }[]>`
-  SELECT max(version) AS version FROM media_v1.migrations`;
+await sql.selectFrom('media_v1.jobs').select('id').limit(0).execute();
+const migration = await sql
+  .selectFrom('media_v1.migrations')
+  .select('version')
+  .orderBy('version', 'desc')
+  .limit(1)
+  .executeTakeFirst();
 if ((migration?.version ?? 0) < LATEST_MIGRATION_VERSION)
   throw new Error(`Apply migrations through ${LATEST_MIGRATION_VERSION} before starting the API`);
 const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON;
@@ -180,7 +186,7 @@ async function stop() {
   await workers.catch(() => {});
   await maintenance.stop();
   await application.close();
-  await sql.end();
+  await sql.destroy();
   clearTimeout(deadline);
 }
 process.on('SIGTERM', () => void stop());

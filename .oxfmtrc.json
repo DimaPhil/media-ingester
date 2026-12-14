@@ -4,6 +4,7 @@
   "proseWrap": "never",
   "ignorePatterns": [
     "pnpm-lock.yaml",
+    "packages/adapters/src/database.generated.ts",
     "**/dist/**",
     "**/__snapshots__/**",
     "coverage/**",

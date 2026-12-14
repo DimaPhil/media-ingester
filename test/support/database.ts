@@ -1,4 +1,5 @@
-import type { Sql } from 'postgres';
+import { sql } from 'kysely';
+import type { Database } from '../../packages/adapters/src/database.js';
 
 /** Run before creating a SQL client: integration suites intentionally reset this schema. */
 export function requireDisposableDatabase(url: string): string {
@@ -25,9 +26,11 @@ export function testDatabaseUrl(): string | undefined {
   );
 }
 
-export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<void> {
+export async function verifyDisposableDatabase(database: Database, url: string): Promise<void> {
   const expected = decodeURIComponent(new URL(requireDisposableDatabase(url)).pathname.slice(1));
-  const [row] = await sql`SELECT current_database() AS name`;
+  const {
+    rows: [row],
+  } = await sql<{ name: string }>`SELECT current_database() AS name`.execute(database);
   if (row?.name !== expected)
     throw new Error('Connected database differs from the disposable test database');
 }
@@ -36,22 +39,15 @@ export async function verifyDisposableDatabase(sql: Sql, url: string): Promise<v
  * Serializes suites that share the test database: they migrate, truncate and count shared tables,
  * so running them in parallel workers races. Call first in beforeAll; await the result in afterAll.
  */
-export async function lockDatabase(sql: Sql): Promise<() => Promise<void>> {
-  const session = await sql.reserve();
+export async function lockDatabase(database: Database): Promise<() => Promise<void>> {
+  const session = await database.startTransaction().execute();
   try {
-    await session`SELECT pg_advisory_lock(7368223)`;
+    await sql`SELECT pg_advisory_xact_lock(7368223)`.execute(session);
   } catch (error) {
-    session.release();
+    await session.rollback().execute();
     throw error;
   }
-  let released = false;
   return async () => {
-    if (released) return;
-    released = true;
-    try {
-      await session`SELECT pg_advisory_unlock(7368223)`;
-    } finally {
-      session.release();
-    }
+    if (!session.isRolledBack) await session.rollback().execute();
   };
 }

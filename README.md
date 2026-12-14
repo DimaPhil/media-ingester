@@ -110,7 +110,9 @@ media history --input '{"limit":20,"before":"<last-result-id>"}'
 
 Migration 003 preserves existing successful outputs before enabling expiry. Historical results retain their original request and fingerprint but may lack filenames or inspection metadata. Stop older API/worker instances before applying this migration. Migration 004 only adds the result-reuse fingerprint index and can be applied while older instances run. Migration 005 adds the article frame table, changes no existing data and must be applied before 1.8.0 starts.
 
-**Migration 006:** Stop old API and worker processes before running `pnpm db:migrate`. It copies saved chunks into child rows, removes the embedded copies and obsolete request hashes, and adds document checks. Do not restart old binaries against this layout. See [transfer paths, recovery and database map](docs/transfers.md).
+**Migration 006:** Stop old API and worker processes before running `pnpm db:migrate`. It copies saved chunks into child rows, removes the embedded copies and obsolete request hashes, and adds document checks. Do not restart old binaries against this layout.
+
+After changing SQL migrations, run `pnpm db:generate` with the disposable `TEST_DATABASE_URL` below and commit `packages/adapters/src/database.generated.ts`. `pnpm check` runs `pnpm db:verify` against the migrated test schema. Builds use the committed Kysely types without connecting to Postgres.
 
 ## Verification
 

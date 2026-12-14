@@ -16,7 +16,6 @@
     "@media-ingest/sdk": "workspace:*",
     "@modelcontextprotocol/server": "2.4.0",
     "hono": "4.13.13",
-    "postgres": "^3.4.5",
     "zod": "^4.3.6"
   }
 }

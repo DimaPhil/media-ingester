@@ -17,6 +17,7 @@
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/adapters": {
+      "ignore": ["src/database.generated.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/client": {

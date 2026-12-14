@@ -1,28 +1,49 @@
-import type { Sql } from 'postgres';
-import type { JobSnapshot } from '@media-ingest/sdk';
+import { sql } from 'kysely';
+import type { Database } from './database.js';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
 /** Bounded expiry of terminal execution records. Durable results have no job foreign key. */
 export class PostgresJobRetention {
   constructor(
-    private readonly sql: Sql,
+    private readonly db: Database,
     private readonly uploads: Pick<PostgresUploadRetention, 'preserveExpiredInput'>,
   ) {}
 
   async drain(): Promise<number> {
-    return this.sql.begin(async (tx) => {
-      const rows = await tx<{ data: JobSnapshot }[]>`
-        SELECT j.data FROM media_v1.jobs j
-        WHERE j.expires_at <= clock_timestamp() AND j.status IN ('completed','failed')
-          AND (j.status='failed' OR EXISTS (
-            -- A job completed from a retained result is archived as that result.
-            SELECT 1 FROM media_v1.processed_media p
-            WHERE p.id=COALESCE((j.data->>'cachedFrom')::uuid, j.id) AND p.owner_id=j.owner_id
-          ))
-        ORDER BY j.expires_at,j.id LIMIT 100 FOR UPDATE OF j SKIP LOCKED`;
+    return this.db.transaction().execute(async (tx) => {
+      const rows = await tx
+        .selectFrom('media_v1.jobs as j')
+        .select('j.data')
+        .where('j.expires_at', '<=', sql<Date>`clock_timestamp()`)
+        .where('j.status', 'in', ['completed', 'failed'])
+        .where(({ eb, or, exists, selectFrom, ref }) =>
+          or([
+            eb('j.status', '=', 'failed'),
+            exists(
+              selectFrom('media_v1.processed_media as p')
+                .select('p.id')
+                .where(
+                  'p.id',
+                  '=',
+                  sql<string>`coalesce((${ref('j.data')}->>'cachedFrom')::uuid, ${ref('j.id')})`,
+                )
+                .whereRef('p.owner_id', '=', 'j.owner_id'),
+            ),
+          ]),
+        )
+        .orderBy('j.expires_at')
+        .orderBy('j.id')
+        .limit(100)
+        .forUpdate('j')
+        .skipLocked()
+        .execute();
       for (const { data: job } of rows) {
         if (job.status === 'failed') await this.uploads.preserveExpiredInput(tx, job);
-        await tx`DELETE FROM media_v1.jobs WHERE id=${job.id} AND owner_id=${job.ownerId}`;
+        await tx
+          .deleteFrom('media_v1.jobs')
+          .where('id', '=', job.id)
+          .where('owner_id', '=', job.ownerId)
+          .execute();
       }
       return rows.length;
     });

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { serve } from '@hono/node-server';
-import postgres from 'postgres';
+import { sql } from 'kysely';
+import { createDatabase } from '../../packages/adapters/src/database.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApplication, contractHash } from '../../apps/api/src/application.js';
 import {
@@ -36,7 +37,7 @@ if (!databaseUrl) {
   );
 }
 requireDisposableDatabase(databaseUrl);
-const sql = postgres(databaseUrl, { max: 5, onnotice: () => {} });
+const database = createDatabase(databaseUrl, 5);
 const token = 'e2e-private-owner-token-with-more-than-32-characters';
 const run = promisify(execFile);
 const cliPath = resolve('packages/cli/dist/index.js');
@@ -152,7 +153,7 @@ const article: ArticleAdapter = {
 };
 function newSdk() {
   return new MediaSdk({
-    repository: new PostgresJobRepository(sql, undefined, storage.retention),
+    repository: new PostgresJobRepository(database, undefined, storage.retention),
     sources,
     media,
     provider,
@@ -211,13 +212,13 @@ function rpc(
 
 let unlock: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-  await verifyDisposableDatabase(sql, databaseUrl!);
-  unlock = await lockDatabase(sql);
+  await verifyDisposableDatabase(database, databaseUrl!);
+  unlock = await lockDatabase(database);
   await readFile(cliPath); // Fail early if the build step was omitted.
   directory = await mkdtemp(join(tmpdir(), 'media-e2e-'));
-  storage = createUploadStorage(sql, join(directory, 'storage'));
-  frames = new PostgresFrameStore(sql, join(directory, 'storage'));
-  await applyMigrations(sql);
+  storage = createUploadStorage(database, join(directory, 'storage'));
+  frames = new PostgresFrameStore(database, join(directory, 'storage'));
+  await applyMigrations(database);
   await new Promise<void>((done) => {
     server = serve(
       { fetch: (request) => application.app.fetch(request), hostname: '127.0.0.1', port: 0 },
@@ -230,7 +231,7 @@ beforeAll(async () => {
           media,
           publicUrl: baseUrl,
           ownerToken: token,
-          authStore: new PostgresAuthStore(sql),
+          authStore: new PostgresAuthStore(database),
           files: storage.files,
           frames,
         });
@@ -241,7 +242,9 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`;
+  await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media, media_v1.article_frames`.execute(
+    database,
+  );
   processed.length = 0;
   articleCalls.transcribe = articleCalls.write = 0;
   failSecondChunk = false;
@@ -254,7 +257,7 @@ afterAll(async () => {
       server.close((error) => (error ? reject(error) : done())),
     );
   await unlock?.();
-  await sql.end();
+  await database.destroy();
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
@@ -289,8 +292,12 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(result.result?.segments.map((segment) => segment.startMs)).toEqual([0, 1000]);
     const listed = (await cliJson(['list'])) as { items: JobView[] };
     expect(listed.items.map((item) => item.id)).toEqual([queued.id]);
-    const durable = await sql<{ chunk_index: number }[]>`
-      SELECT chunk_index FROM media_v1.job_chunks WHERE job_id=${queued.id} ORDER BY chunk_index`;
+    const durable = await database
+      .selectFrom('media_v1.job_chunks')
+      .select('chunk_index')
+      .where('job_id', '=', queued.id)
+      .orderBy('chunk_index')
+      .execute();
     expect(durable.map((row) => row.chunk_index)).toEqual([0, 1]);
     const archive = (await cliJson(['result', queued.id])) as {
       mediaId: string;
@@ -299,7 +306,7 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(archive.result.text).toBe('chunk 0 chunk 1');
     expect(archive.mediaId).toBeTruthy();
     // Result reads remain available after the separate execution row has been removed.
-    await sql`DELETE FROM media_v1.jobs WHERE id=${queued.id}`;
+    await database.deleteFrom('media_v1.jobs').where('id', '=', queued.id).execute();
     expect(((await cliJson(['result', queued.id])) as typeof archive).result.text).toBe(
       'chunk 0 chunk 1',
     );
@@ -368,7 +375,9 @@ describe('real HTTP, CLI and durable worker', () => {
       cachedFrom: queued.id,
     });
     expect(articleCalls).toEqual({ transcribe: 1, write: 1 });
-    await sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - interval '40 days'`;
+    await sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - interval '40 days'`.execute(
+      database,
+    );
     expect(await frames.sweep()).toBe(0);
     const history = (await cliJson(['history'])) as { items: { id: string; preview: string }[] };
     expect(history.items).toHaveLength(1);
@@ -486,7 +495,9 @@ describe('real HTTP, CLI and durable worker', () => {
     const jobs = await Promise.all([cliJson(args), cliJson(args)]);
     expect(jobSchema.parse(jobs[0]).id).toBe(jobSchema.parse(jobs[1]).id);
     await expect(cli([...args, '--model', 'different-model'])).rejects.toMatchObject({ code: 1 });
-    expect((await new PostgresJobRepository(sql).list('owner', { limit: 100 })).length).toBe(1);
+    expect((await new PostgresJobRepository(database).list('owner', { limit: 100 })).length).toBe(
+      1,
+    );
   });
 
   it('rejects unauthenticated, cross-origin, local filesystem and stale-contract requests', async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
-import postgres from 'postgres';
+import { sql } from 'kysely';
+import { createDatabase } from '../src/database.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { JobResult, MediaRequest } from '@media-ingest/contracts';
 import {
@@ -95,24 +96,26 @@ interface DiffPair {
 }
 
 describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobRepository', () => {
-  const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 4 });
+  const database = createDatabase(url ?? 'postgres://localhost/media_ingest_test', 4);
   let verified = false;
   let unlock: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
-    await verifyDisposableDatabase(sql, url!);
+    await verifyDisposableDatabase(database, url!);
     verified = true;
-    unlock = await lockDatabase(sql);
-    await applyMigrations(sql);
+    unlock = await lockDatabase(database);
+    await applyMigrations(database);
   }, 600_000);
 
   afterAll(async () => {
-    if (!verified) return sql.end();
+    if (!verified) return database.destroy();
     try {
-      await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`;
+      await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`.execute(
+        database,
+      );
     } finally {
       await unlock?.();
-      await sql.end();
+      await database.destroy();
     }
   });
 
@@ -193,7 +196,9 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
 
     await fc.assert(
       fc.asyncProperty(fc.array(stepArb, { minLength: 5, maxLength: 25 }), async (steps) => {
-        await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`;
+        await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.processed_media`.execute(
+          database,
+        );
         const state: DiffState = {
           now: 50_000,
           ownerPrefix: `diff-${randomUUID().slice(0, 8)}`,
@@ -204,7 +209,7 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
         };
         const pair: DiffPair = {
           mem: new MemoryJobRepository(),
-          pg: new PostgresJobRepository(sql, () => state.now),
+          pg: new PostgresJobRepository(database, () => state.now),
         };
         const runBoth = async <T>(
           action: (repo: JobRepository, tokenPick: 'mem' | 'pg') => Promise<T>,

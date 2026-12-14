@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import postgres from 'postgres';
+import { sql } from 'kysely';
+import { createDatabase } from '../src/database.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresFrameStore } from '../src/frame-store.js';
 import { applyMigrations } from '../src/postgres.js';
@@ -14,7 +15,7 @@ import {
 
 const url = testDatabaseUrl();
 describe.skipIf(!url)('article frame store', () => {
-  const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 4 });
+  const database = createDatabase(url ?? 'postgres://localhost/media_ingest_test', 4);
   const owner = `frames-${randomUUID()}`;
   const other = `frames-${randomUUID()}`;
   const bytes = Buffer.from('RIFF....WEBP frame bytes');
@@ -29,26 +30,32 @@ describe.skipIf(!url)('article frame store', () => {
     );
   const age = (jobId: string, days: number) =>
     sql`UPDATE media_v1.article_frames SET created_at = clock_timestamp() - make_interval(days => ${days})
-      WHERE owner_id=${owner} AND job_id=${jobId}`;
+      WHERE owner_id=${owner} AND job_id=${jobId}`.execute(database);
   let unlock: (() => Promise<void>) | undefined;
   beforeAll(async () => {
-    await verifyDisposableDatabase(sql, url!);
+    await verifyDisposableDatabase(database, url!);
     verified = true;
-    unlock = await lockDatabase(sql);
-    await applyMigrations(sql);
+    unlock = await lockDatabase(database);
+    await applyMigrations(database);
     root = await mkdtemp(join(tmpdir(), 'media-frames-'));
-    store = new PostgresFrameStore(sql, root);
+    store = new PostgresFrameStore(database, root);
   }, 600_000);
   afterAll(async () => {
     try {
       if (verified) {
-        await sql`DELETE FROM media_v1.article_frames WHERE owner_id IN (${owner}, ${other})`;
-        await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
-        await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
+        await database
+          .deleteFrom('media_v1.article_frames')
+          .where('owner_id', 'in', [owner, other])
+          .execute();
+        await database
+          .deleteFrom('media_v1.processed_media')
+          .where('owner_id', '=', owner)
+          .execute();
+        await database.deleteFrom('media_v1.jobs').where('owner_id', '=', owner).execute();
       }
     } finally {
       await unlock?.();
-      await sql.end();
+      await database.destroy();
       if (root) await rm(root, { recursive: true, force: true });
     }
   });
@@ -67,13 +74,15 @@ describe.skipIf(!url)('article frame store', () => {
     await expect(store.put(owner, job, new Uint8Array())).rejects.toMatchObject({
       code: 'invalid_media',
     });
-    const [row] = await sql`SELECT count(*)::int AS rows FROM media_v1.article_frames
-      WHERE owner_id=${owner} AND id=${id}`;
+    const {
+      rows: [row],
+    } = await sql<{ rows: number }>`SELECT count(*)::int AS rows FROM media_v1.article_frames
+      WHERE owner_id=${owner} AND id=${id}`.execute(database);
     expect(row!.rows).toBe(1);
     // A record without its file reads as missing instead of failing.
     await rm(join(root, 'frames', owner), { recursive: true });
     expect(await store.read(owner, id)).toBeNull();
-    await sql`DELETE FROM media_v1.article_frames WHERE owner_id=${owner}`;
+    await database.deleteFrom('media_v1.article_frames').where('owner_id', '=', owner).execute();
   });
 
   it('sweeps only old frames whose job left no result and is not still active', async () => {
@@ -93,14 +102,18 @@ describe.skipIf(!url)('article frame store', () => {
     // The same picture also belongs to the retained job, so its file must survive the orphan.
     await store.put(owner, retained, frame('orphan'));
     await sql`INSERT INTO media_v1.processed_media (id, owner_id, media_id, completed_at, data)
-      VALUES (${retained}, ${owner}, 'media', clock_timestamp(), '{"result":{}}'::jsonb)`;
+      VALUES (${retained}, ${owner}, 'media', clock_timestamp(), '{"result":{}}'::jsonb)`.execute(
+      database,
+    );
     await sql`INSERT INTO media_v1.jobs (id, owner_id, status, created_at, data)
-      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), '{"request":{}}'::jsonb)`;
+      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), '{"request":{}}'::jsonb)`.execute(
+      database,
+    );
     for (const job of [retained, active, orphan]) await age(job, 31);
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.orphan)).toBe(true);
     expect(await store.read(owner, ids.orphan)).not.toBeNull();
-    await sql`DELETE FROM media_v1.jobs WHERE id=${active}`;
+    await database.deleteFrom('media_v1.jobs').where('id', '=', active).execute();
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.active)).toBe(false);
     expect(await store.read(owner, ids.active)).toBeNull();

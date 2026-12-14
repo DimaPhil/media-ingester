@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import postgres from 'postgres';
+import { sql } from 'kysely';
+import { createDatabase } from '../src/database.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JobRecord, Lease } from '@media-ingest/sdk';
 import { LeaseLostError } from '@media-ingest/sdk';
@@ -24,8 +25,8 @@ import {
 
 const url = testDatabaseUrl();
 describe.skipIf(!url)('PostgreSQL persistence integration', () => {
-  const sql = postgres(url ?? 'postgres://localhost/media_ingest_test', { max: 8 });
-  const repository = new PostgresJobRepository(sql);
+  const database = createDatabase(url ?? 'postgres://localhost/media_ingest_test', 8);
+  const repository = new PostgresJobRepository(database);
   const prefix = `test-${randomUUID()}`;
   const owners: string[] = [];
   let verified = false;
@@ -59,41 +60,52 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
   }
   let unlock: (() => Promise<void>) | undefined;
   it('shares a single set of defaults between service instances', async () => {
-    const store = new PostgresDefaults(sql);
-    await sql`DELETE FROM media_v1.processing_defaults`;
+    const store = new PostgresDefaults(database);
+    await database.deleteFrom('media_v1.processing_defaults').execute();
     try {
       const initial = await store.read();
       expect(initial.transcription).toBe('local');
       await store.save({ ...initial, transcription: 'codex' });
-      expect((await new PostgresDefaults(sql).read()).transcription).toBe('codex');
+      expect((await new PostgresDefaults(database).read()).transcription).toBe('codex');
       await store.save(initial);
       expect(await store.read()).toEqual(initial);
     } finally {
-      await sql`DELETE FROM media_v1.processing_defaults`;
+      await database.deleteFrom('media_v1.processing_defaults').execute();
     }
   });
   beforeAll(async () => {
-    await verifyDisposableDatabase(sql, url!);
+    await verifyDisposableDatabase(database, url!);
     verified = true;
-    unlock = await lockDatabase(sql);
+    unlock = await lockDatabase(database);
     // TEST_DATABASE_URL must point to a disposable database. Queue-wide claims require isolation.
-    await Promise.all([applyMigrations(sql), applyMigrations(sql)]);
-    await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`;
+    await Promise.all([applyMigrations(database), applyMigrations(database)]);
+    await sql`TRUNCATE media_v1.jobs, media_v1.job_chunks, media_v1.auth_entries, media_v1.upload_retention, media_v1.processed_media`.execute(
+      database,
+    );
     workRoot = await mkdtemp(join(tmpdir(), 'media-retention-'));
   }, 600_000);
   afterAll(async () => {
-    if (!verified) return sql.end();
+    if (!verified) return database.destroy();
     try {
       for (const owner of owners) {
-        await sql`DELETE FROM media_v1.jobs WHERE owner_id=${owner}`;
-        await sql`DELETE FROM media_v1.processed_media WHERE owner_id=${owner}`;
+        await database.deleteFrom('media_v1.jobs').where('owner_id', '=', owner).execute();
+        await database
+          .deleteFrom('media_v1.processed_media')
+          .where('owner_id', '=', owner)
+          .execute();
       }
-      await sql`DELETE FROM media_v1.auth_entries WHERE key LIKE ${prefix + '%'}`;
-      await sql`DELETE FROM media_v1.upload_retention WHERE owner_id LIKE ${prefix + '%'}`;
+      await database
+        .deleteFrom('media_v1.auth_entries')
+        .where('key', 'like', prefix + '%')
+        .execute();
+      await database
+        .deleteFrom('media_v1.upload_retention')
+        .where('owner_id', 'like', prefix + '%')
+        .execute();
     } finally {
       if (workRoot) await rm(workRoot, { recursive: true, force: true });
       await unlock?.();
-      await sql.end();
+      await database.destroy();
     }
   });
 
@@ -126,7 +138,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     expect(await repository.list(first.ownerId, { limit: 20, status: 'completed' })).toHaveLength(
       0,
     );
-    await sql`DELETE FROM media_v1.jobs WHERE owner_id=${first.ownerId}`;
+    await database.deleteFrom('media_v1.jobs').where('owner_id', '=', first.ownerId).execute();
   });
 
   it('backfills old completed outputs before enabling terminal expiry', async () => {
@@ -141,8 +153,8 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       detectedLanguage: 'en',
     };
     await repository.enqueue(legacy);
-    await sql`DROP TABLE media_v1.job_chunks`;
-    await sql`ALTER TABLE media_v1.jobs DROP CONSTRAINT job_document`;
+    await sql`DROP TABLE media_v1.job_chunks`.execute(database);
+    await sql`ALTER TABLE media_v1.jobs DROP CONSTRAINT job_document`.execute(database);
     const completed = {
       ...legacy,
       requestHash: 'old',
@@ -151,38 +163,54 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       result,
       sourceFingerprint: 'legacy-content',
     };
-    await sql`UPDATE media_v1.jobs SET status='completed',data=${sql.json(completed)}
-      WHERE id=${legacy.id}`;
+    await sql`UPDATE media_v1.jobs SET status='completed',data=${JSON.stringify(completed)}
+      WHERE id=${legacy.id}`.execute(database);
     // Exercise the real upgrade from migration 002 in this verified disposable database.
-    await sql`DROP TABLE media_v1.processed_media`;
-    await sql`ALTER TABLE media_v1.jobs DROP COLUMN expires_at`;
-    await sql`DELETE FROM media_v1.migrations WHERE version IN (3,4,6)`;
-    await applyMigrations(sql);
+    await sql`DROP TABLE media_v1.processed_media`.execute(database);
+    await sql`ALTER TABLE media_v1.jobs DROP COLUMN expires_at`.execute(database);
+    await database.deleteFrom('media_v1.migrations').where('version', 'in', [3, 4, 6]).execute();
+    await applyMigrations(database);
     expect(
-      await sql`SELECT output_text FROM media_v1.job_chunks WHERE job_id=${legacy.id}`,
+      await database
+        .selectFrom('media_v1.job_chunks')
+        .select('output_text')
+        .where('job_id', '=', legacy.id)
+        .execute(),
     ).toMatchObject([{ output_text: result.text }]);
-    expect(await sql`SELECT id FROM media_v1.jobs WHERE data ? 'requestHash'`).toHaveLength(0);
+    expect(
+      await database
+        .selectFrom('media_v1.jobs')
+        .select('id')
+        .where(sql<boolean>`data ? 'requestHash'`)
+        .execute(),
+    ).toHaveLength(0);
     expect(await repository.getResult(legacy.ownerId, legacy.id)).toMatchObject({
       mediaId: 'legacy-content',
       media: null,
       result,
     });
-    const [row] = await sql<{ expired: boolean }[]>`SELECT expires_at < now() AS expired
-      FROM media_v1.jobs WHERE id=${legacy.id}`;
+    const {
+      rows: [row],
+    } = await sql<{ expired: boolean }>`SELECT expires_at < now() AS expired
+      FROM media_v1.jobs WHERE id=${legacy.id}`.execute(database);
     expect(row?.expired).toBe(true);
-    await sql`DELETE FROM media_v1.jobs WHERE id=${legacy.id}`;
+    await database.deleteFrom('media_v1.jobs').where('id', '=', legacy.id).execute();
     expect(
-      await sql`SELECT job_id FROM media_v1.job_chunks WHERE job_id=${legacy.id}`,
+      await database
+        .selectFrom('media_v1.job_chunks')
+        .select('job_id')
+        .where('job_id', '=', legacy.id)
+        .execute(),
     ).toHaveLength(0);
     expect(await repository.getResult(legacy.ownerId, legacy.id)).not.toBeNull();
   });
 
   it('expires only terminal execution records and preserves results and failed inputs', async () => {
     const files = new NodeFiles({ workRoot });
-    const uploads = new PostgresUploadRetention(sql, files);
+    const uploads = new PostgresUploadRetention(database, files);
     const coordinatedFiles = new NodeFiles({ workRoot, uploadLifecycle: uploads });
-    const jobs = new PostgresJobRepository(sql, undefined, uploads);
-    const retention = new PostgresJobRetention(sql, uploads);
+    const jobs = new PostgresJobRepository(database, undefined, uploads);
+    const retention = new PostgresJobRetention(database, uploads);
     const original = job();
     const upload = await coordinatedFiles.upload(
       original.ownerId,
@@ -234,7 +262,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     expect(runningLease.job.id).toBe(running.id);
     const queued = await jobs.enqueue(job());
     await sql`UPDATE media_v1.jobs SET expires_at=clock_timestamp()-interval '1 second'
-      WHERE id IN (${original.id},${failed.id},${running.id},${queued.id})`;
+      WHERE id IN (${original.id},${failed.id},${running.id},${queued.id})`.execute(database);
     const counts = await Promise.all([retention.drain(), retention.drain()]);
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(2);
     expect(await jobs.get(original.ownerId, original.id)).toBeNull();
@@ -252,7 +280,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     expect(
       await coordinatedFiles.uploadMetadata(original.ownerId, upload.source.uri),
     ).toBeDefined();
-    await sql`DELETE FROM media_v1.jobs WHERE id IN (${running.id},${queued.id})`;
+    await database.deleteFrom('media_v1.jobs').where('id', 'in', [running.id, queued.id]).execute();
   });
 
   it('paginates durable history by owner and media ID without returning full outputs', async () => {
@@ -309,10 +337,12 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     expect(
       (await repository.history(first.ownerId, { limit: 20, mediaId: 'absent' })).items,
     ).toEqual([]);
-    await sql`UPDATE media_v1.jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=${first.id}`;
-    await sql`DELETE FROM media_v1.processed_media WHERE id=${first.id}`;
-    const uploads = new PostgresUploadRetention(sql, new NodeFiles({ workRoot }));
-    await new PostgresJobRetention(sql, uploads).drain();
+    await sql`UPDATE media_v1.jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=${first.id}`.execute(
+      database,
+    );
+    await database.deleteFrom('media_v1.processed_media').where('id', '=', first.id).execute();
+    const uploads = new PostgresUploadRetention(database, new NodeFiles({ workRoot }));
+    await new PostgresJobRetention(database, uploads).drain();
     expect(await repository.get(first.ownerId, first.id)).not.toBeNull();
   });
 
@@ -369,7 +399,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     );
 
     let now = 1000;
-    const workers = new PostgresJobRepository(sql, () => now);
+    const workers = new PostgresJobRepository(database, () => now);
     const reuse = { ...job(), ownerId: owner.ownerId };
     await workers.enqueue(reuse);
     const stale = (await workers.claim(now, 100))!;
@@ -399,7 +429,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
   it('claims once and fences an expired worker after another worker reclaims', async () => {
     let now = 1000;
-    const workers = new PostgresJobRepository(sql, () => now);
+    const workers = new PostgresJobRepository(database, () => now);
     const pending = await repository.enqueue(job());
     const claims = await Promise.all([workers.claim(now, 100), workers.claim(now, 100)]);
     const lease = claims.find((value) => value !== null)!;
@@ -436,14 +466,17 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     'rejects a %s delayed past expiry by a row lock',
     async (action) => {
       let now = 4000;
-      const workers = new PostgresJobRepository(sql, () => now);
+      const workers = new PostgresJobRepository(database, () => now);
       const pending = await workers.enqueue(job());
       const lease = (await workers.claim(now, 100))!;
       let outcome: Promise<void | Error>;
-      await sql.begin(async (blocker) => {
-        const [row] = await blocker<
-          { pid: number }[]
-        >`SELECT pg_backend_pid() AS pid FROM media_v1.jobs WHERE id=${pending.id} FOR UPDATE`;
+      await database.transaction().execute(async (blocker) => {
+        const row = await blocker
+          .selectFrom('media_v1.jobs')
+          .select(sql<number>`pg_backend_pid()`.as('pid'))
+          .where('id', '=', pending.id)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
         const request =
           action === 'heartbeat'
             ? workers.heartbeat(pending.id, lease.token, now, 100)
@@ -456,9 +489,11 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
               );
         outcome = request.catch((error: Error) => error);
         await vi.waitFor(async () => {
-          const [state] = await sql<{ blocked: boolean }[]>`SELECT EXISTS(
-          SELECT FROM pg_stat_activity WHERE ${row!.pid} = ANY(pg_blocking_pids(pid))
-        ) AS blocked`;
+          const {
+            rows: [state],
+          } = await sql<{ blocked: boolean }>`SELECT EXISTS(
+          SELECT FROM pg_stat_activity WHERE ${row.pid} = ANY(pg_blocking_pids(pid))
+        ) AS blocked`.execute(database);
           expect(state!.blocked).toBe(true);
         });
         // The request already reached PostgreSQL. Advance past its lease before COMMIT releases the lock.
@@ -467,8 +502,10 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       expect(await outcome!).toBeInstanceOf(LeaseLostError);
       const expired = await workers.get(pending.ownerId, pending.id);
       expect(expired?.leaseExpiresAt).toBe(4100);
-      const [stored] = await sql<{ plan: unknown }[]>`
-        SELECT data->'plan' AS plan FROM media_v1.jobs WHERE id=${pending.id}`;
+      const {
+        rows: [stored],
+      } = await sql<{ plan: unknown }>`
+        SELECT data->'plan' AS plan FROM media_v1.jobs WHERE id=${pending.id}`.execute(database);
       expect(stored!.plan).toBeNull();
       const fresh = (await workers.claim(now, 100))!;
       expect(fresh.token).not.toBe(lease.token);
@@ -483,7 +520,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
   it('reports a live lease only for the running attempt, judged by the repository clock', async () => {
     let now = 30_000;
-    const workers = new PostgresJobRepository(sql, () => now);
+    const workers = new PostgresJobRepository(database, () => now);
     const pending = await workers.enqueue(job());
     expect(await workers.holdsLease(pending.ownerId, pending.id, 1)).toBe(false);
     const lease = (await workers.claim(now, 100))!;
@@ -504,20 +541,26 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
   });
 
   it('reports the latest applied migration version', async () => {
-    const [row] = await sql<{ version: number }[]>`SELECT max(version) AS version
-      FROM media_v1.migrations`;
+    const {
+      rows: [row],
+    } = await sql<{ version: number }>`SELECT max(version) AS version
+      FROM media_v1.migrations`.execute(database);
     expect(row!.version).toBe(LATEST_MIGRATION_VERSION);
   });
 
   it('renews leases in the column only and reads jobs without worker-only fields', async () => {
     let now = 10_000;
-    const workers = new PostgresJobRepository(sql, () => now);
+    const workers = new PostgresJobRepository(database, () => now);
     const pending = await workers.enqueue(job());
     const lease = (await workers.claim(now, 100))!;
     expect(lease.job.id).toBe(pending.id);
     const stored = async () => {
-      const [row] = await sql<{ data: JobRecord; lease: string }[]>`
-        SELECT data, lease_expires_at AS lease FROM media_v1.jobs WHERE id=${pending.id}`;
+      const {
+        rows: [row],
+      } = await sql<{ data: JobRecord; lease: string }>`
+        SELECT data, lease_expires_at AS lease FROM media_v1.jobs WHERE id=${pending.id}`.execute(
+        database,
+      );
       return { data: row!.data, lease: Number(row!.lease) };
     };
     const before = await stored();
@@ -565,7 +608,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
   it('counts interrupted attempts until progress is saved or the job is retried', async () => {
     let now = 20_000;
-    const workers = new PostgresJobRepository(sql, () => now);
+    const workers = new PostgresJobRepository(database, () => now);
     const pending = await workers.enqueue(job());
     const first = (await workers.claim(now, 100))!;
     expect(first.job.interruptedAttempts).toBeUndefined();
@@ -600,7 +643,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
   });
 
   it('expires a job completed from a retained result once that result is archived', async () => {
-    const retention = new PostgresJobRetention(sql, {
+    const retention = new PostgresJobRetention(database, {
       preserveExpiredInput: async () => {},
     });
     const original = job();
@@ -628,9 +671,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     const cacheLease = (await repository.claim(0, 60_000))!;
     expect(cacheLease.job.id).toBe(cached.id);
     await repository.completeFromCache(cached.id, cacheLease.token, archived!, 0);
-    await sql`DELETE FROM media_v1.jobs WHERE id=${original.id}`;
+    await database.deleteFrom('media_v1.jobs').where('id', '=', original.id).execute();
     await sql`UPDATE media_v1.jobs SET expires_at=clock_timestamp()-interval '1 second'
-      WHERE id=${cached.id}`;
+      WHERE id=${cached.id}`.execute(database);
     expect(await retention.drain()).toBe(1);
     expect(await repository.get(cached.ownerId, cached.id)).toBeNull();
     expect(await repository.getResult(original.ownerId, original.id)).not.toBeNull();
@@ -717,13 +760,13 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
     async function fixture() {
       const disk = new NodeFiles({ workRoot });
-      const retention = new PostgresUploadRetention(sql, disk);
+      const retention = new PostgresUploadRetention(database, disk);
       const files = new NodeFiles({ workRoot, uploadLifecycle: retention });
       const first = job('initial');
       const { source } = await files.upload(first.ownerId, 'clip.mp3', encoded);
       first.request.source = source;
       let now = 1000;
-      const jobs = new PostgresJobRepository(sql, () => now, retention);
+      const jobs = new PostgresJobRepository(database, () => now, retention);
       const path = (await disk.uploadMetadata(first.ownerId, source.uri)).path;
       const claim = async () => {
         const lease = await jobs.claim(now, 100);
@@ -785,7 +828,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
       await jobs.retry(first.ownerId, next.id, 1101);
       await complete(await claim());
-      const restarted = new PostgresUploadRetention(sql, disk);
+      const restarted = new PostgresUploadRetention(database, disk);
       await Promise.all([retention.drain(), restarted.drain()]);
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
       expect((await jobs.get(first.ownerId, first.id))?.result).toEqual(result);
@@ -854,7 +897,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
         await gate;
         await disk.removeUpload(ownerId, id);
       });
-      const janitor = new PostgresUploadRetention(sql, {
+      const janitor = new PostgresUploadRetention(database, {
         uploadMetadata: disk.uploadMetadata.bind(disk),
         removeUpload,
       });
@@ -866,12 +909,14 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
         submission = jobs.enqueue(next).catch((error: Error) => error);
         await vi.waitFor(async () => {
           // Observe the wait for this exact two-key upload lock on another connection.
-          const [row] = await sql<{ waiting: boolean }[]>`SELECT EXISTS (
+          const {
+            rows: [row],
+          } = await sql<{ waiting: boolean }>`SELECT EXISTS (
             SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
             AND classid = hashtext(${first.ownerId})::oid
             AND objid = hashtext(${first.request.source.uri})::oid AND objsubid = 2
-          ) AS waiting`;
+          ) AS waiting`.execute(database);
           expect(row!.waiting).toBe(true);
         });
         expect(await readFile(path, 'utf8')).toBe('original bytes');
@@ -889,7 +934,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       const { disk, first, jobs, path, claim, complete } = await fixture();
       await jobs.enqueue(first);
       await complete(await claim());
-      const broken = new PostgresUploadRetention(sql, {
+      const broken = new PostgresUploadRetention(database, {
         uploadMetadata: disk.uploadMetadata.bind(disk),
         removeUpload: async () => {
           throw new Error('Volume unavailable');
@@ -898,8 +943,10 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       await expect(broken.drain()).rejects.toThrow();
       expect((await jobs.get(first.ownerId, first.id))?.result).toEqual(result);
       expect(await readFile(path, 'utf8')).toBe('original bytes');
-      await sql`UPDATE media_v1.upload_retention SET next_attempt_at = now() WHERE owner_id = ${first.ownerId}`;
-      const restarted = new PostgresUploadRetention(sql, disk);
+      await sql`UPDATE media_v1.upload_retention SET next_attempt_at = now() WHERE owner_id = ${first.ownerId}`.execute(
+        database,
+      );
+      const restarted = new PostgresUploadRetention(database, disk);
       expect(await restarted.drain()).toBe(1);
       expect(await restarted.drain()).toBe(0);
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -908,7 +955,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
 
   it('consumes OAuth codes exactly once and enforces expiry', async () => {
     let now = 100;
-    const auth = new PostgresAuthStore(sql, () => now);
+    const auth = new PostgresAuthStore(database, () => now);
     const key = `${prefix}-code`;
     await auth.put(key, { clientId: 'a' }, 200);
     expect(await auth.get(key)).toEqual({ clientId: 'a' });

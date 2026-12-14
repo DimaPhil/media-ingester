@@ -1,3 +1,4 @@
+export * from './database.js';
 export * from './postgres.js';
 export * from './defaults.js';
 export * from './files.js';
