@@ -50,7 +50,7 @@ import {
 import type { Database, DatabaseTransaction } from './database.js';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
-export { applyMigrations, carryOverFromV2, LATEST_MIGRATION_VERSION } from './migrations.js';
+export { applyMigrations, LATEST_MIGRATION_VERSION } from './migrations.js';
 export { PostgresAuthStore } from './postgres-auth-store.js';
 
 type Header = Omit<JobRecord, 'chunks'>;

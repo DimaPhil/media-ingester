@@ -27,26 +27,3 @@ export async function applyMigrations(database: Database): Promise<void> {
     }
   });
 }
-
-/**
- * Copies unexpired auth entries and the processing defaults from a media_v2 installation into a
- * migrated media_v3 schema. Repeatable; media_v2 is only read.
- */
-export async function carryOverFromV2(database: Database): Promise<void> {
-  await database.transaction().execute(async (transaction) => {
-    await LOCK.execute(transaction);
-    const {
-      rows: [found],
-    } = await sql<{
-      source: boolean;
-    }>`SELECT to_regclass('media_v2.auth_entries') IS NOT NULL AND to_regclass('media_v2.processing_defaults') IS NOT NULL AS source`.execute(
-      transaction,
-    );
-    if (!found?.source) throw new Error('No media_v2 installation to carry over');
-    const migration = await readFile(
-      new URL('../migrations/carry-over-from-v2.sql', import.meta.url),
-      'utf8',
-    );
-    await sql.raw(migration).execute(transaction);
-  });
-}

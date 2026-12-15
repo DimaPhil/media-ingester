@@ -17,7 +17,7 @@ Read the [decision records](docs/adr/README.md) for the tradeoffs. Operator and 
 
 ## Run
 
-Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe 7 or newer (with libwebp for article frames; on macOS Homebrew's `ffmpeg` lacks it, install `ffmpeg-full`) and yt-dlp. Docker includes the media tools and the local speech model; for a host run, `scripts/fetch-asr-model.sh <dir>` downloads the model and `MEDIA_ASR_MODEL_DIR=<dir>` enables it. Existing installation? Follow [offline cutover and rollback](#offline-cutover-and-rollback) before starting v2.
+Requires Node 22+, pnpm 10.6.1, PostgreSQL (Neon works), ffmpeg/ffprobe 7 or newer (with libwebp for article frames; on macOS Homebrew's `ffmpeg` lacks it, install `ffmpeg-full`) and yt-dlp. Docker includes the media tools and the local speech model; for a host run, `scripts/fetch-asr-model.sh <dir>` downloads the model and `MEDIA_ASR_MODEL_DIR=<dir>` enables it. Upgrading an installation? Follow [upgrade and rollback](#upgrade-and-rollback).
 
 ```sh
 pnpm install
@@ -137,16 +137,15 @@ media result <original-job-id>
 media history --input '{"limit":20,"before":"<last-result-id>"}'
 ```
 
-## Offline cutover and rollback
+## Upgrade and rollback
 
-Version 3 stores data in the `media_v3` schema and the `v3` directory of the work root. The HTTP API, clients, OAuth registrations, processing defaults and subscription logins carry over; job, result and evidence history does not, so old job and result IDs stop resolving. See [Ubuntu deployment](docs/ubuntu-deployment.md#start-the-service) for Compose specifics.
+Schema changes ship as explicit migrations: the API refuses to start on a missing or older `media_v3` schema and never migrates on startup. `test/e2e/migrate.test.ts` covers the refusal and a repeatable migration. See [Ubuntu deployment](docs/ubuntu-deployment.md#start-the-service) for Compose specifics.
 
-1. Rehearse on a disposable database first; `test/e2e/cutover.test.ts` covers startup refusal on a missing or incomplete `media_v3`, repeatable migration and carry-over, and an unchanged `media_v2`.
-2. Pause producers and let accepted jobs finish; unfinished jobs are not carried over. Stop the API and snapshot the database and volume together. Keep the previous image for rollback.
-3. Run `node dist/migrate.js --carry-over-v2`. It creates `media_v3` and copies unexpired `auth_entries` rows and the processing defaults from `media_v2`, which it only reads. New files go under `<work root>/v3`; `<work root>/v2` is not touched.
-4. Start the service and verify `/healthz`, authenticated `info`, `media methods` showing the saved defaults, an existing OAuth client, and one job of each kind you use, including history and figure retrieval.
+1. Rehearse on a disposable database first.
+2. Pause producers and let accepted jobs finish. Stop the API, snapshot the database and volume together and tag the running image for rollback.
+3. Run `node dist/migrate.js`, start the service and verify `/healthz`, authenticated `info`, `media methods` and one job of each kind you use, including history and figure retrieval.
 
-**Rollback:** Stop the new service and start the previous image. It reads the unchanged `media_v2` schema and `v2` directory. Clients that authorized only after the cutover must authorize again. Dropping `media_v2` and deleting `<work root>/v2` are separate, irreversible steps that require explicit approval once the new version is accepted.
+**Rollback:** stop the new service, restore the paired snapshot if the migration changed the schema, and start the tagged image.
 
 ## Verification
 
