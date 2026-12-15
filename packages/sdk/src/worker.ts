@@ -584,7 +584,9 @@ export class JobWorker {
       }
     }
     const fingerprint = remote?.fingerprint ?? artifact?.fingerprint ?? null;
-    const details = {
+    // A resumed job keeps the media details its preparation pinned; repositories reject a plan
+    // or result whose details drift from them (for example refreshed source metadata).
+    const details = job.preparation?.details ?? {
       source,
       inspection,
       ...(artifact?.sizeBytes === undefined ? {} : { sizeBytes: artifact.sizeBytes }),

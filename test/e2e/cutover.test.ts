@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { sql } from 'kysely';
 import { expect, it } from 'vitest';
 import { createDatabase } from '../../packages/adapters/src/database.js';
+import { LATEST_MIGRATION_VERSION } from '../../packages/adapters/src/migrations.js';
 import {
   lockDatabase,
   requireDisposableDatabase,
@@ -79,7 +80,12 @@ it('refuses v1 and incomplete v2, then cuts over and rolls back without changing
       await sql`DROP SCHEMA media_v2 CASCADE`.execute(database);
       await invoke('migrate');
       const ledger = await database.selectFrom('media_v2.migrations').selectAll().execute();
-      expect(ledger).toEqual([{ version: 1, applied_at: expect.any(Date) }]);
+      expect(ledger).toEqual(
+        Array.from({ length: LATEST_MIGRATION_VERSION }, (_, index) => ({
+          version: index + 1,
+          applied_at: expect.any(Date),
+        })),
+      );
       await invoke('migrate');
       expect(await database.selectFrom('media_v2.migrations').selectAll().execute()).toEqual(
         ledger,

@@ -277,7 +277,7 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v2.media, media_v2.artifacts, media_v2.evidence, media_v2.evidence_artifacts, media_v2.jobs, media_v2.job_chunks, media_v2.job_evidence, media_v2.results, media_v2.auth_entries, media_v2.upload_retention, media_v2.article_frames, media_v2.processing_defaults`.execute(
+  await sql`TRUNCATE media_v2.media, media_v2.artifacts, media_v2.evidence, media_v2.evidence_artifacts, media_v2.jobs, media_v2.job_chunks, media_v2.job_evidence, media_v2.results, media_v2.result_receipts, media_v2.receipt_digests, media_v2.auth_entries, media_v2.upload_retention, media_v2.article_frames, media_v2.processing_defaults`.execute(
     database,
   );
   processed.length = 0;
@@ -500,6 +500,7 @@ describe('real HTTP, CLI and durable worker', () => {
         .select('chunk_index')
         .where('job_id', '=', queued.id)
         .where('stage', '=', 'speech')
+        .where('output', 'is not', null)
         .execute(),
     ).toEqual([{ chunk_index: 0 }]);
     expect(failed.error).toMatchObject({

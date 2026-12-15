@@ -101,12 +101,14 @@ describe.skipIf(!url)('article frame store', () => {
     await store.put(owner, retained, frame('orphan'));
     await sql`WITH item AS (INSERT INTO media_v2.media (owner_id,source_kind,namespace,source_key)
       VALUES (${owner},'http','fixture','media') RETURNING id)
-      INSERT INTO media_v2.results (id,owner_id,media_id,external_id,created_at,completed_at,request,output,evidence_digests)
-      SELECT ${retained},${owner},id,'media',now(),now(),'{}','{}','{}' FROM item`.execute(
+      INSERT INTO media_v2.results (id,owner_id,media_id,external_id,created_at,completed_at,request_kind,source_kind,source_uri,request_provider,output)
+      SELECT ${retained},${owner},id,'media',now(),now(),'transcription','http','https://example.com/media','auto','{}' FROM item`.execute(
       database,
     );
-    await sql`INSERT INTO media_v2.jobs (id, owner_id, status, created_at, request)
-      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), '{}'::jsonb)`.execute(database);
+    await sql`INSERT INTO media_v2.jobs (id, owner_id, status, created_at, request_kind, source_kind, source_uri, request_provider)
+      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), 'transcription', 'http', 'https://example.com/media', 'auto')`.execute(
+      database,
+    );
     for (const job of [retained, active, orphan]) await age(job, 31);
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.orphan)).toBe(true);

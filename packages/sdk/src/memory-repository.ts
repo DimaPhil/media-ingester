@@ -325,6 +325,8 @@ export class MemoryJobRepository implements JobRepository {
         'source_changed',
         'Source bytes changed since the saved chunks; submit a new job',
       );
+    if (job.preparation && media && !isDeepStrictEqual(media, job.preparation.details))
+      throw new MediaError('source_changed', 'Planned media differs from the saved preparation');
     if (job.plan !== null && !isDeepStrictEqual(job.plan, plan))
       throw new MediaError('plan_changed', 'Chunk plan changed since it was saved');
     if (job.plan === null) job.interruptedAttempts = 0;

@@ -461,12 +461,14 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     );
     await workers.sweepEvidence();
     expect(await artifact.execute()).toHaveLength(0);
-    const record = await database
-      .selectFrom('media_v2.results')
-      .select('evidence_digests')
-      .where('id', '=', input.id)
-      .executeTakeFirstOrThrow();
-    expect(record.evidence_digests).toEqual({ speech: candidate.outputDigest });
+    expect(
+      await database
+        .selectFrom('media_v2.job_evidence')
+        .select('slot')
+        .where('job_id', '=', input.id)
+        .execute(),
+    ).toEqual([]);
+    expect(await workers.getResult(input.ownerId, input.id)).not.toBeNull();
   });
 
   it('claims once and fences an expired worker after another worker reclaims', async () => {
@@ -509,9 +511,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await sql`INSERT INTO media_v2.media (id, owner_id, source_kind, namespace, source_key)
       VALUES (${id}, ${ownerId}, 'http', 'http', 'backlog')`.execute(database);
     await sql`INSERT INTO media_v2.evidence
-      (id, owner_id, media_id, kind, input_key, output_digest, manifest, is_current, reusable, expires_at)
+      (id, owner_id, media_id, kind, input_key, output_digest, version, transcript, is_current, reusable, expires_at)
       SELECT gen_random_uuid(), ${ownerId}, ${id}, 'transcript', repeat('a',64), repeat('b',64),
-        '{}', false, true, to_timestamp(0) FROM generate_series(1,101)`.execute(database);
+        1, '{}', false, true, to_timestamp(0) FROM generate_series(1,101)`.execute(database);
     await sql`INSERT INTO media_v2.artifacts
       (owner_id, media_id, role, rendition, sha256, size_bytes, expires_at)
       SELECT ${ownerId}, ${id}, 'acquired', rendition::text, repeat('c',64), 1, to_timestamp(0)
@@ -613,9 +615,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
         ).toEqual([]);
       const {
         rows: [stored],
-      } = await sql<{ plan: unknown }>`
-        SELECT plan FROM media_v2.jobs WHERE id=${pending.id}`.execute(database);
-      expect(stored!.plan).toBeNull();
+      } = await sql<{ has_answer_plan: boolean }>`
+        SELECT has_answer_plan FROM media_v2.jobs WHERE id=${pending.id}`.execute(database);
+      expect(stored!.has_answer_plan).toBe(false);
       const fresh = (await workers.claim(now, 100))!;
       expect(fresh.token).not.toBe(lease.token);
       await workers.fail(
@@ -666,7 +668,7 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     const stored = async () => {
       const {
         rows: [row],
-      } = await sql<{ data: JobRecord; lease: string }>`
+      } = await sql<{ data: Record<string, unknown>; lease: string }>`
         SELECT to_jsonb(j)-'lease_expires_at' AS data, lease_expires_at AS lease FROM media_v2.jobs j WHERE id=${pending.id}`.execute(
         database,
       );
@@ -690,8 +692,10 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       { translation: { sourceHash: 'h', pieces: ['one'] } },
       now,
     );
-    expect((await stored()).data.finalization).toEqual({
-      translation: { sourceHash: 'h', pieces: ['one'] },
+    expect((await stored()).data).toMatchObject({
+      has_finalization: true,
+      translation_source_hash: 'h',
+      translation_pieces: ['one'],
     });
     for (const read of [
       await workers.get(pending.ownerId, pending.id),

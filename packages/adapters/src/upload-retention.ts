@@ -38,15 +38,9 @@ function eligible(db: Database) {
             .select('j.id')
             .whereRef('j.owner_id', '=', 'r.owner_id')
             .where('j.status', '!=', 'completed')
+            .where('j.source_kind', '=', 'upload')
             .where(({ eb, ref }) =>
-              eb(sql<string>`${ref('j.request')} #>> '{source,kind}'`, '=', 'upload'),
-            )
-            .where(({ eb, ref }) =>
-              eb(
-                sql<string>`lower(${ref('j.request')} #>> '{source,uri}')`,
-                '=',
-                ref('r.upload_id'),
-              ),
+              eb(sql<string>`lower(${ref('j.source_uri')})`, '=', ref('r.upload_id')),
             ),
         ),
       ),

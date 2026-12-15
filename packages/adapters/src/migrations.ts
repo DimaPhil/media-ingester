@@ -2,7 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { sql } from 'kysely';
 import type { Database } from './database.js';
 
-const MIGRATIONS = [[1, 'v2/001_initial.sql']] as const;
+const MIGRATIONS = [
+  [1, 'v2/001_initial.sql'],
+  [2, 'v2/002_plans.sql'],
+  [3, 'v2/003_evidence.sql'],
+  [4, 'v2/004_inputs.sql'],
+  [5, 'v2/005_receipts.sql'],
+  [6, 'v2/006_state.sql'],
+] as const;
 
 /** Schema version this code requires; the server should refuse to start on an older one. */
 export const LATEST_MIGRATION_VERSION: number = MIGRATIONS.at(-1)![0];

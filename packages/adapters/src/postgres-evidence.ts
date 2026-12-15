@@ -14,10 +14,19 @@ import type { MediaV2Evidence } from './database.generated.js';
 import { EVIDENCE_BLOB_LOCK } from './evidence-blobs.js';
 
 type Header = Omit<JobRecord, 'chunks'>;
-type EvidenceRow = Selectable<MediaV2Evidence>;
+type EvidenceRow = Selectable<MediaV2Evidence> & { blobs: Evidence['manifest']['blobs'] };
+
+export const evidenceBlobs = sql<EvidenceRow['blobs']>`(
+  select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+    'ref', artifact.blob_ref, 'sha256', artifact.sha256, 'sizeBytes', artifact.size_bytes,
+    'id', link.frame_id, 'atMs', link.at_ms
+  )) order by link.ordinal), '[]'::jsonb)
+  from media_v2.evidence_artifacts as link
+  join media_v2.artifacts as artifact on artifact.id = link.artifact_id
+  where link.evidence_id = evidence.id
+)`.as('blobs');
 
 export async function ensureMedia(tx: DatabaseTransaction, job: Header, media: MediaIdentity) {
-  const metadata = job.preparation ? JSON.stringify(job.preparation.details.inspection) : null;
   const row = await tx
     .insertInto('media_v2.media')
     .values({
@@ -25,12 +34,11 @@ export async function ensureMedia(tx: DatabaseTransaction, job: Header, media: M
       source_kind: job.request.source.kind,
       namespace: media.namespace,
       source_key: media.sourceKey,
-      metadata,
     })
     .onConflict((conflict) =>
       conflict
         .columns(['owner_id', 'namespace', 'source_key'])
-        .doUpdateSet({ metadata, updated_at: sql<Date>`clock_timestamp()` }),
+        .doUpdateSet({ updated_at: sql<Date>`clock_timestamp()` }),
     )
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -51,7 +59,6 @@ export async function ensureMedia(tx: DatabaseTransaction, job: Header, media: M
         rendition: 'source',
         sha256: job.sourceFingerprint,
         size_bytes: size,
-        inspection: metadata,
         expires_at: sql<Date>`clock_timestamp() + interval '24 hours'`,
       })
       .onConflict((conflict) => conflict.doNothing())
@@ -66,7 +73,11 @@ function document(row: EvidenceRow) {
     kind: row.kind,
     inputKey: row.input_key,
     outputDigest: row.output_digest,
-    manifest: row.manifest,
+    manifest: {
+      version: row.version,
+      ...(row.transcript === null ? {} : { transcript: row.transcript }),
+      blobs: row.blobs,
+    },
     expiresAt: row.expires_at.getTime(),
     reusable: row.reusable,
   };
@@ -87,6 +98,7 @@ export async function findLiveEvidence(
     .selectFrom('media_v2.evidence as evidence')
     .innerJoin('media_v2.media as media', 'media.id', 'evidence.media_id')
     .selectAll('evidence')
+    .select(evidenceBlobs)
     .where('media.owner_id', '=', owner)
     .where('media.namespace', '=', media.namespace)
     .where('media.source_key', '=', media.sourceKey)
@@ -117,7 +129,10 @@ async function publish(
       kind: evidence.kind,
       input_key: evidence.inputKey,
       output_digest: evidence.outputDigest,
-      manifest: JSON.stringify(evidence.manifest),
+      version: evidence.manifest.version,
+      transcript: evidence.manifest.transcript
+        ? JSON.stringify(evidence.manifest.transcript)
+        : null,
       is_current: evidence.reusable,
       reusable: evidence.reusable,
     })
@@ -127,31 +142,55 @@ async function publish(
     throw new MediaError('conflict', 'Evidence ID already exists');
   if (!evidence.manifest.blobs.length) return;
   await sql`select pg_advisory_xact_lock_shared(${EVIDENCE_BLOB_LOCK})`.execute(tx);
-  const artifacts = await tx
-    .insertInto('media_v2.artifacts')
-    .values(
-      evidence.manifest.blobs.map((blob) => ({
-        ...identity,
-        ...lifetime,
-        role: evidence.kind === 'transcript' ? 'captions' : 'preview',
-        rendition: `${evidence.kind}:${blob.ref}`,
-        sha256: blob.sha256,
-        size_bytes: blob.sizeBytes,
-        blob_ref: blob.ref,
-      })),
-    )
-    .returning('id')
-    .execute();
-  await tx
-    .insertInto('media_v2.evidence_artifacts')
-    .values(
-      artifacts.map((artifact) => ({
-        ...identity,
-        evidence_id: evidence.id,
-        artifact_id: artifact.id,
-      })),
-    )
-    .execute();
+  const key = (blob: { sha256: string; ref: string }) => `${blob.sha256}:${blob.ref}`;
+  const unique = new Map(evidence.manifest.blobs.map((blob) => [key(blob), blob]));
+  const role: 'captions' | 'preview' = evidence.kind === 'transcript' ? 'captions' : 'preview';
+  const byKey = new Map<string, { id: string; size_bytes: string | number }>();
+  for (const batch of batches(Array.from(unique.values()))) {
+    const artifacts = await tx
+      .insertInto('media_v2.artifacts')
+      .values(
+        batch.map((blob) => ({
+          ...identity,
+          ...lifetime,
+          role,
+          rendition: `${evidence.kind}:${blob.ref}`,
+          sha256: blob.sha256,
+          size_bytes: blob.sizeBytes,
+          blob_ref: blob.ref,
+        })),
+      )
+      .onConflict((conflict) =>
+        conflict.columns(['owner_id', 'media_id', 'role', 'rendition', 'sha256']).doUpdateSet({
+          expires_at: sql<Date>`greatest(artifacts.expires_at, excluded.expires_at)`,
+        }),
+      )
+      .returning(['id', 'sha256', 'blob_ref', 'size_bytes'])
+      .execute();
+    for (const artifact of artifacts)
+      byKey.set(`${artifact.sha256}:${artifact.blob_ref}`, artifact);
+  }
+  const links = evidence.manifest.blobs.map((blob, ordinal) => {
+    const artifact = byKey.get(key(blob));
+    if (!artifact || Number(artifact.size_bytes) !== blob.sizeBytes)
+      throw new MediaError('conflict', 'Evidence artifact does not match blob');
+    return {
+      ...identity,
+      evidence_id: evidence.id,
+      artifact_id: artifact.id,
+      ordinal,
+      frame_id: blob.id ?? null,
+      at_ms: blob.atMs ?? null,
+    };
+  });
+  for (const batch of batches(links))
+    await tx.insertInto('media_v2.evidence_artifacts').values(batch).execute();
+}
+
+// At most 10 bound parameters per row stays far below PostgreSQL's 65535-parameter limit.
+function* batches<Item>(items: Item[], size = 1000) {
+  for (let offset = 0; offset < items.length; offset += size)
+    yield items.slice(offset, offset + size);
 }
 
 export async function pinEvidence(
@@ -176,13 +215,15 @@ export async function pinEvidence(
     .selectFrom('media_v2.job_evidence as pin')
     .innerJoin('media_v2.evidence as evidence', 'pin.evidence_id', 'evidence.id')
     .selectAll('evidence')
+    .select(evidenceBlobs)
     .where('pin.owner_id', '=', job.ownerId)
     .where('pin.job_id', '=', job.id)
     .where('pin.slot', '=', slot)
     .executeTakeFirst();
   const versions = await tx
-    .selectFrom('media_v2.evidence')
-    .selectAll()
+    .selectFrom('media_v2.evidence as evidence')
+    .selectAll('evidence')
+    .select(evidenceBlobs)
     .where('owner_id', '=', job.ownerId)
     .where('media_id', '=', mediaId)
     .where('kind', '=', candidate.kind)
