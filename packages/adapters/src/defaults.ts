@@ -11,7 +11,7 @@ export class PostgresDefaults implements DefaultsStore {
 
   async read() {
     const row = await this.database
-      .selectFrom('media_v2.processing_defaults')
+      .selectFrom('media_v3.processing_defaults')
       .select(['transcription', 'understanding', 'article'])
       .executeTakeFirst();
     return row ? processingDefaultsSchema.parse(row) : initialDefaults;
@@ -20,7 +20,7 @@ export class PostgresDefaults implements DefaultsStore {
   async save({ transcription, understanding, article }: ProcessingDefaults) {
     const values = { transcription, understanding, article };
     await this.database
-      .insertInto('media_v2.processing_defaults')
+      .insertInto('media_v3.processing_defaults')
       .values(values)
       .onConflict((conflict) => conflict.column('singleton').doUpdateSet(values))
       .execute();

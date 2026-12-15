@@ -1,6 +1,5 @@
 import { sql } from 'kysely';
 import type { Database } from './database.js';
-import { readRequest, requestColumns } from './postgres-inputs.js';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
 /** Bounded expiry of terminal execution records. Durable results have no job foreign key. */
@@ -13,15 +12,15 @@ export class PostgresJobRetention {
   async drain(): Promise<number> {
     return this.db.transaction().execute(async (tx) => {
       const rows = await tx
-        .selectFrom('media_v2.jobs as j')
-        .select(['j.id', 'j.owner_id as ownerId', 'j.status', ...requestColumns])
+        .selectFrom('media_v3.jobs as j')
+        .select(['j.id', 'j.owner_id as ownerId', 'j.status', 'j.request'])
         .where('j.expires_at', '<=', sql<Date>`clock_timestamp()`)
         .where('j.status', 'in', ['completed', 'failed'])
         .where(({ eb, or, exists, selectFrom }) =>
           or([
             eb('j.status', '=', 'failed'),
             exists(
-              selectFrom('media_v2.results as p')
+              selectFrom('media_v3.results as p')
                 .select('p.id')
                 .whereRef('p.id', '=', 'j.id')
                 .whereRef('p.owner_id', '=', 'j.owner_id'),
@@ -38,10 +37,10 @@ export class PostgresJobRetention {
         if (job.status === 'failed')
           await this.uploads.preserveExpiredInput(tx, {
             ownerId: job.ownerId,
-            request: readRequest(job),
+            request: job.request,
           });
         await tx
-          .deleteFrom('media_v2.jobs')
+          .deleteFrom('media_v3.jobs')
           .where('id', '=', job.id)
           .where('owner_id', '=', job.ownerId)
           .execute();

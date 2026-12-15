@@ -127,7 +127,7 @@ interface DiffPair {
 describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobRepository', () => {
   const database = createDatabase(url ?? 'postgres://localhost/media_ingest_test', 4);
   let unlock: (() => Promise<void>) | undefined;
-  const reset = () => sql`TRUNCATE media_v2.jobs, media_v2.media CASCADE`.execute(database);
+  const reset = () => sql`TRUNCATE media_v3.jobs, media_v3.media CASCADE`.execute(database);
 
   beforeAll(async () => {
     await verifyDisposableDatabase(database, url!);

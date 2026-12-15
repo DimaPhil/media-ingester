@@ -11,7 +11,7 @@ export function requireDisposableDatabase(url: string): string {
     !/(?:^|[_-])test(?:$|[_-])/.test(name)
   )
     throw new Error(
-      'TEST_DATABASE_URL must name a disposable database with a separate "test" component; tests reset media_v2 tables',
+      'TEST_DATABASE_URL must name a disposable database with a separate "test" component; tests reset media_v3 tables',
     );
   return url;
 }

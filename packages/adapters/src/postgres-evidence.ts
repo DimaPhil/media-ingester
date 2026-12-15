@@ -10,60 +10,50 @@ import {
   type MediaIdentity,
 } from '@media-ingest/sdk';
 import type { Database, DatabaseTransaction } from './database.js';
-import type { MediaV2Evidence } from './database.generated.js';
+import type { MediaV3Evidence } from './database.generated.js';
 import { EVIDENCE_BLOB_LOCK } from './evidence-blobs.js';
 
 type Header = Omit<JobRecord, 'chunks'>;
-type EvidenceRow = Selectable<MediaV2Evidence> & { blobs: Evidence['manifest']['blobs'] };
+type EvidenceRow = Selectable<MediaV3Evidence> & { blobs: Evidence['manifest']['blobs'] };
 
 export const evidenceBlobs = sql<EvidenceRow['blobs']>`(
   select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-    'ref', artifact.blob_ref, 'sha256', artifact.sha256, 'sizeBytes', artifact.size_bytes,
-    'id', link.frame_id, 'atMs', link.at_ms
-  )) order by link.ordinal), '[]'::jsonb)
-  from media_v2.evidence_artifacts as link
-  join media_v2.artifacts as artifact on artifact.id = link.artifact_id
-  where link.evidence_id = evidence.id
+    'ref', blob.blob_ref, 'sha256', blob.sha256, 'sizeBytes', blob.size_bytes,
+    'id', blob.frame_id, 'atMs', blob.at_ms
+  )) order by blob.ordinal), '[]'::jsonb)
+  from media_v3.evidence_blobs as blob
+  where blob.evidence_id = evidence.id
 )`.as('blobs');
 
 export async function ensureMedia(tx: DatabaseTransaction, job: Header, media: MediaIdentity) {
-  const row = await tx
-    .insertInto('media_v2.media')
-    .values({
-      owner_id: job.ownerId,
-      source_kind: job.request.source.kind,
-      namespace: media.namespace,
-      source_key: media.sourceKey,
-    })
-    .onConflict((conflict) =>
-      conflict
-        .columns(['owner_id', 'namespace', 'source_key'])
-        .doUpdateSet({ updated_at: sql<Date>`clock_timestamp()` }),
-    )
-    .returning('id')
-    .executeTakeFirstOrThrow();
+  const identity = {
+    owner_id: job.ownerId,
+    namespace: media.namespace,
+    source_key: media.sourceKey,
+  };
+  // A conflicting insert waits for the other transaction; this statement then reads its row.
+  const row =
+    (await tx
+      .insertInto('media_v3.media')
+      .values(identity)
+      .onConflict((conflict) =>
+        conflict.columns(['owner_id', 'namespace', 'source_key']).doNothing(),
+      )
+      .returning('id')
+      .executeTakeFirst()) ??
+    (await tx
+      .selectFrom('media_v3.media')
+      .select('id')
+      .where('owner_id', '=', identity.owner_id)
+      .where('namespace', '=', identity.namespace)
+      .where('source_key', '=', identity.source_key)
+      .executeTakeFirstOrThrow());
   await tx
-    .updateTable('media_v2.jobs')
+    .updateTable('media_v3.jobs')
     .set({ media_id: row.id })
     .where('owner_id', '=', job.ownerId)
     .where('id', '=', job.id)
     .execute();
-  const size = job.preparation?.details.sizeBytes;
-  if (size && job.sourceFingerprint && /^[a-f0-9]{64}$/.test(job.sourceFingerprint)) {
-    await tx
-      .insertInto('media_v2.artifacts')
-      .values({
-        owner_id: job.ownerId,
-        media_id: row.id,
-        role: 'acquired',
-        rendition: 'source',
-        sha256: job.sourceFingerprint,
-        size_bytes: size,
-        expires_at: sql<Date>`clock_timestamp() + interval '24 hours'`,
-      })
-      .onConflict((conflict) => conflict.doNothing())
-      .execute();
-  }
   return row.id;
 }
 
@@ -95,8 +85,8 @@ export async function findLiveEvidence(
   clock: RawBuilder<string>,
 ) {
   const row = await db
-    .selectFrom('media_v2.evidence as evidence')
-    .innerJoin('media_v2.media as media', 'media.id', 'evidence.media_id')
+    .selectFrom('media_v3.evidence as evidence')
+    .innerJoin('media_v3.media as media', 'media.id', 'evidence.media_id')
     .selectAll('evidence')
     .select(evidenceBlobs)
     .where('media.owner_id', '=', owner)
@@ -116,15 +106,13 @@ async function publish(
   owner: string,
   mediaId: string,
   evidence: Evidence,
-  now: number,
 ) {
-  const identity = { owner_id: owner, media_id: mediaId };
-  const lifetime = { created_at: new Date(now), expires_at: new Date(evidence.expiresAt) };
   const inserted = await tx
-    .insertInto('media_v2.evidence')
+    .insertInto('media_v3.evidence')
     .values({
-      ...identity,
-      ...lifetime,
+      owner_id: owner,
+      media_id: mediaId,
+      expires_at: new Date(evidence.expiresAt),
       id: evidence.id,
       kind: evidence.kind,
       input_key: evidence.inputKey,
@@ -141,53 +129,22 @@ async function publish(
   if (!inserted.numInsertedOrUpdatedRows)
     throw new MediaError('conflict', 'Evidence ID already exists');
   if (!evidence.manifest.blobs.length) return;
+  // Shared with other publishers, exclusive with the file sweep: referenced files survive it.
   await sql`select pg_advisory_xact_lock_shared(${EVIDENCE_BLOB_LOCK})`.execute(tx);
-  const key = (blob: { sha256: string; ref: string }) => `${blob.sha256}:${blob.ref}`;
-  const unique = new Map(evidence.manifest.blobs.map((blob) => [key(blob), blob]));
-  const role: 'captions' | 'preview' = evidence.kind === 'transcript' ? 'captions' : 'preview';
-  const byKey = new Map<string, { id: string; size_bytes: string | number }>();
-  for (const batch of batches(Array.from(unique.values()))) {
-    const artifacts = await tx
-      .insertInto('media_v2.artifacts')
-      .values(
-        batch.map((blob) => ({
-          ...identity,
-          ...lifetime,
-          role,
-          rendition: `${evidence.kind}:${blob.ref}`,
-          sha256: blob.sha256,
-          size_bytes: blob.sizeBytes,
-          blob_ref: blob.ref,
-        })),
-      )
-      .onConflict((conflict) =>
-        conflict.columns(['owner_id', 'media_id', 'role', 'rendition', 'sha256']).doUpdateSet({
-          expires_at: sql<Date>`greatest(artifacts.expires_at, excluded.expires_at)`,
-        }),
-      )
-      .returning(['id', 'sha256', 'blob_ref', 'size_bytes'])
-      .execute();
-    for (const artifact of artifacts)
-      byKey.set(`${artifact.sha256}:${artifact.blob_ref}`, artifact);
-  }
-  const links = evidence.manifest.blobs.map((blob, ordinal) => {
-    const artifact = byKey.get(key(blob));
-    if (!artifact || Number(artifact.size_bytes) !== blob.sizeBytes)
-      throw new MediaError('conflict', 'Evidence artifact does not match blob');
-    return {
-      ...identity,
-      evidence_id: evidence.id,
-      artifact_id: artifact.id,
-      ordinal,
-      frame_id: blob.id ?? null,
-      at_ms: blob.atMs ?? null,
-    };
-  });
-  for (const batch of batches(links))
-    await tx.insertInto('media_v2.evidence_artifacts').values(batch).execute();
+  const blobs = evidence.manifest.blobs.map((blob, ordinal) => ({
+    evidence_id: evidence.id,
+    ordinal,
+    blob_ref: blob.ref,
+    sha256: blob.sha256,
+    size_bytes: blob.sizeBytes,
+    frame_id: blob.id ?? null,
+    at_ms: blob.atMs ?? null,
+  }));
+  for (const batch of batches(blobs))
+    await tx.insertInto('media_v3.evidence_blobs').values(batch).execute();
 }
 
-// At most 10 bound parameters per row stays far below PostgreSQL's 65535-parameter limit.
+// At most 7 bound parameters per row stays far below PostgreSQL's 65535-parameter limit.
 function* batches<Item>(items: Item[], size = 1000) {
   for (let offset = 0; offset < items.length; offset += size)
     yield items.slice(offset, offset + size);
@@ -205,15 +162,15 @@ export async function pinEvidence(
   if (!slot || !job.preparation || !mediaId)
     throw new MediaError('invalid_state', 'Evidence requires preparation and a slot');
   await tx
-    .selectFrom('media_v2.media')
+    .selectFrom('media_v3.media')
     .select('id')
     .where('id', '=', mediaId)
     .where('owner_id', '=', job.ownerId)
     .forNoKeyUpdate()
     .executeTakeFirstOrThrow();
   const prior = await tx
-    .selectFrom('media_v2.job_evidence as pin')
-    .innerJoin('media_v2.evidence as evidence', 'pin.evidence_id', 'evidence.id')
+    .selectFrom('media_v3.job_evidence as pin')
+    .innerJoin('media_v3.evidence as evidence', 'pin.evidence_id', 'evidence.id')
     .selectAll('evidence')
     .select(evidenceBlobs)
     .where('pin.owner_id', '=', job.ownerId)
@@ -221,7 +178,7 @@ export async function pinEvidence(
     .where('pin.slot', '=', slot)
     .executeTakeFirst();
   const versions = await tx
-    .selectFrom('media_v2.evidence as evidence')
+    .selectFrom('media_v3.evidence as evidence')
     .selectAll('evidence')
     .select(evidenceBlobs)
     .where('owner_id', '=', job.ownerId)
@@ -251,14 +208,14 @@ export async function pinEvidence(
   if (selected !== current && selected !== retired) {
     if (row && selected.reusable)
       await tx
-        .updateTable('media_v2.evidence')
+        .updateTable('media_v3.evidence')
         .set({ is_current: false })
         .where('id', '=', row.id)
         .execute();
-    await publish(tx, job.ownerId, mediaId, selected, now);
+    await publish(tx, job.ownerId, mediaId, selected);
   }
   await tx
-    .insertInto('media_v2.job_evidence')
+    .insertInto('media_v3.job_evidence')
     .values({
       owner_id: job.ownerId,
       media_id: mediaId,
@@ -278,13 +235,13 @@ export async function sweepExpired(db: Database, clock: RawBuilder<string>) {
   return db.transaction().execute(async (tx) => {
     const cutoff = sql<Date>`to_timestamp((${clock})::double precision / 1000)`;
     const expired = tx
-      .selectFrom('media_v2.evidence as evidence')
+      .selectFrom('media_v3.evidence as evidence')
       .select('evidence.id')
       .where('evidence.expires_at', '<=', cutoff)
       .where(({ not, exists, selectFrom }) =>
         not(
           exists(
-            selectFrom('media_v2.job_evidence as pin')
+            selectFrom('media_v3.job_evidence as pin')
               .select('pin.evidence_id')
               .whereRef('pin.evidence_id', '=', 'evidence.id'),
           ),
@@ -295,30 +252,9 @@ export async function sweepExpired(db: Database, clock: RawBuilder<string>) {
       .forUpdate()
       .skipLocked();
     const evidence = await tx
-      .deleteFrom('media_v2.evidence')
+      .deleteFrom('media_v3.evidence')
       .where('id', 'in', expired)
       .executeTakeFirstOrThrow();
-    const orphans = tx
-      .selectFrom('media_v2.artifacts as artifact')
-      .select('artifact.id')
-      .where('artifact.expires_at', '<=', cutoff)
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom('media_v2.evidence_artifacts as link')
-              .select('link.artifact_id')
-              .whereRef('link.artifact_id', '=', 'artifact.id'),
-          ),
-        ),
-      )
-      .orderBy('expires_at')
-      .limit(1000)
-      .forUpdate()
-      .skipLocked();
-    const artifacts = await tx
-      .deleteFrom('media_v2.artifacts')
-      .where('id', 'in', orphans)
-      .executeTakeFirstOrThrow();
-    return Number(evidence.numDeletedRows + artifacts.numDeletedRows);
+    return Number(evidence.numDeletedRows);
   });
 }

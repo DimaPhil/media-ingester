@@ -22,4 +22,4 @@ Reuse is indefinite: retained outputs do not expire. Site IDs are trusted as sta
 
 Migration 004 adds an owner/fingerprint index. Site-ID lookups use the existing media-ID index.
 
-[Policy](../../packages/sdk/src/cache.ts) · [Worker](../../packages/sdk/src/worker.ts) · [Repository](../../packages/adapters/src/postgres.ts) · [Migration](../../packages/adapters/migrations/004_result_reuse.sql) · [SDK tests](../../packages/sdk/test/sdk.test.ts) · [Database tests](../../packages/adapters/test/postgres.test.ts) · [E2E](../../test/e2e/service.test.ts)
+[Policy](../../packages/sdk/src/cache.ts) · [Worker](../../packages/sdk/src/worker.ts) · [Repository](../../packages/adapters/src/postgres.ts) · [Schema](../../packages/adapters/migrations/v3/001_initial.sql) · [SDK tests](../../packages/sdk/test/sdk.test.ts) · [Database tests](../../packages/adapters/test/postgres.test.ts) · [E2E](../../test/e2e/service.test.ts)

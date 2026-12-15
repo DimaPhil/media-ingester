@@ -29,7 +29,7 @@ describe.skipIf(!url)('article frame store', () => {
       () => false,
     );
   const age = (jobId: string, days: number) =>
-    sql`UPDATE media_v2.article_frames SET created_at = clock_timestamp() - make_interval(days => ${days})
+    sql`UPDATE media_v3.article_frames SET created_at = clock_timestamp() - make_interval(days => ${days})
       WHERE owner_id=${owner} AND job_id=${jobId}`.execute(database);
   let unlock: (() => Promise<void>) | undefined;
   beforeAll(async () => {
@@ -44,12 +44,12 @@ describe.skipIf(!url)('article frame store', () => {
     try {
       if (verified) {
         await database
-          .deleteFrom('media_v2.article_frames')
+          .deleteFrom('media_v3.article_frames')
           .where('owner_id', 'in', [owner, other])
           .execute();
-        await database.deleteFrom('media_v2.results').where('owner_id', '=', owner).execute();
-        await database.deleteFrom('media_v2.jobs').where('owner_id', '=', owner).execute();
-        await database.deleteFrom('media_v2.media').where('owner_id', '=', owner).execute();
+        await database.deleteFrom('media_v3.results').where('owner_id', '=', owner).execute();
+        await database.deleteFrom('media_v3.jobs').where('owner_id', '=', owner).execute();
+        await database.deleteFrom('media_v3.media').where('owner_id', '=', owner).execute();
       }
     } finally {
       await unlock?.();
@@ -74,13 +74,13 @@ describe.skipIf(!url)('article frame store', () => {
     });
     const {
       rows: [row],
-    } = await sql<{ rows: number }>`SELECT count(*)::int AS rows FROM media_v2.article_frames
+    } = await sql<{ rows: number }>`SELECT count(*)::int AS rows FROM media_v3.article_frames
       WHERE owner_id=${owner} AND id=${id}`.execute(database);
     expect(row!.rows).toBe(1);
     // A record without its file reads as missing instead of failing.
     await rm(join(root, 'frames', owner), { recursive: true });
     expect(await store.read(owner, id)).toBeNull();
-    await database.deleteFrom('media_v2.article_frames').where('owner_id', '=', owner).execute();
+    await database.deleteFrom('media_v3.article_frames').where('owner_id', '=', owner).execute();
   });
 
   it('sweeps only old frames whose job left no result and is not still active', async () => {
@@ -99,21 +99,24 @@ describe.skipIf(!url)('article frame store', () => {
     };
     // The same picture also belongs to the retained job, so its file must survive the orphan.
     await store.put(owner, retained, frame('orphan'));
-    await sql`WITH item AS (INSERT INTO media_v2.media (owner_id,source_kind,namespace,source_key)
-      VALUES (${owner},'http','fixture','media') RETURNING id)
-      INSERT INTO media_v2.results (id,owner_id,media_id,external_id,created_at,completed_at,request_kind,source_kind,source_uri,request_provider,output)
-      SELECT ${retained},${owner},id,'media',now(),now(),'transcription','http','https://example.com/media','auto','{}' FROM item`.execute(
+    const request = JSON.stringify({
+      kind: 'transcription',
+      provider: 'auto',
+      source: { kind: 'http', uri: 'https://example.com/media' },
+    });
+    await sql`WITH item AS (INSERT INTO media_v3.media (owner_id,namespace,source_key)
+      VALUES (${owner},'fixture','media') RETURNING id)
+      INSERT INTO media_v3.results (id,owner_id,media_id,external_id,created_at,completed_at,request,output)
+      SELECT ${retained},${owner},id,'media',now(),now(),${request},'{}' FROM item`.execute(
       database,
     );
-    await sql`INSERT INTO media_v2.jobs (id, owner_id, status, created_at, request_kind, source_kind, source_uri, request_provider)
-      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), 'transcription', 'http', 'https://example.com/media', 'auto')`.execute(
-      database,
-    );
+    await sql`INSERT INTO media_v3.jobs (id, owner_id, status, created_at, request)
+      VALUES (${active}, ${owner}, 'queued', clock_timestamp(), ${request})`.execute(database);
     for (const job of [retained, active, orphan]) await age(job, 31);
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.orphan)).toBe(true);
     expect(await store.read(owner, ids.orphan)).not.toBeNull();
-    await database.deleteFrom('media_v2.jobs').where('id', '=', active).execute();
+    await database.deleteFrom('media_v3.jobs').where('id', '=', active).execute();
     expect(await store.sweep()).toBe(1);
     expect(await exists(owner, ids.active)).toBe(false);
     expect(await store.read(owner, ids.active)).toBeNull();

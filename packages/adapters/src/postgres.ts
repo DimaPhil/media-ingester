@@ -1,21 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { sql, type Selectable, type ExpressionBuilder } from 'kysely';
-import {
-  inputColumns,
-  requestFields,
-  readRequest,
-  detailFields,
-  readDetails,
-} from './postgres-inputs.js';
-import { workflowFields, readWorkflow } from './postgres-state.js';
-import { saveReceipt, receiptProjection } from './postgres-receipts.js';
+import { sql, type Selectable } from 'kysely';
 import {
   jobSchema,
   processedMediaSchema,
   processedMediaSummarySchema,
 } from '@media-ingest/contracts';
-import type { DB, MediaV2Jobs, MediaV2Results } from './database.generated.js';
+import type { MediaV3Jobs, MediaV3Results } from './database.generated.js';
 import {
   evidenceBlobs,
   ensureMedia,
@@ -59,118 +50,119 @@ import {
 import type { Database, DatabaseTransaction } from './database.js';
 import type { PostgresUploadRetention } from './upload-retention.js';
 
-export { applyMigrations, LATEST_MIGRATION_VERSION } from './migrations.js';
+export { applyMigrations, carryOverFromV2, LATEST_MIGRATION_VERSION } from './migrations.js';
 export { PostgresAuthStore } from './postgres-auth-store.js';
 
 type Header = Omit<JobRecord, 'chunks'>;
 
-type ResultRow = Selectable<MediaV2Results> & { provenance: JobResult['provenance'] | null };
-type PlanRow = Pick<
-  Selectable<DB['media_v2.job_chunks']>,
-  'chunk_index' | 'stage' | 'start_ms' | 'end_ms' | 'keep_start_ms' | 'keep_end_ms'
+type JobRow = Selectable<MediaV3Jobs> & {
+  output?: ResultRow['output'] | null;
+  reused_from?: string | null;
+};
+type ResultRow = Selectable<MediaV3Results>;
+type ChunkCounts = { answer: number; speech: number };
+type JobColumns = Pick<
+  JobRow,
+  | 'id'
+  | 'owner_id'
+  | 'idempotency_key'
+  | 'submitted_hash'
+  | 'request'
+  | 'status'
+  | 'stage'
+  | 'attempt'
+  | 'interrupted_attempts'
+  | 'lease_token'
+  | 'lease_expires_at'
+  | 'settings'
+  | 'source_fingerprint'
+  | 'error'
+  | 'created_at'
+  | 'updated_at'
 >;
-type JobRow = Selectable<MediaV2Jobs> &
-  Partial<Pick<ResultRow, 'provenance' | 'reused_from'>> & { output?: ResultRow['output'] | null };
+type SnapshotRow = JobColumns & {
+  output: ResultRow['output'] | null;
+  reused_from: string | null;
+  totalChunks: number;
+  completedChunks: number;
+  totalSpeechChunks: number | null;
+  completedSpeechChunks: number;
+};
+
+const json = (value: unknown) =>
+  value === undefined || value === null ? null : JSON.stringify(value);
 
 /**
- * Reads plan rows in a statement after the parent row lock, so READ COMMITTED sees the plan
- * committed by the previous lock holder instead of the snapshot taken before the lock wait.
+ * Counts saved chunk outputs in a statement after the parent row lock, so READ COMMITTED sees
+ * checkpoints committed by the previous lock holder instead of the snapshot taken before the wait.
  */
-function readPlans(tx: DatabaseTransaction, id: string): Promise<PlanRow[]> {
-  return tx
-    .selectFrom('media_v2.job_chunks')
-    .select(['chunk_index', 'stage', 'start_ms', 'end_ms', 'keep_start_ms', 'keep_end_ms'])
+async function countChunks(tx: DatabaseTransaction, id: string): Promise<ChunkCounts> {
+  const row = await tx
+    .selectFrom('media_v3.job_chunks')
+    .select([
+      sql<number>`count(*) FILTER (WHERE stage = 'answer')::integer`.as('answer'),
+      sql<number>`count(*) FILTER (WHERE stage = 'speech')::integer`.as('speech'),
+    ])
     .where('job_id', '=', id)
-    .orderBy('stage')
-    .orderBy('chunk_index')
-    .execute();
+    .executeTakeFirstOrThrow();
+  return row;
 }
 
-function readPlan(rows: PlanRow[], stage: PlanRow['stage']): Chunk[] {
-  return rows
-    .filter((row) => row.stage === stage)
-    .map((row) => ({
-      index: row.chunk_index,
-      startMs: row.start_ms,
-      endMs: row.end_ms,
-      ...(row.keep_start_ms === null ? {} : { keepStartMs: row.keep_start_ms }),
-      ...(row.keep_end_ms === null ? {} : { keepEndMs: row.keep_end_ms }),
-    }));
-}
-
-// 8 bound parameters per row stays far below PostgreSQL's 65535-parameter limit.
-const PLAN_BATCH = 1000;
-
-async function insertPlan(
-  tx: DatabaseTransaction,
-  id: string,
-  stage: PlanRow['stage'],
-  plan: Chunk[],
-) {
-  if (plan.length) assertChunkPlanInvariants(plan);
-  for (let offset = 0; offset < plan.length; offset += PLAN_BATCH) {
-    await tx
-      .insertInto('media_v2.job_chunks')
-      .values(
-        plan.slice(offset, offset + PLAN_BATCH).map((chunk) => ({
-          job_id: id,
-          stage,
-          chunk_index: chunk.index,
-          start_ms: chunk.startMs,
-          end_ms: chunk.endMs,
-          keep_start_ms: chunk.keepStartMs ?? null,
-          keep_end_ms: chunk.keepEndMs ?? null,
-          output: null,
-        })),
-      )
-      .execute();
-  }
-}
-
-function speechCount(
-  eb: ExpressionBuilder<DB & { jobs: MediaV2Jobs }, 'jobs'>,
-  completed: boolean,
-  name: 'completedSpeechChunks' | 'totalSpeechChunks',
-) {
-  let query = eb
-    .selectFrom('media_v2.job_chunks')
-    .select(sql<number>`count(*)::integer`.as('count'))
-    .whereRef('job_id', '=', 'jobs.id')
-    .where('stage', '=', 'speech');
-  if (completed) query = query.where('output', 'is not', null);
-  return query.as(name);
-}
-
+/** Job views need documents only for request, settings and error, never plans or drafts. */
 function jobReads(db: Database, ownerId: string) {
+  const saved = (stage: 'answer' | 'speech') =>
+    sql<number>`(SELECT count(*)::integer FROM media_v3.job_chunks AS chunk WHERE chunk.job_id = jobs.id AND chunk.stage = ${stage})`;
   return db
-    .selectFrom('media_v2.jobs as jobs')
-    .leftJoin('media_v2.results as results', (join) =>
+    .selectFrom('media_v3.jobs as jobs')
+    .leftJoin('media_v3.results as results', (join) =>
       join.onRef('jobs.id', '=', 'results.id').onRef('jobs.owner_id', '=', 'results.owner_id'),
     )
-    .selectAll('jobs')
-    .select((eb) => speechCount(eb, true, 'completedSpeechChunks'))
-    .select((eb) => speechCount(eb, false, 'totalSpeechChunks'))
-    .select(['results.output', 'results.reused_from'])
-    .select(receiptProjection)
+    .select([
+      'jobs.id',
+      'jobs.owner_id',
+      'jobs.idempotency_key',
+      'jobs.submitted_hash',
+      'jobs.request',
+      'jobs.status',
+      'jobs.stage',
+      'jobs.attempt',
+      'jobs.interrupted_attempts',
+      'jobs.lease_token',
+      'jobs.lease_expires_at',
+      'jobs.settings',
+      'jobs.source_fingerprint',
+      'jobs.error',
+      'jobs.created_at',
+      'jobs.updated_at',
+      'results.output',
+      'results.reused_from',
+      sql<number>`coalesce(jsonb_array_length(jobs.plan), 0)`.as('totalChunks'),
+      saved('answer').as('completedChunks'),
+      sql<number | null>`jsonb_array_length(jobs.preparation -> 'speechPlan')`.as(
+        'totalSpeechChunks',
+      ),
+      saved('speech').as('completedSpeechChunks'),
+    ])
     .where('jobs.owner_id', '=', ownerId);
 }
 
-function jobFields(row: JobRow, error: JobError | null) {
+function jobFields(
+  row: JobColumns & Partial<Pick<SnapshotRow, 'output' | 'reused_from'>>,
+  counts: { totalChunks: number; completedChunks: number },
+) {
   return {
     ...jobSchema.parse({
       id: row.id,
       status: row.status,
       ...(row.stage === null ? {} : { stage: row.stage }),
-      request: readRequest(row),
+      request: row.request,
       createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString(),
-      completedChunks: row.completed_chunks,
-      totalChunks: row.total_chunks,
+      completedChunks: counts.completedChunks,
+      totalChunks: counts.totalChunks,
       attempt: row.attempt,
-      error,
-      result: row.output
-        ? { ...row.output, ...(row.provenance ? { provenance: row.provenance } : {}) }
-        : null,
+      error: row.error,
+      result: row.output ?? null,
       ...(row.reused_from ? { cachedFrom: row.reused_from } : {}),
     }),
     ownerId: row.owner_id,
@@ -183,37 +175,43 @@ function jobFields(row: JobRow, error: JobError | null) {
   };
 }
 
-function readHeader(row: JobRow, plans: PlanRow[]): Header {
-  const details = readDetails(row);
-  const workflow = readWorkflow(row, details, readPlan(plans, 'speech'));
+/** Replays and retries load the whole row, with the result of a completed job. */
+function fullRows(db: Database) {
+  return db
+    .selectFrom('media_v3.jobs as jobs')
+    .leftJoin('media_v3.results as results', (join) =>
+      join.onRef('jobs.id', '=', 'results.id').onRef('jobs.owner_id', '=', 'results.owner_id'),
+    )
+    .selectAll('jobs')
+    .select(['results.output', 'results.reused_from']);
+}
+
+function readHeader(row: JobRow, counts: ChunkCounts): Header {
   const header: Header = {
-    ...jobFields(row, workflow.error),
-    plan: row.has_answer_plan ? readPlan(plans, 'answer') : null,
-    ...workflow,
-    ...(row.has_planned_media && details ? { plannedMedia: details } : {}),
+    ...jobFields(row, { totalChunks: row.plan?.length ?? 0, completedChunks: counts.answer }),
+    plan: row.plan,
+    ...(row.settings ? { settings: row.settings } : {}),
+    ...(row.preparation ? { preparation: row.preparation } : {}),
+    ...(row.planned_media ? { plannedMedia: row.planned_media } : {}),
+    ...(row.finalization ? { finalization: row.finalization } : {}),
   };
   assertJobHeaderInvariants(header);
   return header;
 }
 
 async function loadHeader(tx: DatabaseTransaction, row: JobRow): Promise<Header> {
-  return readHeader(row, await readPlans(tx, row.id));
+  return readHeader(row, await countChunks(tx, row.id));
 }
 
-/** Reads need only plan counts, never the plan rows themselves. */
-function readSnapshot(
-  row: JobRow & { completedSpeechChunks: number | null; totalSpeechChunks: number | null },
-): JobSnapshot {
-  const { settings, error } = readWorkflow(row, readDetails(row), []);
+function readSnapshot(row: SnapshotRow): JobSnapshot {
   const snapshot: JobSnapshot = {
-    ...jobFields(row, error),
-    ...(settings ? { settings } : {}),
+    ...jobFields(row, row),
+    ...(row.settings ? { settings: row.settings } : {}),
   };
-  // Plan rows are not loaded here; plan_required and the counter checks guard them in PostgreSQL.
   assertJobHeaderInvariants({ ...snapshot, plan: null, totalChunks: 0, completedChunks: 0 });
-  if (snapshot.request.kind === 'transcription' && row.has_speech_plan) {
-    snapshot.totalChunks = row.totalSpeechChunks ?? 0;
-    snapshot.completedChunks = row.completedSpeechChunks ?? 0;
+  if (snapshot.request.kind === 'transcription' && row.totalSpeechChunks !== null) {
+    snapshot.totalChunks = row.totalSpeechChunks;
+    snapshot.completedChunks = row.completedSpeechChunks;
   }
   return snapshot;
 }
@@ -233,13 +231,13 @@ function state(job: Header) {
     lease_token: job.leaseToken,
     lease_expires_at: job.leaseExpiresAt,
     updated_at: job.updatedAt,
-    ...workflowFields(job),
-    ...detailFields(job.plannedMedia ?? job.preparation?.details),
-    has_planned_media: job.plannedMedia !== undefined,
+    settings: json(job.settings),
+    preparation: json(job.preparation),
+    planned_media: json(job.plannedMedia),
     source_fingerprint: job.sourceFingerprint,
-    has_answer_plan: job.plan !== null,
-    completed_chunks: job.completedChunks,
-    total_chunks: job.totalChunks,
+    plan: json(job.plan),
+    finalization: json(job.finalization),
+    error: json(job.error),
     expires_at:
       job.status === 'completed' || job.status === 'failed'
         ? sql<Date>`clock_timestamp() + interval '30 days'`
@@ -251,21 +249,19 @@ async function hydrate(transaction: DatabaseTransaction, header: Header): Promis
   const job: JobRecord = { ...header, chunks: {} };
   if (header.completedChunks || header.preparation?.speechPlan) {
     const rows = await transaction
-      .selectFrom('media_v2.job_chunks')
+      .selectFrom('media_v3.job_chunks')
       .selectAll()
       .where('job_id', '=', job.id)
-      .where('output', 'is not', null)
       .execute();
     for (const row of rows) {
-      if (row.output === null) continue;
       const outputs = row.stage === 'speech' ? (job.speechChunks ??= {}) : job.chunks;
       outputs[row.chunk_index] = row.output;
     }
   }
   if (header.preparation) {
     const pins = await transaction
-      .selectFrom('media_v2.job_evidence as pin')
-      .innerJoin('media_v2.evidence as evidence', 'pin.evidence_id', 'evidence.id')
+      .selectFrom('media_v3.job_evidence as pin')
+      .innerJoin('media_v3.evidence as evidence', 'pin.evidence_id', 'evidence.id')
       .selectAll('evidence')
       .select(evidenceBlobs)
       .select('pin.slot')
@@ -279,33 +275,34 @@ async function hydrate(transaction: DatabaseTransaction, header: Header): Promis
   return job;
 }
 
+/** Saves one chunk output for a planned chunk. Returns true when the chunk had no output yet. */
 async function putChunk(
   transaction: DatabaseTransaction,
   id: string,
   index: number,
   output: ChunkOutput,
   stage: 'speech' | 'answer',
+  planned: number,
 ) {
-  const value = JSON.stringify(chunkOutputSchema.parse(output));
-  const inserted = await transaction
-    .updateTable('media_v2.job_chunks')
-    .set({ output: value })
-    .where('job_id', '=', id)
-    .where('stage', '=', stage)
-    .where('chunk_index', '=', index)
-    .where('output', 'is', null)
-    .executeTakeFirstOrThrow();
-  if (inserted.numUpdatedRows) return true;
-  const replaced = await transaction
-    .updateTable('media_v2.job_chunks')
-    .set({ output: value })
-    .where('job_id', '=', id)
-    .where('stage', '=', stage)
-    .where('chunk_index', '=', index)
-    .executeTakeFirstOrThrow();
-  if (!replaced.numUpdatedRows)
+  if (!Number.isInteger(index) || index < 0 || index >= planned)
     throw new MediaError('invalid_chunk', 'Chunk is absent from the saved plan');
-  return false;
+  const row = await transaction
+    .insertInto('media_v3.job_chunks')
+    .values({
+      job_id: id,
+      stage,
+      chunk_index: index,
+      output: JSON.stringify(chunkOutputSchema.parse(output)),
+    })
+    .onConflict((conflict) =>
+      conflict
+        .columns(['job_id', 'stage', 'chunk_index'])
+        .doUpdateSet({ output: (eb) => eb.ref('excluded.output') }),
+    )
+    // xmax is 0 only for a newly inserted row version.
+    .returning(sql<boolean>`xmax = 0`.as('inserted'))
+    .executeTakeFirstOrThrow();
+  return row.inserted;
 }
 
 function resultFields(
@@ -313,7 +310,8 @@ function resultFields(
     ResultRow,
     | 'id'
     | 'external_id'
-    | (typeof inputColumns)[number]
+    | 'request'
+    | 'details'
     | 'fingerprint'
     | 'created_at'
     | 'completed_at'
@@ -323,8 +321,8 @@ function resultFields(
   return {
     id: row.id,
     mediaId: row.external_id,
-    request: readRequest(row),
-    media: readDetails(row),
+    request: row.request,
+    media: row.details,
     fingerprint: row.fingerprint,
     createdAt: row.created_at.toISOString(),
     completedAt: row.completed_at.toISOString(),
@@ -332,10 +330,7 @@ function resultFields(
   };
 }
 function resultDocument(row: ResultRow) {
-  return {
-    ...resultFields(row),
-    result: { ...row.output, ...(row.provenance ? { provenance: row.provenance } : {}) },
-  };
+  return { ...resultFields(row), result: row.output };
 }
 
 async function snapshot(
@@ -349,27 +344,25 @@ async function snapshot(
 ) {
   const record = makeProcessedMedia(job, result, now, details, cachedFrom);
   const media_id = mediaId ?? (await ensureMedia(tx, job, { namespace: 'job', sourceKey: job.id }));
-  const { provenance, ...output } = record.result;
   await tx
-    .insertInto('media_v2.results')
+    .insertInto('media_v3.results')
     .values({
       id: job.id,
       owner_id: job.ownerId,
       media_id,
       external_id: record.mediaId,
-      ...requestFields(record.request),
-      ...detailFields(record.media),
+      request: JSON.stringify(record.request),
+      details: json(record.media),
       fingerprint: record.fingerprint,
       created_at: record.createdAt,
       completed_at: record.completedAt,
       reused_from: cachedFrom ?? null,
       result_key: job.preparation?.resultKey ?? null,
-      output: JSON.stringify(output),
+      output: JSON.stringify(record.result),
     })
     .execute();
-  await saveReceipt(tx, job.id, provenance);
   await tx
-    .deleteFrom('media_v2.job_evidence')
+    .deleteFrom('media_v3.job_evidence')
     .where('job_id', '=', job.id)
     .where('owner_id', '=', job.ownerId)
     .execute();
@@ -404,7 +397,7 @@ async function writeJob(
   fence?: { token: string; clock?: () => number },
 ): Promise<void> {
   assertJobHeaderInvariants(job);
-  let query = transaction.updateTable('media_v2.jobs').set(state(job)).where('id', '=', job.id);
+  let query = transaction.updateTable('media_v3.jobs').set(state(job)).where('id', '=', job.id);
   if (fence)
     query = query
       .where('lease_token', '=', fence.token)
@@ -423,15 +416,16 @@ export class PostgresJobRepository implements JobRepository {
 
   async enqueue(job: JobRecord): Promise<JobRecord> {
     assertJobRecordInvariants(job);
+    if (job.plan?.length) assertChunkPlanInvariants(job.plan);
     return this.db.transaction().execute(async (transaction) => {
       const inserted = await transaction
-        .insertInto('media_v2.jobs')
+        .insertInto('media_v3.jobs')
         .values({
           id: job.id,
           owner_id: job.ownerId,
           idempotency_key: job.idempotencyKey ?? null,
           submitted_hash: job.submittedHash ?? null,
-          ...requestFields(job.request),
+          request: JSON.stringify(job.request),
           created_at: job.createdAt,
           ...state(job),
         })
@@ -440,7 +434,8 @@ export class PostgresJobRepository implements JobRepository {
         .executeTakeFirst();
       const row = inserted
         ? undefined
-        : await jobReads(transaction, job.ownerId)
+        : await fullRows(transaction)
+            .where('jobs.owner_id', '=', job.ownerId)
             .where('jobs.idempotency_key', '=', job.idempotencyKey ?? null)
             .forShare('jobs')
             .executeTakeFirst();
@@ -459,14 +454,15 @@ export class PostgresJobRepository implements JobRepository {
       }
       await this.uploads?.submitted(transaction, accepted, !!inserted);
       if (inserted) {
-        if (job.plan) await insertPlan(transaction, job.id, 'answer', job.plan);
-        if (job.preparation?.speechPlan)
-          await insertPlan(transaction, job.id, 'speech', job.preparation.speechPlan);
         for (const stage of ['speech', 'answer'] as const) {
+          const planned =
+            stage === 'speech'
+              ? (job.preparation?.speechPlan?.length ?? 0)
+              : (job.plan?.length ?? 0);
           for (const [index, output] of Object.entries(
             stage === 'speech' ? (job.speechChunks ?? {}) : job.chunks,
           ))
-            await putChunk(transaction, job.id, Number(index), output, stage);
+            await putChunk(transaction, job.id, Number(index), output, stage, planned);
         }
       }
       return hydrate(transaction, accepted);
@@ -480,7 +476,7 @@ export class PostgresJobRepository implements JobRepository {
   async holdsLease(ownerId: string, id: string, attempt: number): Promise<boolean> {
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return false;
     const row = await this.db
-      .selectFrom('media_v2.jobs')
+      .selectFrom('media_v3.jobs')
       .select('id')
       .where('owner_id', '=', ownerId)
       .where('id', '=', id)
@@ -526,7 +522,7 @@ export class PostgresJobRepository implements JobRepository {
   async claim(_now: number, leaseMs: number): Promise<Lease | null> {
     return this.db.transaction().execute(async (transaction) => {
       const row = await transaction
-        .selectFrom('media_v2.jobs as jobs')
+        .selectFrom('media_v3.jobs as jobs')
         .selectAll()
         .where((eb) =>
           eb.or([
@@ -565,9 +561,8 @@ export class PostgresJobRepository implements JobRepository {
 
   async getResult(ownerId: string, id: string): Promise<ProcessedMedia | null> {
     const row = await this.db
-      .selectFrom('media_v2.results as results')
+      .selectFrom('media_v3.results as results')
       .selectAll()
-      .select(receiptProjection)
       .where('owner_id', '=', ownerId)
       .where('id', '=', id)
       .executeTakeFirst();
@@ -575,22 +570,23 @@ export class PostgresJobRepository implements JobRepository {
   }
   async history(ownerId: string, input: ListHistory): Promise<HistoryPage> {
     let query = this.db
-      .selectFrom('media_v2.results as results')
-      .select(receiptProjection)
+      .selectFrom('media_v3.results as results')
       .select([
         'id',
         'external_id',
-        ...inputColumns,
+        'request',
+        'details',
         'fingerprint',
         'created_at',
         'completed_at',
         'reused_from',
         sql<string>`left(output->>'text',240)`.as('preview'),
+        sql<JobResult['provenance'] | null>`output->'provenance'`.as('provenance'),
       ])
       .where('owner_id', '=', ownerId);
     if (input.before) {
       const cursor = this.db
-        .selectFrom('media_v2.results')
+        .selectFrom('media_v3.results')
         .select(['completed_at', 'id'])
         .where('owner_id', '=', ownerId)
         .where('id', '=', input.before)
@@ -622,10 +618,9 @@ export class PostgresJobRepository implements JobRepository {
     resultKey: string,
   ): Promise<ProcessedMedia | null> {
     const base = this.db
-      .selectFrom('media_v2.results as results')
-      .innerJoin('media_v2.media as media', 'media.id', 'results.media_id')
+      .selectFrom('media_v3.results as results')
+      .innerJoin('media_v3.media as media', 'media.id', 'results.media_id')
       .selectAll('results')
-      .select(receiptProjection)
       .where('results.owner_id', '=', ownerId)
       .where('media.owner_id', '=', ownerId)
       .where('media.namespace', '=', media.namespace)
@@ -658,7 +653,7 @@ export class PostgresJobRepository implements JobRepository {
   ): Promise<void> {
     await this.fenced(id, token, async (job, now, transaction, mediaId) => {
       const row = await transaction
-        .selectFrom('media_v2.results')
+        .selectFrom('media_v3.results')
         .select(['media_id', 'result_key'])
         .where('owner_id', '=', job.ownerId)
         .where('id', '=', cached.id)
@@ -671,7 +666,7 @@ export class PostgresJobRepository implements JobRepository {
         throw new MediaError('not_found', 'Cached result not found');
       if (!mediaId)
         await transaction
-          .updateTable('media_v2.jobs')
+          .updateTable('media_v3.jobs')
           .set({ media_id: row.media_id })
           .where('id', '=', id)
           .execute();
@@ -708,8 +703,6 @@ export class PostgresJobRepository implements JobRepository {
         (!prior.resultKey && preparation.resultKey)
       )
         job.interruptedAttempts = 0;
-      if (!prior?.speechPlan && preparation.speechPlan)
-        await insertPlan(tx, id, 'speech', preparation.speechPlan);
       job.preparation = preparation;
       job.sourceFingerprint = preparation.fingerprint;
       job.plannedMedia = preparation.details;
@@ -758,7 +751,7 @@ export class PostgresJobRepository implements JobRepository {
   ): Promise<Value> {
     return this.db.transaction().execute(async (transaction) => {
       const row = await transaction
-        .selectFrom('media_v2.jobs as jobs')
+        .selectFrom('media_v3.jobs as jobs')
         .selectAll()
         .where('id', '=', id)
         .where('status', '=', 'running')
@@ -779,7 +772,7 @@ export class PostgresJobRepository implements JobRepository {
   async heartbeat(id: string, token: string, _now: number, leaseMs: number): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const row = await transaction
-        .selectFrom('media_v2.jobs')
+        .selectFrom('media_v3.jobs')
         .select('lease_expires_at')
         .where('id', '=', id)
         .where('status', '=', 'running')
@@ -791,7 +784,7 @@ export class PostgresJobRepository implements JobRepository {
       const now = await readClock(transaction, this.clock);
       if (Number(row.lease_expires_at) <= now) throw new LeaseLostError();
       await transaction
-        .updateTable('media_v2.jobs')
+        .updateTable('media_v3.jobs')
         .set({ lease_expires_at: now + leaseMs })
         .where('id', '=', id)
         .execute();
@@ -812,21 +805,21 @@ export class PostgresJobRepository implements JobRepository {
     _now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void> {
-    await this.fenced(id, token, async (job, _time, tx) => {
+    await this.fenced(id, token, (job) => {
       if (
         (job.preparation || job.plan || job.sourceFingerprint !== null) &&
         job.sourceFingerprint !== sourceFingerprint
       ) {
         throw new MediaError('source_changed', 'Source changed since the previous attempt');
       }
-      // One set of detail columns holds both, so the plan must describe the prepared media.
+      // The plan must describe the prepared media.
       if (job.preparation && media && !isDeepStrictEqual(media, job.preparation.details))
         throw new MediaError('source_changed', 'Planned media differs from the saved preparation');
       if (job.plan !== null && !isDeepStrictEqual(job.plan, plan)) {
         throw new MediaError('plan_changed', 'Chunk plan changed since the previous attempt');
       }
       if (job.plan === null) {
-        await insertPlan(tx, id, 'answer', plan);
+        if (plan.length) assertChunkPlanInvariants(plan);
         job.interruptedAttempts = 0;
       }
       job.plan = plan;
@@ -848,8 +841,14 @@ export class PostgresJobRepository implements JobRepository {
     // A checkpoint touches one indexed chunk row, so it locks the parent without reloading the plan.
     await this.db.transaction().execute(async (transaction) => {
       const row = await transaction
-        .selectFrom('media_v2.jobs')
-        .select('lease_expires_at')
+        .selectFrom('media_v3.jobs')
+        .select([
+          'lease_expires_at',
+          (stage === 'speech'
+            ? sql<number>`coalesce(jsonb_array_length(preparation -> 'speechPlan'), 0)`
+            : sql<number>`coalesce(jsonb_array_length(plan), 0)`
+          ).as('planned'),
+        ])
         .where('id', '=', id)
         .where('status', '=', 'running')
         .where('lease_token', '=', token)
@@ -858,15 +857,12 @@ export class PostgresJobRepository implements JobRepository {
       if (!row) throw new LeaseLostError();
       const now = await readClock(transaction, this.clock);
       if (Number(row.lease_expires_at) <= now) throw new LeaseLostError();
-      const fresh = await putChunk(transaction, id, index, output, stage);
+      const fresh = await putChunk(transaction, id, index, output, stage, row.planned);
       const written = await transaction
-        .updateTable('media_v2.jobs')
+        .updateTable('media_v3.jobs')
         .set({
           updated_at: new Date(now).toISOString(),
           ...(fresh ? { interrupted_attempts: 0 } : {}),
-          ...(fresh && stage === 'answer'
-            ? { completed_chunks: sql<number>`completed_chunks + 1` }
-            : {}),
         })
         .where('id', '=', id)
         .where('lease_token', '=', token)
@@ -918,14 +914,16 @@ export class PostgresJobRepository implements JobRepository {
 
   async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
     return this.db.transaction().execute(async (transaction) => {
-      const row = await jobReads(transaction, ownerId)
+      const row = await fullRows(transaction)
+        .where('jobs.owner_id', '=', ownerId)
         .where('jobs.id', '=', id)
         .forUpdate('jobs')
         .executeTakeFirst();
       if (!row) throw new MediaError('not_found', 'Job not found');
       if (row.status !== 'failed')
         throw new MediaError('conflict', 'Only failed jobs can be retried');
-      const job = await loadHeader(transaction, row);
+      const counts = await countChunks(transaction, id);
+      const job = readHeader(row, counts);
       Object.assign(job, {
         status: 'queued',
         stage: 'queued',
@@ -937,7 +935,7 @@ export class PostgresJobRepository implements JobRepository {
         updatedAt: new Date(now).toISOString(),
       });
       await writeJob(transaction, job);
-      return jobSnapshot({ ...job, completedSpeechChunks: row.completedSpeechChunks ?? 0 });
+      return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
     });
   }
 }

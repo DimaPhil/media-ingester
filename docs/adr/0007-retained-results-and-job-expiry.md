@@ -18,4 +18,4 @@ Expose retained history and results through the shared REST/CLI/MCP operation ca
 
 Output history survives execution-row deletion and has no automatic expiry. Checkpoints, leases and idempotency keys are retained only for the job's lifetime. After expiry, use the result/history operations with the original job ID; retries require a new job. Old records may lack resolved filenames and inspection metadata because those were never saved. Stop older writers before migration 003, then start the new API after migration succeeds.
 
-[Migration](../../packages/adapters/migrations/003_processed_media.sql) · [Job cleanup](../../packages/adapters/src/job-retention.ts) · [Database tests](../../packages/adapters/test/postgres.test.ts)
+[Schema](../../packages/adapters/migrations/v3/001_initial.sql) · [Job cleanup](../../packages/adapters/src/job-retention.ts) · [Database tests](../../packages/adapters/test/postgres.test.ts)

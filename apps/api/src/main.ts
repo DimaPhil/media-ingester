@@ -31,9 +31,9 @@ const sql = createDatabase(config.DATABASE_URL, 10, (error) =>
   console.error(operationalErrorLog('database_connection_failed', error)),
 );
 // Migrations are an explicit deployment step, never a side effect of a request or startup.
-await sql.selectFrom('media_v2.jobs').select('id').limit(0).execute();
+await sql.selectFrom('media_v3.jobs').select('id').limit(0).execute();
 const migration = await sql
-  .selectFrom('media_v2.migrations')
+  .selectFrom('media_v3.migrations')
   .select('version')
   .orderBy('version', 'desc')
   .limit(1)
@@ -41,7 +41,7 @@ const migration = await sql
 if (migration?.version !== LATEST_MIGRATION_VERSION)
   throw new Error(`Apply migrations through ${LATEST_MIGRATION_VERSION} before starting the API`);
 const credentials = config.GOOGLE_SERVICE_ACCOUNT_JSON;
-const workRoot = join(config.MEDIA_WORK_ROOT, 'v2');
+const workRoot = join(config.MEDIA_WORK_ROOT, 'v3');
 const { files, retention } = createUploadStorage(sql, workRoot);
 const blobs = new NodeEvidenceBlobs(workRoot);
 const repository = new PostgresJobRepository(sql, undefined, retention);

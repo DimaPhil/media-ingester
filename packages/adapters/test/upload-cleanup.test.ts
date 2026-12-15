@@ -12,7 +12,7 @@ function fakeDatabase(candidates: { owner_id: string; upload_id: string }[]): Da
   return new Kysely({
     log(event) {
       if (event.query.sql.includes('upload_retention'))
-        expect(event.query.sql).toContain('media_v2');
+        expect(event.query.sql).toContain('media_v3');
     },
     dialect: new PostgresDialect({
       pool: {

@@ -277,7 +277,7 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v2.media, media_v2.artifacts, media_v2.evidence, media_v2.evidence_artifacts, media_v2.jobs, media_v2.job_chunks, media_v2.job_evidence, media_v2.results, media_v2.result_receipts, media_v2.receipt_digests, media_v2.auth_entries, media_v2.upload_retention, media_v2.article_frames, media_v2.processing_defaults`.execute(
+  await sql`TRUNCATE media_v3.media, media_v3.evidence, media_v3.evidence_blobs, media_v3.jobs, media_v3.job_chunks, media_v3.job_evidence, media_v3.results, media_v3.auth_entries, media_v3.upload_retention, media_v3.article_frames, media_v3.processing_defaults`.execute(
     database,
   );
   processed.length = 0;
@@ -370,7 +370,7 @@ describe('real HTTP, CLI and durable worker', () => {
     const listed = (await cliJson(['list'])) as { items: JobView[] };
     expect(listed.items.map((item) => item.id)).toEqual([queued.id]);
     const durable = await database
-      .selectFrom('media_v2.job_chunks')
+      .selectFrom('media_v3.job_chunks')
       .select('chunk_index')
       .where('job_id', '=', queued.id)
       .where('stage', '=', 'speech')
@@ -384,7 +384,7 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(archive.result.text).toBe('chunk 0 chunk 1');
     expect(archive.mediaId).toBeTruthy();
     // Result reads remain available after the separate execution row has been removed.
-    await database.deleteFrom('media_v2.jobs').where('id', '=', queued.id).execute();
+    await database.deleteFrom('media_v3.jobs').where('id', '=', queued.id).execute();
     expect(((await cliJson(['result', queued.id])) as typeof archive).result.text).toBe(
       'chunk 0 chunk 1',
     );
@@ -465,7 +465,7 @@ describe('real HTTP, CLI and durable worker', () => {
     });
     expect(processed).toEqual([0, 1]);
     expect(articleWrites).toBe(1);
-    await sql`UPDATE media_v2.article_frames SET created_at = clock_timestamp() - interval '40 days'`.execute(
+    await sql`UPDATE media_v3.article_frames SET created_at = clock_timestamp() - interval '40 days'`.execute(
       database,
     );
     expect(await frames.sweep()).toBe(0);
@@ -496,7 +496,7 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(failed).toMatchObject({ completedChunks: 1, totalChunks: 2 });
     expect(
       await database
-        .selectFrom('media_v2.job_chunks')
+        .selectFrom('media_v3.job_chunks')
         .select('chunk_index')
         .where('job_id', '=', queued.id)
         .where('stage', '=', 'speech')

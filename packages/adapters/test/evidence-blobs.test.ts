@@ -82,8 +82,8 @@ describe.skipIf(!url)('evidence cleanup', () => {
   afterAll(async () => {
     try {
       if (unlock) {
-        await db.deleteFrom('media_v2.artifacts').where('owner_id', '=', owner).execute();
-        await db.deleteFrom('media_v2.media').where('owner_id', '=', owner).execute();
+        await db.deleteFrom('media_v3.evidence').where('owner_id', '=', owner).execute();
+        await db.deleteFrom('media_v3.media').where('owner_id', '=', owner).execute();
       }
     } finally {
       await unlock?.();
@@ -123,26 +123,36 @@ describe.skipIf(!url)('evidence cleanup', () => {
     try {
       await sql`SELECT pg_advisory_xact_lock_shared(${EVIDENCE_BLOB_LOCK})`.execute(publisher);
       const media = await publisher
-        .insertInto('media_v2.media')
-        .values({
-          owner_id: owner,
-          source_kind: 'youtube',
-          namespace: 'youtube',
-          source_key: randomUUID(),
-        })
+        .insertInto('media_v3.media')
+        .values({ owner_id: owner, namespace: 'youtube', source_key: randomUUID() })
         .returning('id')
         .executeTakeFirstOrThrow();
+      const evidence = randomUUID();
       await publisher
-        .insertInto('media_v2.artifacts')
+        .insertInto('media_v3.evidence')
         .values({
+          id: evidence,
           owner_id: owner,
           media_id: media.id,
-          role: 'preview',
-          rendition: 'scene',
+          kind: 'scenes',
+          input_key: 'a'.repeat(64),
+          output_digest: 'b'.repeat(64),
+          version: 1,
+          is_current: false,
+          reusable: false,
+          expires_at: new Date(0),
+        })
+        .execute();
+      await publisher
+        .insertInto('media_v3.evidence_blobs')
+        .values({
+          evidence_id: evidence,
+          ordinal: 0,
+          blob_ref: ref,
           sha256: ref.slice(0, 64),
           size_bytes: bytes.length,
-          blob_ref: ref,
-          expires_at: new Date(0),
+          frame_id: 'f01',
+          at_ms: 0,
         })
         .execute();
       sweep = store.sweep(db);

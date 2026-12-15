@@ -250,7 +250,7 @@ for (const backend of ['memory', 'postgres'] as const) {
     let now: number;
     let fresh: ReturnType<typeof fixture>;
     const reset = async () => {
-      if (database) await sql`TRUNCATE media_v2.jobs, media_v2.media CASCADE`.execute(database);
+      if (database) await sql`TRUNCATE media_v3.jobs, media_v3.media CASCADE`.execute(database);
     };
     beforeAll(async () => {
       if (!database) return;

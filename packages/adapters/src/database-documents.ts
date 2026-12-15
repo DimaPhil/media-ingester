@@ -1,15 +1,29 @@
-import type { JobError, JobResult } from '@media-ingest/contracts';
-import type { ChunkOutput, Finalization } from '@media-ingest/sdk';
+import type {
+  JobError,
+  JobResult,
+  MediaRequest,
+  ProcessedMediaDetails,
+} from '@media-ingest/contracts';
+import type {
+  Chunk,
+  ChunkOutput,
+  Finalization,
+  PlanSettings,
+  Preparation,
+} from '@media-ingest/sdk';
 import type { JSONColumnType } from 'kysely';
 
-type ResultOutput<Result> = Result extends unknown ? Omit<Result, 'provenance'> : never;
-
+/** Whole documents stored as JSONB. Reads are validated by the SDK and contract schemas. */
 export interface Documents {
-  metadata: JSONColumnType<Record<string, unknown>> | null;
-  synthesis: JSONColumnType<NonNullable<Finalization['synthesis']>> | null;
-  article: JSONColumnType<NonNullable<Finalization['article']>> | null;
-  errorDetails: JSONColumnType<NonNullable<JobError['details']>> | null;
-  nextSteps: JSONColumnType<NonNullable<JobError['nextSteps']>> | null;
-  checkpoint: JSONColumnType<ChunkOutput> | null;
-  output: JSONColumnType<ResultOutput<JobResult>>;
+  request: JSONColumnType<MediaRequest>;
+  resultRequest: JSONColumnType<MediaRequest>;
+  settings: JSONColumnType<PlanSettings> | null;
+  preparation: JSONColumnType<Preparation> | null;
+  details: JSONColumnType<ProcessedMediaDetails> | null;
+  plan: JSONColumnType<Chunk[]> | null;
+  finalization: JSONColumnType<Finalization> | null;
+  error: JSONColumnType<JobError> | null;
+  checkpoint: JSONColumnType<ChunkOutput>;
+  transcript: JSONColumnType<ChunkOutput> | null;
+  output: JSONColumnType<JobResult>;
 }

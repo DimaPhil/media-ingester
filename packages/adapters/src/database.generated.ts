@@ -24,112 +24,61 @@ export type JsonPrimitive = boolean | number | string | null;
 
 export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
-export type MediaV2ArticleProvider = "claude-code" | "codex";
+export type MediaV3ChunkStage = "answer" | "speech";
 
-export type MediaV2ArtifactRole = "acquired" | "captions" | "preview";
+export type MediaV3EvidenceKind = "periodic" | "scenes" | "transcript";
 
-export type MediaV2CaptionReason = "duration" | "invalid" | "language" | "limit" | "missing" | "timeout" | "unavailable";
+export type MediaV3JobStatus = "completed" | "failed" | "queued" | "running";
 
-export type MediaV2ChunkStage = "answer" | "speech";
-
-export type MediaV2EvidenceKind = "periodic" | "scenes" | "transcript";
-
-export type MediaV2InspectionBasis = "media" | "source-metadata";
-
-export type MediaV2JobStage = "completed" | "downloading" | "failed" | "framing" | "inspecting" | "planning" | "processing" | "queued" | "rendering" | "resolving" | "synthesizing" | "transcribing" | "translating" | "writing";
-
-export type MediaV2JobStatus = "completed" | "failed" | "queued" | "running";
-
-export type MediaV2ReceiptFormat = "json3" | "vtt";
-
-export type MediaV2ReceiptProvider = "codex" | "google-gemini" | "google-speech" | "local" | "openai" | "youtube";
-
-export type MediaV2ReceiptStrategy = "periodic" | "scenes";
-
-export type MediaV2ReceiptTrack = "automatic" | "manual";
-
-export type MediaV2RequestKind = "article" | "transcription" | "understanding";
-
-export type MediaV2RequestMode = "detailed" | "overview";
-
-export type MediaV2RequestProvider = "auto" | "claude-code" | "codex" | "google-gemini" | "google-speech" | "local" | "openai";
-
-export type MediaV2RequestSourceKind = "google_drive" | "http" | "instagram" | "local_file" | "telegram" | "upload" | "x" | "youtube" | "yt_dlp";
-
-export type MediaV2RequestSpeech = "auto" | "local";
-
-export type MediaV2TranscriptionProvider = "auto" | "codex" | "google-gemini" | "google-speech" | "local" | "openai";
-
-export type MediaV2UnderstandingProvider = "claude-code" | "codex" | "google-gemini";
-
-export type MediaV2UploadState = "awaiting_submit" | "pending";
+export type MediaV3UploadState = "awaiting_submit" | "pending";
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
-export interface MediaV2ArticleFrames {
-  bytes: number;
+export interface MediaV3ArticleFrames {
   created_at: Generated<Timestamp>;
   id: string;
   job_id: string;
   owner_id: string;
 }
 
-export interface MediaV2Artifacts {
-  blob_ref: string | null;
-  created_at: Generated<Timestamp>;
-  expires_at: Timestamp;
-  id: Generated<string>;
-  media_id: string;
-  owner_id: string;
-  rendition: string;
-  role: MediaV2ArtifactRole;
-  sha256: string;
-  size_bytes: Int8;
-}
-
-export interface MediaV2AuthEntries {
+export interface MediaV3AuthEntries {
   expires_at: Int8;
   key: string;
   value: Json;
 }
 
-export interface MediaV2Evidence {
-  created_at: Generated<Timestamp>;
+export interface MediaV3Evidence {
   expires_at: Timestamp;
   id: string;
   input_key: string;
   is_current: boolean;
-  kind: MediaV2EvidenceKind;
+  kind: MediaV3EvidenceKind;
   media_id: string;
   output_digest: string;
   owner_id: string;
   reusable: boolean;
-  transcript: Documents['checkpoint'];
+  transcript: Documents['transcript'];
   version: number;
 }
 
-export interface MediaV2EvidenceArtifacts {
-  artifact_id: string;
+export interface MediaV3EvidenceBlobs {
   at_ms: number | null;
+  blob_ref: string;
   evidence_id: string;
   frame_id: string | null;
-  media_id: string;
   ordinal: number;
-  owner_id: string;
+  sha256: string;
+  size_bytes: Int8;
 }
 
-export interface MediaV2JobChunks {
+export interface MediaV3JobChunks {
   chunk_index: number;
-  end_ms: number;
   job_id: string;
-  keep_end_ms: number | null;
-  keep_start_ms: number | null;
   output: Documents['checkpoint'];
-  stage: MediaV2ChunkStage;
-  start_ms: number;
+  stage: MediaV3ChunkStage;
 }
 
-export interface MediaV2JobEvidence {
+export interface MediaV3JobEvidence {
   evidence_id: string;
   job_id: string;
   media_id: string;
@@ -137,181 +86,84 @@ export interface MediaV2JobEvidence {
   slot: string;
 }
 
-export interface MediaV2Jobs {
-  article_draft: Documents['article'];
+export interface MediaV3Jobs {
   attempt: Generated<number>;
-  caption_fallback: MediaV2CaptionReason | null;
-  caption_key: string | null;
-  completed_chunks: Generated<number>;
   created_at: Timestamp;
-  decoder: string | null;
-  duration_ms: number | null;
-  error_code: string | null;
-  error_details: Documents['errorDetails'];
-  error_message: string | null;
-  error_next_steps: Documents['nextSteps'];
-  error_retryable: boolean | null;
+  error: Documents['error'];
   expires_at: Timestamp | null;
-  fallback_reason: MediaV2CaptionReason | null;
-  file_name: string | null;
-  has_answer_plan: Generated<boolean>;
-  has_audio: boolean | null;
-  has_finalization: Generated<boolean>;
-  has_planned_media: Generated<boolean>;
-  has_speech_plan: Generated<boolean>;
-  has_video: boolean | null;
+  finalization: Documents['finalization'];
   id: string;
   idempotency_key: string | null;
-  input_language: string | null;
-  inspection_basis: MediaV2InspectionBasis | null;
   interrupted_attempts: number | null;
   lease_expires_at: Int8 | null;
   lease_token: string | null;
-  local_checksum: string | null;
-  local_model: string | null;
   media_id: string | null;
-  mime_type: string | null;
-  namespace: string | null;
   owner_id: string;
-  parser: string | null;
-  preparation_route: string | null;
-  renderer: string | null;
-  request_force: boolean | null;
-  request_kind: MediaV2RequestKind;
-  request_mode: MediaV2RequestMode | null;
-  request_model: string | null;
-  request_prompt: string | null;
-  request_provider: MediaV2RequestProvider;
-  request_speech: MediaV2RequestSpeech | null;
-  resolved_source_kind: MediaV2RequestSourceKind | null;
-  resolved_source_uri: string | null;
-  result_key: string | null;
-  sampler: string | null;
-  sampling_interval: number | null;
-  segmenter: string | null;
-  selector: string | null;
-  size_bytes: Int8 | null;
+  plan: Documents['plan'];
+  planned_media: Documents['details'];
+  preparation: Documents['preparation'];
+  request: Documents['request'];
+  settings: Documents['settings'];
   source_fingerprint: string | null;
-  source_key: string | null;
-  source_kind: MediaV2RequestSourceKind;
-  source_metadata: Documents['metadata'];
-  source_uri: string;
-  stage: MediaV2JobStage | null;
-  status: MediaV2JobStatus;
+  stage: string | null;
+  status: MediaV3JobStatus;
   submitted_hash: string | null;
-  synthesis_draft: Documents['synthesis'];
-  target_language: string | null;
-  template: string | null;
-  total_chunks: Generated<number>;
-  translation_pieces: string[] | null;
-  translation_source_hash: string | null;
   updated_at: Generated<Timestamp>;
+  upload_id: Generated<string | null>;
 }
 
-export interface MediaV2Media {
-  created_at: Generated<Timestamp>;
+export interface MediaV3Media {
   id: Generated<string>;
   namespace: string;
   owner_id: string;
   source_key: string;
-  source_kind: string;
-  updated_at: Generated<Timestamp>;
 }
 
-export interface MediaV2Migrations {
+export interface MediaV3Migrations {
   applied_at: Generated<Timestamp>;
   version: number;
 }
 
-export interface MediaV2ProcessingDefaults {
-  article: MediaV2ArticleProvider;
+export interface MediaV3ProcessingDefaults {
+  article: string;
   singleton: Generated<boolean>;
-  transcription: MediaV2TranscriptionProvider;
-  understanding: MediaV2UnderstandingProvider;
+  transcription: string;
+  understanding: string;
 }
 
-export interface MediaV2ReceiptDigests {
-  digest: string;
-  ordinal: number;
-  result_id: string;
-}
-
-export interface MediaV2ResultReceipts {
-  engine: string | null;
-  fallback_reason: MediaV2CaptionReason | null;
-  format: MediaV2ReceiptFormat | null;
-  frame_interval_ms: number | null;
-  has_evidence_digests: boolean;
-  language: string | null;
-  mode: MediaV2RequestMode | null;
-  model: string | null;
-  parser_version: string | null;
-  protocol: string | null;
-  provider: MediaV2ReceiptProvider | null;
-  result_id: string;
-  reused: boolean | null;
-  sha256: string | null;
-  strategy: MediaV2ReceiptStrategy | null;
-  track_kind: MediaV2ReceiptTrack | null;
-  visual_count: number | null;
-  visual_version: string | null;
-}
-
-export interface MediaV2Results {
+export interface MediaV3Results {
   completed_at: Timestamp;
   created_at: Timestamp;
-  duration_ms: number | null;
+  details: Documents['details'];
   external_id: string;
-  file_name: string | null;
   fingerprint: string | null;
-  has_audio: boolean | null;
-  has_video: boolean | null;
   id: string;
-  input_language: string | null;
-  inspection_basis: MediaV2InspectionBasis | null;
   media_id: string;
-  mime_type: string | null;
   output: Documents['output'];
   owner_id: string;
-  request_force: boolean | null;
-  request_kind: MediaV2RequestKind;
-  request_mode: MediaV2RequestMode | null;
-  request_model: string | null;
-  request_prompt: string | null;
-  request_provider: MediaV2RequestProvider;
-  request_speech: MediaV2RequestSpeech | null;
-  resolved_source_kind: MediaV2RequestSourceKind | null;
-  resolved_source_uri: string | null;
+  request: Documents['resultRequest'];
   result_key: string | null;
   reused_from: string | null;
-  size_bytes: Int8 | null;
-  source_kind: MediaV2RequestSourceKind;
-  source_metadata: Documents['metadata'];
-  source_uri: string;
-  target_language: string | null;
 }
 
-export interface MediaV2UploadRetention {
+export interface MediaV3UploadRetention {
   next_attempt_at: Generated<Timestamp>;
   owner_id: string;
-  state: MediaV2UploadState;
+  state: MediaV3UploadState;
   upload_id: string;
 }
 
 export interface DB {
-  "media_v2.article_frames": MediaV2ArticleFrames;
-  "media_v2.artifacts": MediaV2Artifacts;
-  "media_v2.auth_entries": MediaV2AuthEntries;
-  "media_v2.evidence": MediaV2Evidence;
-  "media_v2.evidence_artifacts": MediaV2EvidenceArtifacts;
-  "media_v2.job_chunks": MediaV2JobChunks;
-  "media_v2.job_evidence": MediaV2JobEvidence;
-  "media_v2.jobs": MediaV2Jobs;
-  "media_v2.media": MediaV2Media;
-  "media_v2.migrations": MediaV2Migrations;
-  "media_v2.processing_defaults": MediaV2ProcessingDefaults;
-  "media_v2.receipt_digests": MediaV2ReceiptDigests;
-  "media_v2.result_receipts": MediaV2ResultReceipts;
-  "media_v2.results": MediaV2Results;
-  "media_v2.upload_retention": MediaV2UploadRetention;
+  "media_v3.article_frames": MediaV3ArticleFrames;
+  "media_v3.auth_entries": MediaV3AuthEntries;
+  "media_v3.evidence": MediaV3Evidence;
+  "media_v3.evidence_blobs": MediaV3EvidenceBlobs;
+  "media_v3.job_chunks": MediaV3JobChunks;
+  "media_v3.job_evidence": MediaV3JobEvidence;
+  "media_v3.jobs": MediaV3Jobs;
+  "media_v3.media": MediaV3Media;
+  "media_v3.migrations": MediaV3Migrations;
+  "media_v3.processing_defaults": MediaV3ProcessingDefaults;
+  "media_v3.results": MediaV3Results;
+  "media_v3.upload_retention": MediaV3UploadRetention;
 }

@@ -413,7 +413,7 @@ for (const [directory, ids] of [
 }
 
 // Migrations: SQL files must be sequentially numbered 001..N and registered in migrations.ts.
-const migrationFiles = (await readdir(resolve(root, 'packages/adapters/migrations/v2')))
+const migrationFiles = (await readdir(resolve(root, 'packages/adapters/migrations/v3')))
   .filter((name) => name.endsWith('.sql'))
   .sort();
 const migrationsSource = await readFile(
@@ -423,8 +423,8 @@ const migrationsSource = await readFile(
 for (const [index, file] of migrationFiles.entries()) {
   const expectedPrefix = String(index + 1).padStart(3, '0') + '_';
   if (!file.startsWith(expectedPrefix))
-    failures.push(`packages/adapters/migrations/v2/${file}: expected prefix ${expectedPrefix}`);
-  if (!migrationsSource.includes(`'v2/${file}'`))
+    failures.push(`packages/adapters/migrations/v3/${file}: expected prefix ${expectedPrefix}`);
+  if (!migrationsSource.includes(`'v3/${file}'`))
     failures.push(`packages/adapters/src/migrations.ts: unregistered migration ${file}`);
 }
 

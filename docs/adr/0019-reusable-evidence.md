@@ -1,6 +1,6 @@
 # ADR 0019 · Prepare evidence independently of the question
 
-**Status** Accepted. Replaces the identity and lookup rules in [ADR 0008](0008-result-reuse.md) and the preparation and speech defaults in [ADR 0018](0018-local-transcription-and-article-jobs.md).
+**Status** Accepted. The storage paragraph under Decision is replaced by [ADR 0020](0020-document-columns.md). Replaces the identity and lookup rules in [ADR 0008](0008-result-reuse.md) and the preparation and speech defaults in [ADR 0018](0018-local-transcription-and-article-jobs.md).
 
 ## Context
 
@@ -48,4 +48,4 @@ Warm URL jobs can still transfer media. Concurrent cold jobs can duplicate work;
 
 The evidence TTL does not expire completed results or their published figures. Exact result reuse has no age limit when freshly verified inputs and evidence digests still match. There is no public evidence endpoint, second queue, legacy reader or history import. See [offline cutover and rollback](../../README.md#offline-cutover-and-rollback).
 
-Implementation: [request and result schemas](../../packages/contracts/src/media.ts), [worker](../../packages/sdk/src/worker.ts), [schema](../../packages/adapters/migrations/v2/) with its [types](../../packages/adapters/src/database.generated.ts), [repository](../../packages/adapters/src/postgres.ts) and [blob store](../../packages/adapters/src/evidence-blobs.ts). Tests: [SDK](../../packages/sdk/test/sdk.test.ts), [repository parity](../../packages/adapters/test/repository-differential.test.ts), [migrations](../../packages/adapters/test/postgres-migrations.test.ts) and [storage races](../../packages/adapters/test/evidence-blobs.test.ts).
+Implementation: [request and result schemas](../../packages/contracts/src/media.ts), [worker](../../packages/sdk/src/worker.ts), [schema](../../packages/adapters/migrations/v3/001_initial.sql) with its [types](../../packages/adapters/src/database.generated.ts), [repository](../../packages/adapters/src/postgres.ts) and [blob store](../../packages/adapters/src/evidence-blobs.ts). Tests: [SDK](../../packages/sdk/test/sdk.test.ts), [repository parity](../../packages/adapters/test/repository-differential.test.ts), [cutover](../../test/e2e/cutover.test.ts) and [storage races](../../packages/adapters/test/evidence-blobs.test.ts).

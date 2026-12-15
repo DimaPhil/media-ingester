@@ -113,10 +113,11 @@ export class NodeEvidenceBlobs implements EvidenceBlobs {
       .execute(async (tx) => {
         await sql`SELECT pg_advisory_xact_lock(${EVIDENCE_BLOB_LOCK})`.execute(tx);
         const retained = await tx
-          .selectFrom('media_v2.artifacts')
-          .select('blob_ref')
-          .where('owner_id', '=', owner)
-          .where('blob_ref', 'in', names)
+          .selectFrom('media_v3.evidence_blobs as blob')
+          .innerJoin('media_v3.evidence as evidence', 'evidence.id', 'blob.evidence_id')
+          .select('blob.blob_ref')
+          .where('evidence.owner_id', '=', owner)
+          .where('blob.blob_ref', 'in', names)
           .execute();
         const keep = new Set(retained.map((row) => row.blob_ref));
         let removed = 0;

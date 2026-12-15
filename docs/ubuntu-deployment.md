@@ -78,9 +78,9 @@ Proxy failures that only the operator can fix fail Telegram jobs at once with `s
 
 For Neon, link the desired project and branch with `neon init` and run `neon deploy` from the repository root. The [Neon policy](../neon.ts) uses Postgres. Transfer the pulled `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the service environment over SSH. The API uses the pooled connection and the explicit migration command prefers the direct connection. Keep both URLs out of Git.
 
-For a replacement follow [offline cutover and rollback](../README.md#offline-cutover-and-rollback), including the drain and paired snapshot before migration. Do not mount v1 storage. Use an unused Compose project for **every** v2 command, login and automation run, for example `export COMPOSE_PROJECT_NAME=media-v2`. Confirm the resulting `media-data` volume is empty and set `MEDIA_INTERNAL_HOSTS` to the actual trusted internal host and port (for example `media-v2-api-1:4000`), updating internal clients too. Provision fresh writable cookie jars if needed and log in again in the new credential volumes. Never copy refresh tokens.
+To upgrade a `media_v2` installation follow [offline cutover and rollback](../README.md#offline-cutover-and-rollback), including the drain and paired snapshot before migration. Keep the existing Compose project (for example `COMPOSE_PROJECT_NAME=media-v2`) so the same `media-data` and credential volumes stay mounted: subscription logins and cookie jars carry over, and version 3 writes only under `/data/v3`. For a first installation use an unused Compose project, confirm the `media-data` volume is empty, set `MEDIA_INTERNAL_HOSTS` to the actual trusted internal host and port (for example `media-v2-api-1:4000`), updating internal clients too, and log in once in the new credential volumes. Never copy refresh tokens.
 
-Prepare the private service environment from the deployment example and configure [providers](../README.md#run). Back up all of `/data`, including `/data/v2/frames` and `/data/v2/evidence`, together with PostgreSQL. Do not expose the volume over HTTP. In the reviewed checkout with external traffic paused:
+Prepare the private service environment from the deployment example and configure [providers](../README.md#run). Back up all of `/data`, including `/data/v3/frames` and `/data/v3/evidence`, together with PostgreSQL. Do not expose the volume over HTTP. In the reviewed checkout with external traffic paused:
 
 ```sh
 docker compose build
@@ -88,7 +88,7 @@ docker compose run --rm api node dist/migrate.js
 docker compose up -d
 ```
 
-The migration creates only `media_v2`; startup checks it rather than migrating. Verify `/healthz` and authenticated `info`, then complete the [smoke and quality checks](../README.md#offline-cutover-and-rollback) before reopening traffic. Keep the old project stopped and intact for rollback; do not remove volumes.
+When upgrading from `media_v2`, run the migration as `node dist/migrate.js --carry-over-v2` to copy OAuth entries and processing defaults. The migration creates only `media_v3`; startup checks it rather than migrating. Verify `/healthz` and authenticated `info`, then complete the [smoke and quality checks](../README.md#offline-cutover-and-rollback) before reopening traffic. Keep the old project stopped and intact for rollback; do not remove volumes.
 
 ## Read job failures
 
