@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { createAuth, MemoryAuthStore } from '../src/auth/index.js';
 import { fetchClientMetadata, isPublicIpv4, metadataUrl } from '../src/auth/metadata.js';
+import { storedRecord, tokenSchema, unreadableAuthEntries } from '../src/auth/records.js';
 
 const network = vi.hoisted(() => ({ resolve4: vi.fn(), request: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ resolve4: network.resolve4 }));
@@ -372,6 +373,48 @@ describe('auth persistence and client metadata network boundary', () => {
     expect(await store.take('pruned')).toBeNull();
     await store.delete('new');
     expect(await store.get('new')).toBeNull();
+  });
+  it('parses stored records and names unreadable entries by kind only', () => {
+    const grant = {
+      clientId: 'media_client',
+      redirectUri,
+      challenge,
+      resource: `${issuer}/mcp`,
+      scopes: ['media:read'],
+      state: '',
+    };
+    const token = { resource: grant.resource, scopes: grant.scopes, expiresAt: 5 };
+    expect(storedRecord(tokenSchema, null)).toBeNull();
+    expect(storedRecord(tokenSchema, token)).toEqual(token);
+    expect(() => storedRecord(tokenSchema, { ...token, expiresAt: '5' })).toThrow();
+    const valid = [
+      {
+        key: 'client:a',
+        value: {
+          client_id: 'media_client',
+          client_name: 'Agent',
+          redirect_uris: [redirectUri],
+          application_type: 'web',
+        },
+      },
+      { key: 'consent:b', value: { grant, clientName: 'Agent', browserSecret: 'secret' } },
+      { key: 'code:c', value: grant },
+      { key: 'token:d', value: token },
+    ];
+    expect(unreadableAuthEntries(valid)).toEqual([]);
+    const failures = unreadableAuthEntries([
+      { key: 'token:hash-of-credential', value: { ...token, extra: true } },
+      { key: 'client:e', value: { client_id: 'media_client', client_name: 'Agent' } },
+      { key: 'legacy:f', value: {} },
+      { key: 'bare', value: {} },
+    ]);
+    expect(failures.map((failure) => failure.split(':')[0])).toEqual([
+      'auth token entry',
+      'auth client entry',
+      'auth legacy entry',
+      'auth unprefixed entry',
+    ]);
+    expect(failures.join('\n')).not.toContain('hash-of-credential');
   });
   it('rejects private, reserved and IPv6 destinations', () => {
     for (const address of [

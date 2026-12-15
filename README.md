@@ -139,11 +139,11 @@ media history --input '{"limit":20,"before":"<last-result-id>"}'
 
 ## Upgrade and rollback
 
-Schema changes ship as explicit migrations: the API refuses to start on a missing or older `media_v3` schema and never migrates on startup. `test/e2e/migrate.test.ts` covers the refusal and a repeatable migration. See [Ubuntu deployment](docs/ubuntu-deployment.md#start-the-service) for Compose specifics.
+Schema changes ship as explicit migrations: the API refuses to start on a missing or older `media_v3` schema and never migrates on startup. After migrating, `migrate` reads every stored document and auth record with this version's schemas and exits non-zero, listing the rows, if any cannot be read: a document change other than a new optional field needs a migration that rewrites the stored JSON. `test/e2e/migrate.test.ts` covers the refusal, a repeatable migration and the document check. See [Ubuntu deployment](docs/ubuntu-deployment.md#start-the-service) for Compose specifics.
 
 1. Rehearse on a disposable database first.
 2. Pause producers and let accepted jobs finish. Stop the API, snapshot the database and volume together and tag the running image for rollback.
-3. Run `node dist/migrate.js`, start the service and verify `/healthz`, authenticated `info`, `media methods` and one job of each kind you use, including history and figure retrieval.
+3. Run `node dist/migrate.js` and continue only if it succeeds. Start the service and verify `/healthz`, authenticated `info`, `media methods` and one job of each kind you use, including history and figure retrieval.
 
 **Rollback:** stop the new service, restore the paired snapshot if the migration changed the schema, and start the tagged image.
 

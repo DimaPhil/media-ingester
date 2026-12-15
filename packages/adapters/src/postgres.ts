@@ -333,6 +333,104 @@ function resultDocument(row: ResultRow) {
   return { ...resultFields(row), result: row.output };
 }
 
+const VERIFY_PAGE = 500;
+
+/** Loads rows after the last ID of the previous page until a short page ends the table. */
+async function eachPage<Row extends { id: string }>(
+  load: (after: string | undefined) => Promise<Row[]>,
+  visit: (rows: Row[]) => Promise<void> | void,
+) {
+  for (let after: string | undefined; ;) {
+    const rows = await load(after);
+    if (rows.length) await visit(rows);
+    if (rows.length < VERIFY_PAGE) return;
+    after = rows.at(-1)!.id;
+  }
+}
+
+/**
+ * Reads every stored job, chunk, evidence and result document with the schemas and invariants
+ * the service reads them with, and describes each row this version cannot read. Run after
+ * migrations so a document change without a backfill fails the deploy, not a later read.
+ */
+export async function findUnreadableDocuments(db: Database): Promise<string[]> {
+  const failures: string[] = [];
+  const check = (row: string, read: () => unknown) => {
+    try {
+      read();
+    } catch (error) {
+      failures.push(`${row}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  await db
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .execute(async (tx) => {
+      await eachPage(
+        (after) => {
+          let query = fullRows(tx)
+            .select(
+              sql<number>`(SELECT count(*)::integer FROM media_v3.job_chunks AS chunk WHERE chunk.job_id = jobs.id AND chunk.stage = 'answer')`.as(
+                'answer_chunks',
+              ),
+            )
+            .orderBy('jobs.id')
+            .limit(VERIFY_PAGE);
+          if (after) query = query.where('jobs.id', '>', after);
+          return query.execute();
+        },
+        async (rows) => {
+          for (const row of rows)
+            check(`job ${row.id}`, () => readHeader(row, { answer: row.answer_chunks, speech: 0 }));
+          const chunks = await tx
+            .selectFrom('media_v3.job_chunks')
+            .select(['job_id', 'stage', 'chunk_index', 'output'])
+            .where(
+              'job_id',
+              'in',
+              rows.map((row) => row.id),
+            )
+            .execute();
+          for (const chunk of chunks)
+            check(`job ${chunk.job_id} ${chunk.stage} chunk ${chunk.chunk_index}`, () =>
+              chunkOutputSchema.parse(chunk.output),
+            );
+        },
+      );
+      await eachPage(
+        (after) => {
+          let query = tx
+            .selectFrom('media_v3.evidence as evidence')
+            .selectAll('evidence')
+            .select(evidenceBlobs)
+            .orderBy('evidence.id')
+            .limit(VERIFY_PAGE);
+          if (after) query = query.where('evidence.id', '>', after);
+          return query.execute();
+        },
+        (rows) => {
+          for (const row of rows) check(`evidence ${row.id}`, () => readEvidence(row));
+        },
+      );
+      await eachPage(
+        (after) => {
+          let query = tx
+            .selectFrom('media_v3.results')
+            .selectAll()
+            .orderBy('id')
+            .limit(VERIFY_PAGE);
+          if (after) query = query.where('id', '>', after);
+          return query.execute();
+        },
+        (rows) => {
+          for (const row of rows)
+            check(`result ${row.id}`, () => processedMediaSchema.parse(resultDocument(row)));
+        },
+      );
+    });
+  return failures;
+}
+
 async function snapshot(
   tx: DatabaseTransaction,
   job: Header,

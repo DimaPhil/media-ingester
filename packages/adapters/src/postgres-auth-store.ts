@@ -35,6 +35,16 @@ export class PostgresAuthStore {
     return row && Number(row.expires_at) > this.now() ? (row.value as T) : null;
   }
 
+  /** Unexpired entries, for checking that this version can read every stored record. */
+  async entries(): Promise<Array<{ key: string; value: unknown }>> {
+    return this.database
+      .selectFrom('media_v3.auth_entries')
+      .select(['key', 'value'])
+      .where('expires_at', '>', String(this.now()))
+      .orderBy('key')
+      .execute();
+  }
+
   async delete(key: string): Promise<void> {
     await this.database.deleteFrom('media_v3.auth_entries').where('key', '=', key).execute();
   }

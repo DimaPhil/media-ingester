@@ -8,22 +8,10 @@ import {
   requireUniqueParameters,
   SCOPES,
 } from './protocol.js';
+import { consentSchema, storedRecord, type Consent, type Grant } from './records.js';
 import type { AuthStore } from './store.js';
 
 const TEN_MINUTES = 10 * 60 * 1000;
-export interface Grant {
-  clientId: string;
-  redirectUri: string;
-  challenge: string;
-  resource: string;
-  scopes: string[];
-  state: string;
-}
-interface Consent {
-  grant: Grant;
-  clientName: string;
-  browserSecret: string;
-}
 
 function escape(value: string): string {
   return value.replace(
@@ -105,7 +93,7 @@ export function createConsent(options: {
       return error('invalid_request', 'Invalid approval origin', 403);
     const params = await formParameters(request);
     const key = `consent:${hash(params.get('consent') ?? '')}`;
-    const consent = (await store.get(key)) as Consent | null;
+    const consent = storedRecord(consentSchema, await store.get(key));
     const browserSecret = cookie(request, cookieName);
     if (!consent || !browserSecret || !equal(browserSecret, consent.browserSecret))
       return error('invalid_request', 'Expired or invalid approval session', 403);

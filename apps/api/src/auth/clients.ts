@@ -12,7 +12,7 @@ export interface Client {
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function validateClient(value: unknown, id: string): Client {
+export function validateClient(value: unknown, id: string): Client {
   if (
     !record(value) ||
     typeof value.client_name !== 'string' ||

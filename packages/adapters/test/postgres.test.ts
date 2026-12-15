@@ -9,6 +9,7 @@ import type { JobRecord, Lease } from '@media-ingest/sdk';
 import { LeaseLostError } from '@media-ingest/sdk';
 import {
   applyMigrations,
+  findUnreadableDocuments,
   LATEST_MIGRATION_VERSION,
   PostgresAuthStore,
   PostgresJobRepository,
@@ -1083,6 +1084,58 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     });
   });
 
+  it('names stored documents this version cannot read', async () => {
+    const input = job();
+    await repository.enqueue(input);
+    const lease = (await repository.claim(0, 60_000))!;
+    expect(lease.job.id).toBe(input.id);
+    const chunk = { text: 'kept', segments: [], timeRanges: [], detectedLanguage: null };
+    await repository.savePlan(
+      input.id,
+      lease.token,
+      [{ index: 0, startMs: 0, endMs: 1 }],
+      'doc-check',
+      0,
+    );
+    await repository.saveChunk(input.id, lease.token, 0, chunk, 0);
+    await repository.complete(
+      input.id,
+      lease.token,
+      { ...chunk, kind: 'transcription', provider: 'openai', model: 'fixture' },
+      0,
+    );
+    const mine = async () =>
+      (await findUnreadableDocuments(database)).filter((failure) => failure.includes(input.id));
+    expect(await mine()).toEqual([]);
+    await sql`UPDATE media_v3.jobs SET request = jsonb_set(request, '{kind}', '"bogus"') WHERE id = ${input.id}`.execute(
+      database,
+    );
+    await sql`UPDATE media_v3.job_chunks SET output = jsonb_set(output, '{text}', '1') WHERE job_id = ${input.id}`.execute(
+      database,
+    );
+    await sql`UPDATE media_v3.results SET output = jsonb_set(output, '{text}', '1') WHERE id = ${input.id}`.execute(
+      database,
+    );
+    expect((await mine()).map((failure) => failure.slice(0, failure.indexOf(':')))).toEqual([
+      `job ${input.id}`,
+      `job ${input.id} answer chunk 0`,
+      `result ${input.id}`,
+    ]);
+    await database.deleteFrom('media_v3.jobs').where('id', '=', input.id).execute();
+    await database.deleteFrom('media_v3.results').where('id', '=', input.id).execute();
+  });
+  it('lists only unexpired auth entries', async () => {
+    let now = 100;
+    const auth = new PostgresAuthStore(database, () => now);
+    await auth.put(`${prefix}-live`, { kept: true }, 200);
+    await auth.put(`${prefix}-old`, {}, 100);
+    const listed = (await auth.entries()).filter((entry) => entry.key.startsWith(prefix));
+    expect(listed).toEqual([{ key: `${prefix}-live`, value: { kept: true } }]);
+    now = 200;
+    expect((await auth.entries()).filter((entry) => entry.key.startsWith(prefix))).toEqual([]);
+    await auth.delete(`${prefix}-live`);
+    await auth.delete(`${prefix}-old`);
+  });
   it('consumes OAuth codes exactly once and enforces expiry', async () => {
     let now = 100;
     const auth = new PostgresAuthStore(database, () => now);

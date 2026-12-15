@@ -1,17 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { Grant } from './consent.js';
 import { equal, error, formParameters, hash, HOUR, json, random, SCOPES } from './protocol.js';
+import { grantSchema, storedRecord, tokenSchema, type Token } from './records.js';
 import type { AuthStore } from './store.js';
 
 export interface Identity {
   isOwner?: true;
   ownerId: 'owner';
   scopes: string[];
-}
-interface Token {
-  resource: string;
-  scopes: string[];
-  expiresAt: number;
 }
 
 export function createTokens(
@@ -25,7 +20,7 @@ export function createTokens(
     if (!match || match[1]!.length > 4096) return null;
     if (equal(match[1]!, ownerToken))
       return { isOwner: true, ownerId: 'owner', scopes: [...SCOPES] };
-    const saved = (await store.get(`token:${hash(match[1]!)}`)) as Token | null;
+    const saved = storedRecord(tokenSchema, await store.get(`token:${hash(match[1]!)}`));
     if (!saved || saved.expiresAt <= now() || saved.resource !== target) return null;
     return { ownerId: 'owner', scopes: saved.scopes };
   }
@@ -35,7 +30,7 @@ export function createTokens(
     if (params.get('grant_type') !== 'authorization_code')
       return error('unsupported_grant_type', 'Only authorization_code is supported');
     const code = params.get('code') ?? '';
-    const grant = (await store.take(`code:${hash(code)}`)) as Grant | null;
+    const grant = storedRecord(grantSchema, await store.take(`code:${hash(code)}`));
     const verifier = params.get('code_verifier') ?? '';
     const challengeValue = createHash('sha256').update(verifier).digest('base64url');
     if (

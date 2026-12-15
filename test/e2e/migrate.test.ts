@@ -15,7 +15,7 @@ import {
 
 const run = promisify(execFile);
 
-it('refuses a missing or incomplete schema at startup and migrates repeatably', async () => {
+it('refuses a missing or incomplete schema at startup, migrates repeatably and checks stored records', async () => {
   const url = requireDisposableDatabase(process.env.TEST_DATABASE_URL ?? '');
   const database = createDatabase(url, 3);
   const root = await mkdtemp(join(tmpdir(), 'media-migrate-'));
@@ -70,6 +70,17 @@ it('refuses a missing or incomplete schema at startup and migrates repeatably', 
         ledger,
       );
       expect(await database.selectFrom('media_v3.jobs').select('id').execute()).toEqual([]);
+
+      // A stored record this version cannot read stops the deploy before the service starts.
+      await sql`INSERT INTO media_v3.auth_entries VALUES ('token:unreadable', '{"resource":1}', ${Date.now() + 60_000})`.execute(
+        database,
+      );
+      await expect(invoke('migrate')).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringMatching(/1 stored records cannot be read[\s\S]*auth token entry/),
+      });
+      await sql`DELETE FROM media_v3.auth_entries WHERE key = 'token:unreadable'`.execute(database);
+      expect((await invoke('migrate')).stdout).toContain('Stored documents are readable');
     } finally {
       await database.transaction().execute(async (transaction) => {
         await sql`DROP SCHEMA IF EXISTS media_v3 CASCADE`.execute(transaction);
