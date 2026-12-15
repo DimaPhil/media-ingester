@@ -54,11 +54,12 @@ Never bind-mount a host shim, bake credentials into an image, print or inspect c
 
 YouTube downloads read a YouTube-only cookie jar from the media volume. Set `YT_DLP_COOKIES_PATH=/data/cookies/youtube.txt` (or the YouTube entry of `YT_DLP_AUTH_JSON`) in the deployment environment. Public videos download without cookies; the jar matters for content that needs an account.
 
-YouTube rotates session cookies only inside a live browser, so a static export goes stale. Sign in on youtube.com itself (not only to the Google account) in a normal window of the host's snap Firefox on the desktop session, then quit Firefox. Prefer a secondary account. The [refresh script](../scripts/refresh-youtube-cookies.py) reads the default profile (or the profile directory named as its argument) read-only and keeps unexpired first-party `youtube.com` cookies only. With `--visit` it first opens YouTube in the desktop Firefox so the session rotates, then quits the browser if it started it; with Firefox already open it only adds a tab. Before replacing the jar atomically through a one-off `api` container, it checks the export against a login-only YouTube feed. A logged-out or failed export leaves the previous jar in place and exits non-zero.
+YouTube rotates session cookies only inside a live browser, so a static export goes stale. Sign in on youtube.com itself (not only to the Google account) in a normal window of the host's snap Firefox on the desktop session, then quit Firefox. Prefer a secondary account. The [refresh script](../scripts/refresh-youtube-cookies.py) reads the default profile (or the profile directory named as its argument) read-only and keeps unexpired first-party `youtube.com` cookies only. With `--visit` it first opens YouTube in the desktop Firefox so the session rotates, then quits the browser if it started it; with Firefox already open it only adds a tab. Before replacing the jar atomically through a one-off `api` container, it checks the export against a login-only YouTube feed. A logged-out or failed export leaves the previous jar in place and exits non-zero. The jar goes to the checkout's default Compose project unless `--project` names one; repeat `--project` to feed several stacks from one export, and pass the same flags with `--install-timer` so the timer keeps them.
 
 ```sh
 scripts/refresh-youtube-cookies.py --visit         # refresh once
 scripts/refresh-youtube-cookies.py --install-timer # weekly systemd user timer running --visit
+scripts/refresh-youtube-cookies.py --install-timer --project media-ingester --project media-v2 # one export, two stacks
 systemctl --user status media-ingest-youtube-cookies.service
 ```
 

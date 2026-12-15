@@ -7,11 +7,13 @@ letting the session rotate before export. The exported jar is checked against a 
 feed before it replaces the deployed jar; a logged-out export never overwrites the previous jar.
 
 The jar lands at /data/cookies/youtube.txt in the deployment's media volume; point
-YT_DLP_COOKIES_PATH (or the YouTube entry of YT_DLP_AUTH_JSON) at it. Compose runs in this checkout.
+YT_DLP_COOKIES_PATH (or the YouTube entry of YT_DLP_AUTH_JSON) at it. Compose runs in this checkout; each
+--project installs the same export into that Compose project's volume (default: the checkout's project).
 """
 import argparse
 import configparser
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -34,6 +36,12 @@ if [ "$VERIFY" = 1 ]; then
   yt-dlp --cookies /tmp/jar-check --flat-playlist -I 1 --simulate --quiet --no-warnings -O id :ytsubs >/dev/null || exit 3
 fi
 mv -f "$tmp" /data/cookies/youtube.txt"""
+
+
+def compose_project(name: str) -> str:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+        raise argparse.ArgumentTypeError("Compose project names use lowercase letters, digits, '-' and '_'.")
+    return name
 
 
 def default_profile() -> str:
@@ -137,10 +145,10 @@ def export_cookies(profile: Path) -> list[str]:
     return lines
 
 
-def install_jar(lines: list[str], verify: bool) -> None:
+def install_jar(lines: list[str], verify: bool, project: str | None) -> None:
     result = subprocess.run(
-        ["docker", "compose", "run", "--rm", "--no-deps", "-T", "-e", f"VERIFY={int(verify)}",
-         "--entrypoint", "sh", "api", "-ec", INSTALL_JAR],
+        ["docker", "compose", *(["-p", project] if project else []), "run", "--rm", "--no-deps", "-T",
+         "-e", f"VERIFY={int(verify)}", "--entrypoint", "sh", "api", "-ec", INSTALL_JAR],
         input=("\n".join(lines) + "\n").encode(), cwd=repo_root, stdout=subprocess.DEVNULL,
     )
     if result.returncode == LOGGED_OUT_EXIT:
@@ -149,13 +157,15 @@ def install_jar(lines: list[str], verify: bool) -> None:
             "Log in to YouTube in the desktop Firefox, then rerun."
         )
     if result.returncode:
-        raise SystemExit(f"Installing the cookie jar failed with status {result.returncode}.")
+        raise SystemExit(f"Installing the cookie jar into {project or 'the default project'} failed with status {result.returncode}.")
 
 
-def install_timer(profile_arg: str | None, schedule: str, seconds: int) -> None:
+def install_timer(profile_arg: str | None, projects: list[str], schedule: str, seconds: int) -> None:
     units = Path.home() / ".config/systemd/user"
     units.mkdir(parents=True, exist_ok=True)
     command = [str(Path(__file__).resolve()), "--visit", "--visit-seconds", str(seconds)]
+    for project in projects:
+        command += ["--project", project]
     if profile_arg:
         command.append(profile_arg)
     (units / f"{UNIT}.service").write_text(
@@ -179,18 +189,23 @@ def main() -> None:
     parser.add_argument("--visit", action="store_true", help="open YouTube in the desktop Firefox before exporting")
     parser.add_argument("--visit-seconds", type=int, default=90, help="how long to keep YouTube open (default 90)")
     parser.add_argument("--no-verify", action="store_true", help="install the jar without checking that it is logged in")
+    parser.add_argument("--project", action="append", default=[], type=compose_project,
+                        help="Compose project to install the jar into; repeat for several (default: the checkout's project)")
     parser.add_argument("--install-timer", action="store_true", help="install and enable a systemd user timer running --visit")
     parser.add_argument("--schedule", default="Sun *-*-* 05:00:00", help="timer OnCalendar value (default weekly, Sunday 05:00)")
     args = parser.parse_args()
     if args.install_timer:
         resolve_profile(args.profile)
-        install_timer(args.profile, args.schedule, args.visit_seconds)
+        install_timer(args.profile, args.project, args.schedule, args.visit_seconds)
         return
     profile = resolve_profile(args.profile)
     if args.visit:
         visit_youtube(profile, args.visit_seconds)
-    install_jar(export_cookies(profile), verify=not args.no_verify)
-    print("YouTube-only cookie jar refreshed" + ("." if args.no_verify else " and verified as logged in."))
+    lines = export_cookies(profile)
+    for project in args.project or [None]:
+        install_jar(lines, verify=not args.no_verify, project=project)
+        print(f"YouTube-only cookie jar refreshed in {project or 'the default project'}"
+              + ("." if args.no_verify else " and verified as logged in."))
 
 
 if __name__ == "__main__":
