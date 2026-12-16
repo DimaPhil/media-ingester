@@ -63,8 +63,71 @@ export function sanitizeDetails(details: Record<string, unknown>): ErrorDetails 
 }
 
 /**
+ * How a child process ended, from the adapters' `CommandError`, matched by name like the logs do
+ * so the SDK does not depend on the adapters. Arguments are never kept; `stderrTail` is the
+ * adapter's sanitized end of stderr, without addresses, paths or tokens.
+ */
+function commandDetails(error: unknown): Record<string, unknown> {
+  if (!(error instanceof Error) || error.name !== 'CommandError') return {};
+  const { tool, exitCode, signal, timedOut, missing, errorCode, stderrTail } = error as Error &
+    Record<string, unknown>;
+  return {
+    tool: typeof tool === 'string' && /^[\w.-]{1,40}$/u.test(tool) ? tool : undefined,
+    exitCode: typeof exitCode === 'number' ? exitCode : undefined,
+    signal: typeof signal === 'string' ? signal : undefined,
+    timedOut: typeof timedOut === 'boolean' ? timedOut : undefined,
+    missing: missing === true ? true : undefined,
+    errorCode: typeof errorCode === 'string' ? errorCode : undefined,
+    stderr: typeof stderrTail === 'string' && stderrTail ? stderrTail : undefined,
+  };
+}
+
+/** Error classes that mean a programming or validation error: the same input fails again. */
+const deterministicNames = new Set([
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'ZodError',
+]);
+/** Node codes for an invalid call rather than a failing system. */
+const deterministicCodes = /^ERR_(?:OUT_OF_RANGE|INVALID_|CHILD_PROCESS_STDIO_MAXBUFFER)/;
+/** A tool that exited because the machine ran out of something; another attempt may succeed. */
+const resourceExhausted =
+  /No space left on device|Cannot allocate memory|Resource temporarily unavailable|Too many open files/i;
+
+/**
+ * Whether an unclassified failure may pass on another attempt. Deterministic for the input, and
+ * so not retryable: a tool that exited with a non-zero code (unless it ran out of disk or memory),
+ * a tool that could not be started or rejected its options, and validation or programming errors.
+ * Still retryable: a tool killed by a signal or its time limit (memory pressure, load), system
+ * and driver errors (connection resets, pool timeouts) and anything unrecognized.
+ */
+function transientFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return true;
+  const code = (error as { code?: unknown }).code;
+  if (error.name === 'CommandError') {
+    const failure = error as Error & {
+      exitCode?: unknown;
+      missing?: unknown;
+      timedOut?: unknown;
+      errorCode?: unknown;
+      stderr?: unknown;
+    };
+    if (failure.missing === true) return false;
+    if (failure.timedOut === true) return true;
+    if (typeof failure.exitCode === 'number')
+      return typeof failure.stderr === 'string' && resourceExhausted.test(failure.stderr);
+    return !(typeof failure.errorCode === 'string' && deterministicCodes.test(failure.errorCode));
+  }
+  if (typeof code === 'string' && deterministicCodes.test(code)) return false;
+  return !deterministicNames.has(error.name);
+}
+
+/**
  * Durable failure for a job: a `MediaError` keeps its code and gains the worker's context; any
- * other error stays `processing_failed` and records only its class name.
+ * other error is `processing_failed` with its class name, how a child process ended and whether
+ * another attempt can help.
  */
 export function describeFailure(error: unknown, context: Record<string, unknown>): JobError {
   if (error instanceof MediaError) {
@@ -78,11 +141,15 @@ export function describeFailure(error: unknown, context: Record<string, unknown>
   }
   const errorName =
     error instanceof Error ? error.name : typeof error === 'object' ? 'UnknownError' : typeof error;
-  const details = sanitizeDetails({ ...context, errorName });
+  const command = commandDetails(error);
+  const details = sanitizeDetails({ ...context, errorName, ...command });
   return {
     code: 'processing_failed',
-    message: 'Media processing failed; check server logs',
-    retryable: true,
+    // A CommandError message names only the tool and how it ended, never arguments or output.
+    message: command.tool
+      ? `Media processing failed: ${(error as Error).message}`
+      : 'Media processing failed; check server logs',
+    retryable: transientFailure(error),
     ...(details ? { details } : {}),
   };
 }

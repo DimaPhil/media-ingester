@@ -97,6 +97,18 @@ export function selectDistinct<T extends { hash: bigint }>(
 }
 
 /**
+ * An ffmpeg expression that is non-zero when any of `terms` is. ffmpeg 5.1 cannot parse a flat sum
+ * of more than 100 terms, so the sum is nested as a balanced binary tree: each parenthesized level
+ * adds two terms and 240 terms nest eight levels deep.
+ */
+export function anyOf(terms: string[]): string {
+  if (!terms.length) return '0';
+  if (terms.length === 1) return terms[0]!;
+  const middle = Math.ceil(terms.length / 2);
+  return `(${anyOf(terms.slice(0, middle))}+${anyOf(terms.slice(middle))})`;
+}
+
+/**
  * One frame per second, each the frame on screen at that whole second. The default rounding picks
  * a frame up to half a second later, which is not the frame the article later renders by seeking.
  */
@@ -138,7 +150,7 @@ export async function candidateFrames(
   const hashPath = join(directory, 'thumbnails.gray');
   // After `fps=1` the frame time is a whole number of seconds, and `-frame_pts` names each JPEG
   // by that number, so a missing frame cannot shift the others.
-  const picked = seconds.map((second) => `eq(t\\,${second})`).join('+');
+  const picked = anyOf(seconds.map((second) => `eq(t\\,${second})`));
   await run([
     '-filter_complex',
     `[0:V:0]${SAMPLING},select='${picked}',split[full][small];` +

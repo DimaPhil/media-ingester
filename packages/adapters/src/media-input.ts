@@ -9,6 +9,7 @@ export function unreadable(error: unknown, subject = 'Media'): unknown {
   return new MediaError('invalid_media', `${subject} is not a readable media file`, false, {
     tool: error.tool,
     exitCode: error.exitCode,
+    ...(error.stderrTail ? { stderr: error.stderrTail } : {}),
   });
 }
 

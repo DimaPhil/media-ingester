@@ -40,7 +40,10 @@ export async function prepareVisuals(
         window.endMs,
         join(workspace, 'scenes'),
         context.signal,
-        { ffmpegPath: options.ffmpegPath, timeoutMs: Math.max(15 * 60_000, window.endMs / 4) },
+        {
+          ffmpegPath: options.ffmpegPath,
+          timeoutMs: Math.max(15 * 60_000, Math.ceil(window.endMs / 4)),
+        },
       );
       return await Promise.all(
         candidates.map(async ({ id, atMs, path }) => ({

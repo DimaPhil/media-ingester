@@ -1,7 +1,7 @@
 import { NodeProviders } from '../src/providers.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,7 @@ import type { ArticleRequest } from '@media-ingest/contracts';
 import type { ArticleDraft, ChunkOutput } from '@media-ingest/sdk';
 import { NodeArticles } from '../src/article/articles.js';
 import {
+  anyOf,
   candidateFrames,
   candidateSeconds,
   differenceHash,
@@ -42,6 +43,7 @@ let root: string;
 let slides: string;
 let still: string;
 let audio: string;
+let busy: string;
 beforeAll(async () => {
   // Credential homes must be canonical; macOS tmpdir() is under the /var -> /private/var symlink.
   root = await realpath(await mkdtemp(join(tmpdir(), 'media-article-')));
@@ -96,6 +98,21 @@ beforeAll(async () => {
     still,
   );
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=d=3'], audio);
+  // A tiny video whose picture changes every second for 130 seconds: well over 100 candidates.
+  busy = join(root, 'busy.mp4');
+  await ffmpeg(
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      "nullsrc=s=64x36:r=1:d=130,geq=lum='255*mod(floor(X/8)+floor(Y/6)+N\\,2)*mod(N*37+X\\,256)/255':cb=128:cr=128",
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+    ],
+    busy,
+  );
 }, 60_000);
 afterAll(() => rm(root, { recursive: true, force: true }));
 
@@ -215,6 +232,33 @@ describe('candidate frames', () => {
       const bytes = await readFile(frame.path);
       expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
     }
+  });
+  it('nests the selection so ffmpeg 5.1 parses any number of seconds', () => {
+    expect(anyOf([])).toBe('0');
+    expect(anyOf(['a'])).toBe('a');
+    expect(anyOf(['a', 'b', 'c'])).toBe('((a+b)+c)');
+    for (const count of [2, 99, 100, 101, 240]) {
+      const terms = Array.from({ length: count }, (_, index) => `t${index}`);
+      const expression = anyOf(terms);
+      // Every term once, in order, and never more than two terms summed at one level.
+      expect(expression.match(/t\d+/g)).toEqual(terms);
+      expect(expression).not.toMatch(/\+[^()]*\+/);
+      let depth = 0;
+      let deepest = 0;
+      for (const character of expression) {
+        depth += character === '(' ? 1 : character === ')' ? -1 : 0;
+        deepest = Math.max(deepest, depth);
+      }
+      expect(deepest).toBe(Math.ceil(Math.log2(count)));
+    }
+  });
+  it('decodes well over 100 candidate seconds in one pass', async () => {
+    const directory = join(root, 'busy-candidates');
+    const frames = await candidateFrames(busy, 130_000, directory, signal);
+    const written = (await readdir(directory)).filter((name) => name.endsWith('.jpg'));
+    expect(written.length).toBeGreaterThan(100);
+    expect(frames.length).toBeGreaterThan(1);
+    expect(frames.length).toBeLessThanOrEqual(MAX_CANDIDATES);
   });
   it('offers one frame of a video that never changes and classifies unreadable video', async () => {
     const frames = await candidateFrames(still, 12_000, join(root, 'still-candidates'), signal);
