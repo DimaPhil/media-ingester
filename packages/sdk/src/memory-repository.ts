@@ -20,6 +20,7 @@ import {
 } from './invariants.js';
 import { chunkOutputSchema, type Preparation } from './documents.js';
 import type {
+  CanceledJob,
   Chunk,
   ChunkOutput,
   Finalization,
@@ -497,11 +498,11 @@ export class MemoryJobRepository implements JobRepository {
     return structuredClone(jobSnapshot(queued));
   }
 
-  async cancel(ownerId: string, id: string, error: JobError, now: number): Promise<JobSnapshot> {
+  async cancel(ownerId: string, id: string, error: JobError, now: number): Promise<CanceledJob> {
     const job = this.jobs.get(id);
     if (!job || job.ownerId !== ownerId) throw new MediaError('not_found', 'Job not found');
     if (job.status !== 'queued' && job.status !== 'running')
-      return structuredClone(jobSnapshot(job));
+      return { job: structuredClone(jobSnapshot(job)), ended: null };
     const canceled: JobRecord = {
       ...job,
       status: 'failed',
@@ -513,7 +514,10 @@ export class MemoryJobRepository implements JobRepository {
     };
     this.commit(canceled);
     this.record(id, jobEvent(now, job.attempt, 'canceled', job.stage));
-    return structuredClone(jobSnapshot(canceled));
+    return {
+      job: structuredClone(jobSnapshot(canceled)),
+      ended: { attempt: job.attempt, leaseToken: job.leaseToken },
+    };
   }
 
   async events(ownerId: string, id: string): Promise<JobEvent[] | null> {

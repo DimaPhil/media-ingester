@@ -3,26 +3,86 @@ import { basename } from 'node:path';
 /** Longest stderr tail kept for diagnostics; job error details are capped at 200 characters. */
 const STDERR_TAIL = 180;
 
+/** Ends of a path, a quoted string or a header value in ffmpeg and yt-dlp messages. */
+const QUOTES = `'"\u2018\u2019\u201c\u201d\``;
+/** A field that can carry a credential, such as `token=`, `api_key:` or `X-Session-Id:`. */
+const CREDENTIAL_FIELD =
+  /\b([\w-]*(?:token|secret|passw(?:or)?d|pwd|key|auth|credentials?|session(?:[_-]?id)?|signature|sig|cookie))(\s*[=:]\s*)(?:"[^"\n]*"?|'[^'\n]*'?|[^\s,;&]+)/gi;
+/** A whole header or scheme whose value is a credential, to the end of its line. */
+const CREDENTIAL_LINE =
+  /\b((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|auth))\b\s*[:=].*$/gim;
+const CREDENTIAL_SCHEME = /\b(bearer|basic|digest|token)(\s+)[^\s,;]+/gi;
+/** Quoted text holding a path separator: a file name in quotes can contain anything. */
+const QUOTED_PATH = new RegExp(
+  `([${QUOTES}])[^${QUOTES}\\n]*[/\\\\][^${QUOTES}\\n]*(?:[${QUOTES}]|$)`,
+  'gm',
+);
+/** Splits a line at `: ` and quotes, which end an unquoted path in ffmpeg and yt-dlp messages. */
+const SEGMENT_END = new RegExp(`(:(?= |$)|[${QUOTES}])`);
+/** Start of an absolute path: `/`, `~/`, `./`, `../` or a drive letter, after a word boundary. */
+const ABSOLUTE_PATH = /(^|[\s(=[,])(?:(?:~|\.{1,2})?\/|[A-Za-z]:\\|\\\\)/;
+/**
+ * A relative path such as `Videos/name.mp4` or `a/secret`: letters on at least one side of a
+ * separator, two or more on one. `1/2`, `N/A` and rates such as `MiB/s` stay readable.
+ */
+const RELATIVE_PATH = /[A-Za-z]{2}[/\\]+(?!s\b)\w|\w[/\\]+[A-Za-z]{2}/;
+
+/**
+ * Replaces paths in one line. An absolute path runs, spaces included, from its start to the next
+ * `: `, quote or end of line; a segment holding a relative path is replaced whole.
+ */
+function redactPaths(line: string): string {
+  return line
+    .split(SEGMENT_END)
+    .map((segment, index) => {
+      if (index % 2 === 1 || segment.includes('<path>')) return segment;
+      const absolute = ABSOLUTE_PATH.exec(segment);
+      if (absolute) return `${segment.slice(0, absolute.index)}${absolute[1]}<path>`;
+      // ffmpeg context tags such as `[out#0/mp4]` name a muxer, not a file.
+      if (RELATIVE_PATH.test(segment.replace(/\[[\w#:/.-]*\]/g, '')))
+        return `${segment.match(/^\s*/)![0]}<path>`;
+      return segment;
+    })
+    .join('');
+}
+
 /**
  * The end of a tool's stderr with anything that could name a private resource replaced:
- * addresses, absolute paths (workspace, cookie and credential files), query parameters and long
- * token-like runs. Control characters and repeated whitespace are collapsed.
+ * credentials (whole header values and `key=value` fields), addresses, quoted strings and paths
+ * holding a separator (through spaces, up to `: `, a quote or the end of the line), query
+ * parameters and long token-like runs. It errs toward replacing too much. Control characters and
+ * repeated whitespace are collapsed.
  */
 export function sanitizeStderr(stderr: string, limit = STDERR_TAIL): string {
-  // Only the end is kept; cut at whitespace so no fragment of an address or path survives.
-  const window = stderr.length > 8 * limit ? stderr.slice(-8 * limit) : stderr;
-  const tail = window === stderr ? window : window.slice(window.search(/\s/) + 1 || window.length);
+  // Only the end is kept, from a line start (else a whitespace) so no fragment of a path,
+  // address or credential survives the cut. Carriage returns end progress lines.
+  const text = stderr.replace(/\r\n?/g, '\n');
+  const window = text.length > 8 * limit ? text.slice(-8 * limit) : text;
+  const line = window.indexOf('\n');
+  const tail =
+    window === text
+      ? window
+      : line >= 0 && window.slice(line + 1).trim()
+        ? window.slice(line + 1)
+        : window.slice(window.search(/\s/) + 1 || window.length);
   const printable = Array.from(tail, (character) => {
     const code = character.charCodeAt(0);
-    return code < 0x20 || code === 0x7f ? ' ' : character;
+    return character !== '\n' && (code < 0x20 || code === 0x7f) ? ' ' : character;
   }).join('');
   const clean = printable
+    .replace(CREDENTIAL_LINE, '$1: <redacted>')
+    .replace(CREDENTIAL_SCHEME, '$1$2<redacted>')
+    .replace(CREDENTIAL_FIELD, (match, key: string, separator: string) =>
+      /<redacted>$/.test(match) ? match : `${key}${separator}<redacted>`,
+    )
+    .replace(/ @ 0x[0-9a-f]+/gi, '')
     .replace(/[a-z][a-z\d+.-]*:\/\/\S*/gi, '<url>')
-    .replace(/(^|[\s'"(=:])(?:~|\.{1,2})?\/[^\s'"),;]+/g, '$1<path>')
-    .replace(/[A-Za-z]:\\[^\s'"),;]+/g, '<path>')
+    .replace(QUOTED_PATH, (_match, quote: string) => `${quote}<path>${quote}`)
+    .split('\n')
+    .map(redactPaths)
+    .join('\n')
     .replace(/[?&][\w.-]+=[^\s&'"]*/g, '<param>')
     .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '<redacted>')
-    .replace(/ @ 0x[0-9a-f]+/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
   return clean.length > limit ? `…${clean.slice(clean.length - limit + 1)}` : clean;

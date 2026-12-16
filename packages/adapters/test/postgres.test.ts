@@ -872,7 +872,13 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await expect(repository.cancel('other', queued.id, canceled, 3000)).rejects.toMatchObject({
       code: 'not_found',
     });
-    const stopped = await repository.cancel(queued.ownerId, queued.id, canceled, 3000);
+    const { job: stopped, ended } = await repository.cancel(
+      queued.ownerId,
+      queued.id,
+      canceled,
+      3000,
+    );
+    expect(ended).toEqual({ attempt: 0, leaseToken: null });
     expect(stopped).toMatchObject({ status: 'failed', stage: 'failed', error: canceled });
     expect(stopped).toEqual(await repository.get(queued.ownerId, queued.id));
     expect(await repository.claim(3001, 60_000)).toBeNull();
@@ -883,9 +889,9 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     const plan = [{ index: 0, startMs: 0, endMs: 1000 }];
     await repository.savePlan(running.id, lease.token, plan, 'sha256:original', 3003);
     expect(await repository.cancel(running.ownerId, running.id, canceled, 3004)).toMatchObject({
-      status: 'failed',
-      error: canceled,
-      totalChunks: 1,
+      job: { status: 'failed', error: canceled, totalChunks: 1 },
+      // The ended attempt and its lease, so the caller aborts that run and no newer one.
+      ended: { attempt: 1, leaseToken: lease.token },
     });
     const output = { text: 'late', segments: [], timeRanges: [], detectedLanguage: 'en' };
     const result = {
@@ -911,7 +917,10 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
       await expect(write()).rejects.toBeInstanceOf(LeaseLostError);
     const after = await repository.get(running.ownerId, running.id);
     expect(after).toMatchObject({ status: 'failed', error: canceled, completedChunks: 0 });
-    expect(await repository.cancel(running.ownerId, running.id, canceled, 3006)).toEqual(after);
+    expect(await repository.cancel(running.ownerId, running.id, canceled, 3006)).toEqual({
+      job: after,
+      ended: null,
+    });
 
     await repository.retry(running.ownerId, running.id, 3007);
     const again = (await repository.claim(3008, 60_000))!;
@@ -920,7 +929,10 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await repository.complete(running.id, again.token, result, 3010);
     const completed = await repository.get(running.ownerId, running.id);
     expect(completed?.status).toBe('completed');
-    expect(await repository.cancel(running.ownerId, running.id, canceled, 3011)).toEqual(completed);
+    expect(await repository.cancel(running.ownerId, running.id, canceled, 3011)).toEqual({
+      job: completed,
+      ended: null,
+    });
   });
 
   it('records the job timeline with each write, keeps the latest events and deletes them with the job', async () => {

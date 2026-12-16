@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describeFailure } from '@media-ingest/sdk';
+import { CommandError } from '../src/command-error.js';
 import { NodeFiles } from '../src/files.js';
 import { NodeMedia } from '../src/media.js';
+import { unreadable } from '../src/media-input.js';
 import { probeMedia } from '../src/probe.js';
 import { prepareVisuals } from '../src/subscription-media.js';
 
@@ -123,6 +126,32 @@ describe('media probing', () => {
     expect(await probeMedia(path, { signal: context.signal, run })).toMatchObject({
       durationMs: 4500,
       hasAudio: true,
+    });
+  });
+
+  it('keeps a tool that ran out of disk, memory or file handles retryable, not invalid_media', async () => {
+    const { root, context } = await setup();
+    const path = join(root, 'clip.mp4');
+    await writeFile(path, 'clip');
+    const failed = (stderr: string) =>
+      new CommandError('ffmpeg', 1, null, false, false, { stderr: `[out#0/mp4] ${stderr}` });
+    for (const stderr of [
+      'Error writing trailer: No space left on device',
+      'Cannot allocate memory',
+      'Too many open files',
+    ]) {
+      const exhausted = failed(stderr);
+      const run = vi.fn(async () => Promise.reject(exhausted));
+      await expect(probeMedia(path, { signal: context.signal, run })).rejects.toBe(exhausted);
+      expect(unreadable(exhausted, 'Video')).toBe(exhausted);
+      expect(describeFailure(exhausted, { stage: 'inspecting' })).toMatchObject({
+        code: 'processing_failed',
+        retryable: true,
+      });
+    }
+    expect(unreadable(failed('Invalid data found when processing input'))).toMatchObject({
+      code: 'invalid_media',
+      retryable: false,
     });
   });
 

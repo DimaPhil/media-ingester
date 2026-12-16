@@ -653,6 +653,41 @@ describe('job page', () => {
     expect(element('job-missing-actions').hidden).toBe(false);
     await openJobPage('not-a-job');
     await vi.waitFor(() => expect(element('job-missing').hidden).toBe(false));
+    expect(element('job-refresh').textContent).toMatch(/^Checked /);
+  });
+
+  it('treats a malformed escape in the job URL as an unknown job', async () => {
+    for (const segment of ['%ZZ', '%E0%A4%A']) {
+      fetcher.mockClear();
+      await openJobPage(segment);
+      await vi.waitFor(() => expect(element('job-missing').hidden).toBe(false));
+      expect(element('job-title').textContent).toBe('Job not found');
+      expect(element('job-refresh').textContent).toMatch(/^Checked /);
+      expect(element('job-missing-actions').hidden).toBe(true);
+      // Not a job ID, so no job request is made for it.
+      const paths = fetcher.mock.calls.map(
+        ([path]) => new URL(path as string, 'http://l').pathname,
+      );
+      expect(
+        paths.filter((path) => path.startsWith('/v1/jobs/') || path.startsWith('/v1/history/')),
+      ).toEqual([]);
+    }
+  });
+
+  it('disarms cancel on sign-out, so the first click after signing in again only arms it', async () => {
+    await openJobPage(id);
+    await vi.waitFor(() => expect(element('job-cancel').hidden).toBe(false));
+    element('job-cancel').click();
+    expect(element('job-cancel').textContent).toBe('Click again to cancel');
+    element('sign-out').click();
+    expect(element('job-cancel').textContent).toBe('Cancel job');
+    element<HTMLInputElement>('owner-token').value = token;
+    element('login-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(element('job-body').hidden).toBe(false));
+    element('job-cancel').click();
+    expect(element('job-cancel').textContent).toBe('Click again to cancel');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(canceled).toBe(false);
   });
 
   it('links jobs in every overview list to their page', async () => {

@@ -38,6 +38,7 @@ import {
   type Finalization,
   type JobRecord,
   type JobRepository,
+  type CanceledJob,
   type JobSnapshot,
   type Lease,
   type ListJobs,
@@ -1118,7 +1119,7 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
 
-  async cancel(ownerId: string, id: string, error: JobError, _now: number): Promise<JobSnapshot> {
+  async cancel(ownerId: string, id: string, error: JobError, _now: number): Promise<CanceledJob> {
     return this.db.transaction().execute(async (transaction) => {
       // The row lock orders the cancel against a claim, renewal or fenced write of the same job.
       const row = await fullRows(transaction)
@@ -1129,7 +1130,9 @@ export class PostgresJobRepository implements JobRepository {
       if (!row) throw new MediaError('not_found', 'Job not found');
       const counts = await countChunks(transaction, id);
       const job = readHeader(row, counts);
+      let ended: CanceledJob['ended'] = null;
       if (row.status === 'queued' || row.status === 'running') {
+        ended = { attempt: job.attempt, leaseToken: job.leaseToken };
         const now = await readClock(transaction, this.clock);
         await appendEvent(transaction, id, jobEvent(now, job.attempt, 'canceled', job.stage));
         Object.assign(job, {
@@ -1142,7 +1145,7 @@ export class PostgresJobRepository implements JobRepository {
         });
         await writeJob(transaction, job);
       }
-      return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
+      return { job: jobSnapshot({ ...job, completedSpeechChunks: counts.speech }), ended };
     });
   }
 

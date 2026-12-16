@@ -1,11 +1,15 @@
 import { open } from 'node:fs/promises';
-import { MediaError } from '@media-ingest/sdk';
+import { MediaError, ranOutOfResources } from '@media-ingest/sdk';
 import { runCommand } from './run-command.js';
 import { CommandError } from './command-error.js';
 
-/** A media tool that ran and rejected the input means the file is not usable media. */
+/**
+ * A media tool that ran and rejected the input means the file is not usable media. A tool that
+ * ran out of disk, memory or file handles stays a retryable `CommandError`: the input may be fine.
+ */
 export function unreadable(error: unknown, subject = 'Media'): unknown {
   if (!(error instanceof CommandError) || error.exitCode === null) return error;
+  if (ranOutOfResources(error.stderr)) return error;
   return new MediaError('invalid_media', `${subject} is not a readable media file`, false, {
     tool: error.tool,
     exitCode: error.exitCode,

@@ -67,7 +67,7 @@ describe('runCommand failures', () => {
       node,
       [
         '-e',
-        'console.error("Error opening input /data/v3/work/job/a.webm via https://h.example/v?sig=1 token " + "a".repeat(40)); process.exit(1)',
+        'console.error("Error opening input /data/v3/work/job/a.webm\\nvia https://h.example/v?sig=1 token " + "a".repeat(40)); process.exit(1)',
       ],
       new AbortController().signal,
     ).catch((error: unknown) => error)) as CommandError;
@@ -81,7 +81,49 @@ describe('runCommand failures', () => {
       sanitizeStderr("[Parsed_select_0 @ 0x5921ec2cb300] Error while parsing expression 'eq(t,1)'"),
     ).toBe("[Parsed_select_0] Error while parsing expression 'eq(t,1)'");
     expect(sanitizeStderr('C:\\Users\\me\\a.mp4: Invalid data, ratio 1/2, N/A, ./x/y ~/z')).toBe(
-      '<path> Invalid data, ratio 1/2, N/A, <path> <path>',
+      '<path>: Invalid data, ratio 1/2, N/A, <path>',
     );
+  });
+  it('redacts short credentials whole and paths with spaces through their end', () => {
+    const cases: [string, string][] = [
+      ['Authorization: Bearer short-private-token', 'Authorization: <redacted>'],
+      ['proxy rejected Basic dXNlcjpw, retrying', 'proxy rejected Basic <redacted>, retrying'],
+      ['Cookie: SID=xyz; HSID=abc', 'Cookie: <redacted>'],
+      [
+        'token=abc password=hunter2 api_key: "a b c" X-Api-Key: k1 secret: s3',
+        'token=<redacted> password=<redacted> api_key: <redacted> X-Api-Key: <redacted>',
+      ],
+      [
+        "Error opening input file '/home/user/Private Files/video.mov'.",
+        "Error opening input file '<path>'.",
+      ],
+      ['"relative dir/Private Files/video.mov": Permission denied', '"<path>": Permission denied'],
+      [
+        '/data/My Videos/secret name.mp4: No such file or directory',
+        '<path>: No such file or directory',
+      ],
+      [
+        'Could not open /data/My Videos/secret name.mp4\nConversion failed!',
+        'Could not open <path> Conversion failed!',
+      ],
+      ['C:\\Users\\Me\\My Videos\\a b.mp4: Invalid data', '<path>: Invalid data'],
+      ['[download] Destination: My Videos/secret name.mp4', '[download] Destination: <path>'],
+      // A cut long output starts at a line, so the end of a cut path is not kept either.
+      [
+        `${'x'.repeat(2000)} /data/Private Files/video.mov\nmore: Invalid data`,
+        'more: Invalid data',
+      ],
+      [`${'y/'.repeat(1000)}Private Files/video.mov: Invalid\r`, '<path>: Invalid'],
+    ];
+    for (const [stderr, tail] of cases) expect(sanitizeStderr(stderr)).toBe(tail);
+    // Diagnostics without private data stay readable.
+    for (const kept of [
+      '[download] 50.0% of 10.00MiB at 1.00MiB/s ETA 00:05',
+      "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication.",
+    ])
+      expect(sanitizeStderr(kept)).toBe(kept);
+    expect(
+      sanitizeStderr('[out#0/mp4 @ 0x5921ec2cb300] Error writing trailer: No space left on device'),
+    ).toBe('[out#0/mp4] Error writing trailer: No space left on device');
   });
 });

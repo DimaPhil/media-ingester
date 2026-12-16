@@ -58,13 +58,22 @@ let lastRefresh = 0;
 let requests = new AbortController();
 /** The job a `/admin/jobs/<id>` page shows instead of the overview. */
 const jobRoute = /^\/admin\/jobs\/([^/]+)\/?$/u.exec(location.pathname);
-const jobPageId = jobRoute ? decodeURIComponent(jobRoute[1]!) : null;
+const jobPageId = jobRoute ? decodeJobId(jobRoute[1]!) : null;
 const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 let jobPending = false;
 let jobActive = false;
 let renderedJob = '';
 let jobTicker: ReturnType<typeof setInterval> | undefined;
 let cancelArmed: ReturnType<typeof setTimeout> | undefined;
+
+/** A malformed escape such as `%ZZ` cannot name a job: the page then says it is not found. */
+function decodeJobId(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
 
 /** A request the service answered with an error status. */
 class RequestError extends Error {
@@ -743,6 +752,8 @@ function resetJobPage() {
   renderedJob = '';
   clearInterval(jobTicker);
   clearTimeout(cancelArmed);
+  cancelArmed = undefined;
+  byId('job-cancel').textContent = 'Cancel job';
   byId('job-page').hidden = true;
   byId('job-body').hidden = true;
   byId('job-missing').hidden = true;
@@ -913,6 +924,7 @@ async function renderMissing(id: string | null) {
   byId('job-body').hidden = true;
   byId('job-missing').hidden = false;
   byId('job-title').textContent = 'Job not found';
+  byId('job-refresh').textContent = 'Checked ' + new Date().toLocaleTimeString();
   byId('job-missing-actions').hidden = true;
   if (!id) return;
   try {

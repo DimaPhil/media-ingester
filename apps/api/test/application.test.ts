@@ -355,6 +355,9 @@ describe('catalog-backed REST operations', () => {
       page.headers.get('content-security-policy'),
     );
     expect(await jobPage.text()).toContain('id="job-page"');
+    // A malformed escape is still the page, which then says the job is not found.
+    for (const path of ['/admin/jobs/%ZZ', '/admin/jobs/%E0%A4%A'])
+      expect((await request(path, {}, false)).status).toBe(200);
     expect((await request('/v1/jobs/' + randomUUID() + '/events', {}, false)).status).toBe(401);
     const script = await request('/admin/client.js', {}, false);
     expect(script.status).toBe(200);

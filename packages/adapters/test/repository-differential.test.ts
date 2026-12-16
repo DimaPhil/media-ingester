@@ -565,8 +565,16 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
               const { memRes, pgRes } = await runBoth((repo) =>
                 repo.cancel(ownerId, jobId, err, state.now),
               );
-              if (memRes.ok && pgRes.ok)
-                expect(normalizeSnapshot(pgRes.value)).toEqual(normalizeSnapshot(memRes.value));
+              if (memRes.ok && pgRes.ok) {
+                expect(normalizeSnapshot(pgRes.value.job)).toEqual(
+                  normalizeSnapshot(memRes.value.job),
+                );
+                // Lease tokens differ between the stores; whether and which attempt ended do not.
+                expect(pgRes.value.ended?.attempt).toBe(memRes.value.ended?.attempt);
+                expect(pgRes.value.ended?.leaseToken === null).toBe(
+                  memRes.value.ended?.leaseToken === null,
+                );
+              }
               break;
             }
           }

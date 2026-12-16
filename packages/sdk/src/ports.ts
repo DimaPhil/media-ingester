@@ -123,6 +123,16 @@ export type JobSnapshot = Omit<
   JobRecord,
   'chunks' | 'plan' | 'plannedMedia' | 'finalization' | 'pins' | 'speechChunks' | 'preparation'
 >;
+
+/** What `JobRepository.cancel` did. */
+export interface CanceledJob {
+  job: JobSnapshot;
+  /**
+   * The attempt this call ended, with the lease it cleared (null for a queued job); null when the
+   * job was already completed or failed, so the call changed nothing.
+   */
+  ended: { attempt: number; leaseToken: string | null } | null;
+}
 export interface Lease {
   job: JobRecord;
   token: string;
@@ -210,9 +220,10 @@ export interface JobRepository {
   /**
    * Ends a queued or running job as failed with `error` and clears its lease, so every later
    * renewal and fenced write of a running attempt fails as a lost lease. A completed or failed
-   * job is returned unchanged. Throws `not_found` for an unknown job or another owner's.
+   * job is returned unchanged with `ended: null`. Throws `not_found` for an unknown job or
+   * another owner's.
    */
-  cancel(ownerId: string, id: string, error: JobError, now: number): Promise<JobSnapshot>;
+  cancel(ownerId: string, id: string, error: JobError, now: number): Promise<CanceledJob>;
   /**
    * The job's timeline, oldest first, at most `MAX_JOB_EVENTS`; null for an unknown job or
    * another owner's. The mutations above append to it in the same atomic write: `enqueue`

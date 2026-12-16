@@ -92,9 +92,16 @@ const deterministicNames = new Set([
 ]);
 /** Node codes for an invalid call rather than a failing system. */
 const deterministicCodes = /^ERR_(?:OUT_OF_RANGE|INVALID_|CHILD_PROCESS_STDIO_MAXBUFFER)/;
-/** A tool that exited because the machine ran out of something; another attempt may succeed. */
 const resourceExhausted =
   /No space left on device|Cannot allocate memory|Resource temporarily unavailable|Too many open files/i;
+
+/**
+ * Whether a tool's stderr says the machine ran out of disk, memory or file handles: the input may
+ * be fine and another attempt may succeed.
+ */
+export function ranOutOfResources(stderr: string): boolean {
+  return resourceExhausted.test(stderr);
+}
 
 /**
  * Whether an unclassified failure may pass on another attempt. Deterministic for the input, and
@@ -117,7 +124,7 @@ function transientFailure(error: unknown): boolean {
     if (failure.missing === true) return false;
     if (failure.timedOut === true) return true;
     if (typeof failure.exitCode === 'number')
-      return typeof failure.stderr === 'string' && resourceExhausted.test(failure.stderr);
+      return typeof failure.stderr === 'string' && ranOutOfResources(failure.stderr);
     return !(typeof failure.errorCode === 'string' && deterministicCodes.test(failure.errorCode));
   }
   if (typeof code === 'string' && deterministicCodes.test(code)) return false;

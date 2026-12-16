@@ -1132,6 +1132,51 @@ describe('job cancel', () => {
     expect(await sdk.runNext()).toBe(false);
   });
 
+  it('stops only the attempt it canceled when a retry starts a newer one first', async () => {
+    const starts: (() => void)[] = [];
+    const process = vi.fn(
+      (_artifact: unknown, _request: unknown, context: AdapterContext) =>
+        new Promise<ChunkOutput>((_resolve, reject) => {
+          starts.shift()?.();
+          context.signal.addEventListener('abort', () => reject(context.signal.reason), {
+            once: true,
+          });
+        }),
+    );
+    const started = () => new Promise<void>((resolve) => starts.push(resolve));
+    const base = fixture();
+    const sdk = new MediaSdk({
+      repository: base.repository,
+      sources: base.sources,
+      media: base.media,
+      provider: { ...base.provider, process },
+      chunkConcurrency: 1,
+    });
+    const job = await sdk.submit('alice', request);
+    const firstStarted = started();
+    const first = sdk.runNext();
+    await firstStarted;
+    // The cancel commits, then a retry and a claim start attempt 2 here before the abort runs.
+    const cancel = base.repository.cancel.bind(base.repository);
+    let second: Promise<boolean> | undefined;
+    vi.spyOn(base.repository, 'cancel').mockImplementationOnce(async (...args) => {
+      const outcome = await cancel(...args);
+      await sdk.retry('alice', job.id);
+      const secondStarted = started();
+      second = sdk.runNext();
+      await secondStarted;
+      return outcome;
+    });
+    expect(await sdk.cancel('alice', job.id)).toMatchObject({ error: canceled });
+    expect(await first).toBe(true);
+    expect(process.mock.calls[0]![2].signal.aborted).toBe(true);
+    expect(process.mock.calls[1]![2].signal.aborted).toBe(false);
+    expect(await sdk.get('alice', job.id)).toMatchObject({ status: 'running', attempt: 2 });
+    await sdk.cancel('alice', job.id);
+    expect(await second).toBe(true);
+    expect(process.mock.calls[1]![2].signal.aborted).toBe(true);
+  });
+
   it('stops an attempt in another process at its next lease renewal', async () => {
     const { process, running } = blockingProvider();
     const base = fixture();

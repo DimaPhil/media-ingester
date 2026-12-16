@@ -131,7 +131,7 @@ export class JobWorker {
   private readonly heartbeatMs: number;
   private readonly providerAttempts: number;
   private readonly retryDelayMs: number;
-  /** Abort functions of the attempts this worker runs, by job ID, for `cancel`. */
+  /** Abort functions of the attempts this worker runs, by lease token, for `cancel`. */
   private readonly active = new Map<string, () => void>();
   constructor(
     private readonly options: SdkOptions,
@@ -178,12 +178,13 @@ export class JobWorker {
   }
 
   /**
-   * Stops this process's running attempt of a job that the repository already canceled. The
+   * Stops this process's running attempt that held `leaseToken` when the repository canceled its
+   * job; a newer attempt of the same job, started by a retry meanwhile, keeps running. The
    * attempt ends like one that lost its lease: it records nothing more and its workspace is
    * cleaned up. Attempts in other processes find out at their next renewal or fenced write.
    */
-  cancel(jobId: string): void {
-    this.active.get(jobId)?.();
+  cancel(leaseToken: string): void {
+    this.active.get(leaseToken)?.();
   }
 
   /** Processes one durable job. Returns false when no job is claimable. */
@@ -218,7 +219,7 @@ export class JobWorker {
       leaseLost = true;
       abort.abort(new LeaseLostError());
     };
-    this.active.set(job.id, stop);
+    this.active.set(token, stop);
     // Local clock bound on the lease: a renewal never extends it past its send time plus leaseMs.
     let leaseExpiresAt = claimedAt + this.leaseMs;
     const progress: Progress = { stage: 'resolving', chunkErrors: new WeakMap(), finished: false };
@@ -297,8 +298,7 @@ export class JobWorker {
     } finally {
       count(this.options, 'wall_ms', Math.max(0, this.now() - claimedAt));
       clearInterval(timer);
-      // A retry after a cancel can already run a newer attempt of the job in this process.
-      if (this.active.get(job.id) === stop) this.active.delete(job.id);
+      this.active.delete(token);
       // A wedged renewal must not hold the worker slot or the workspace.
       if (heartbeat) await Promise.race([heartbeat, delay(this.heartbeatMs)]);
       // Without a durable terminal write the job stays running until its lease expires; look

@@ -191,8 +191,9 @@ export class MediaSdk {
    * A completed or failed job is returned unchanged. `retry` restarts a canceled job.
    */
   async cancel(ownerId: string, id: string): Promise<JobView> {
-    const job = await this.repository.cancel(ownerId, id, canceledError, this.now());
-    if (job.status === 'failed' && job.error?.code === canceledError.code) this.worker.cancel(id);
+    const { job, ended } = await this.repository.cancel(ownerId, id, canceledError, this.now());
+    // Only the attempt this call ended: a retry can already run a newer one in this process.
+    if (ended?.leaseToken) this.worker.cancel(ended.leaseToken);
     return this.view(job);
   }
 
