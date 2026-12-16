@@ -136,8 +136,16 @@ beforeEach(async () => {
     return Response.json(record);
   });
   vi.stubGlobal('fetch', fetcher);
+  // Node's own localStorage global shadows happy-dom's, so each test gets a fresh browser store.
+  vi.stubGlobal('localStorage', new Storage());
   await import('../src/admin-client.js');
 });
+
+async function reload() {
+  vi.resetModules();
+  document.body.innerHTML = adminPage().split('<body>')[1]!.split('<script type="module"')[0]!;
+  await import('../src/admin-client.js');
+}
 
 afterEach(() => {
   element('sign-out')?.click();
@@ -239,13 +247,11 @@ describe('admin workspace', () => {
     expect(element('methods').children).toHaveLength(0);
   });
 
-  it('waits for login, keeps credentials in memory and displays active work and history', async () => {
-    const storage = vi.spyOn(Storage.prototype, 'setItem');
+  it('waits for login and displays active work and history', async () => {
     expect(fetcher).not.toHaveBeenCalled();
     expect(element('workspace').hidden).toBe(true);
     await signIn();
     expect(element<HTMLInputElement>('owner-token').value).toBe('');
-    expect(storage).not.toHaveBeenCalled();
     expect(element('login').hidden).toBe(true);
     expect(element('running-count').textContent).toBe('1');
     expect(element('active-jobs').textContent).toContain('1 / 3 chunks');
@@ -431,6 +437,43 @@ describe('admin workspace', () => {
     element('login-form').dispatchEvent(new Event('submit', { cancelable: true }));
     await vi.waitFor(() => expect(element('notice').textContent).toContain('not accepted'));
     expect(element('workspace').hidden).toBe(true);
+  });
+
+  it('remembers an accepted token across reloads and forgets it on sign-out', async () => {
+    infoStatus = 401;
+    element<HTMLInputElement>('owner-token').value = token;
+    element('login-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(element('notice').textContent).toContain('not accepted'));
+    await reload();
+    expect(element('login').hidden).toBe(false);
+    infoStatus = 200;
+    await signIn();
+    fetcher.mockClear();
+    await reload();
+    expect(element('login').hidden).toBe(true);
+    await vi.waitFor(() => expect(element('last-refresh').textContent).toContain('Updated'));
+    expect(element('workspace').hidden).toBe(false);
+    expect(fetcher).toHaveBeenCalled();
+    element('sign-out').click();
+    fetcher.mockClear();
+    await reload();
+    expect(element('login').hidden).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('forgets a remembered token the server rejects and shows login after a transport error', async () => {
+    await signIn();
+    fetcher.mockRejectedValueOnce(new TypeError('offline'));
+    await reload();
+    await vi.waitFor(() => expect(element('notice').textContent).toContain('Cannot reach'));
+    expect(element('login').hidden).toBe(false);
+    infoStatus = 401;
+    await reload();
+    await vi.waitFor(() => expect(element('notice').textContent).toContain('not accepted'));
+    expect(element('login').hidden).toBe(false);
+    fetcher.mockClear();
+    await reload();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('shows empty history and sanitizes transport errors', async () => {

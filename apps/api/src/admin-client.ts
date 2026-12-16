@@ -54,6 +54,25 @@ const IDLE_POLL_MS = 30_000;
 let activeJobs = false;
 let lastRefresh = 0;
 let requests = new AbortController();
+/** The owner token survives reloads in this browser until Sign out or a rejected request. */
+const TOKEN_KEY = 'media-ingest.owner-token';
+
+function rememberedToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberToken(value: string | null) {
+  try {
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Storage can be blocked; the session still works for this tab.
+  }
+}
 
 function notice(message: string, error = false) {
   const element = byId('notice');
@@ -130,6 +149,7 @@ async function request<T>(operation: { method: string; path: string }, input: ob
   const response = await fetch(path, options);
   if (currentSession !== session) throw new DOMException('Session changed', 'AbortError');
   if (response.status === 401) {
+    rememberToken(null);
     signOut('Your token was not accepted. Enter the owner API token to reconnect.');
     throw new DOMException('Signed out', 'AbortError');
   }
@@ -649,11 +669,7 @@ async function openResult(id: string) {
   }
 }
 
-byId('login-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const field = byId<HTMLInputElement>('owner-token');
-  const value = field.value.trim();
-  if (!value) return;
+function connect(value: string) {
   signOut();
   token = value;
   const currentSession = session;
@@ -662,6 +678,7 @@ byId('login-form').addEventListener('submit', (event) => {
   void call('info', {})
     .then(async (info) => {
       if (currentSession !== session) return;
+      rememberToken(value);
       byId('login').hidden = true;
       byId('workspace').hidden = false;
       byId('sign-out').hidden = false;
@@ -676,12 +693,24 @@ byId('login-form').addEventListener('submit', (event) => {
         }, ACTIVE_POLL_MS);
       }
     })
-    .catch(report)
+    .catch((error: unknown) => {
+      if (currentSession === session) byId('login').hidden = false;
+      report(error);
+    })
     .finally(() => {
       button.disabled = false;
     });
+}
+
+byId('login-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const value = byId<HTMLInputElement>('owner-token').value.trim();
+  if (value) connect(value);
 });
-byId('sign-out').addEventListener('click', () => signOut());
+byId('sign-out').addEventListener('click', () => {
+  rememberToken(null);
+  signOut();
+});
 reloadSettings.addEventListener('click', () => void syncSettings());
 methodFields.addEventListener('change', updateSaveState);
 byId('settings-form').addEventListener('submit', (event) => {
@@ -702,3 +731,8 @@ byId('close-result').addEventListener('click', () => {
 dialog.addEventListener('cancel', () => {
   resultRequest++;
 });
+const saved = rememberedToken();
+if (saved) {
+  connect(saved);
+  byId('login').hidden = true;
+}
