@@ -3,6 +3,7 @@ import {
   requestSchema,
   historyInputSchema,
   type JobError,
+  type JobEvent,
   type JobView,
   initialDefaults,
   processingDefaultsSchema,
@@ -193,6 +194,17 @@ export class MediaSdk {
     const job = await this.repository.cancel(ownerId, id, canceledError, this.now());
     if (job.status === 'failed' && job.error?.code === canceledError.code) this.worker.cancel(id);
     return this.view(job);
+  }
+
+  /**
+   * The job's timeline, oldest first: creation, each attempt, stages entered, chunk progress,
+   * retries and the outcome. Jobs stored before timelines existed have none.
+   */
+  async events(ownerId: string, id: string): Promise<JobEvent[]> {
+    const events = await this.repository.events?.(ownerId, id);
+    if (events) return events;
+    if (events === undefined && (await this.repository.get(ownerId, id))) return [];
+    throw new MediaError('not_found', 'Job not found');
   }
 
   /** Public view with derived stage and suggested next calls; alternatives come from the provider. */

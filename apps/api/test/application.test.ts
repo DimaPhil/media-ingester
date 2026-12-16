@@ -348,6 +348,14 @@ describe('catalog-backed REST operations', () => {
     expect(page.headers.get('cache-control')).toBe('no-store');
     expect(await page.text()).toContain('Owner API token');
     expect((await request('/', {}, false)).headers.get('location')).toBe('/admin');
+    // A job page is the same shell; its script loads the job after sign-in.
+    const jobPage = await request('/admin/jobs/' + randomUUID(), {}, false);
+    expect(jobPage.status).toBe(200);
+    expect(jobPage.headers.get('content-security-policy')).toBe(
+      page.headers.get('content-security-policy'),
+    );
+    expect(await jobPage.text()).toContain('id="job-page"');
+    expect((await request('/v1/jobs/' + randomUUID() + '/events', {}, false)).status).toBe(401);
     const script = await request('/admin/client.js', {}, false);
     expect(script.status).toBe(200);
     expect(script.headers.get('content-type')).toContain('text/javascript');
@@ -417,6 +425,13 @@ describe('catalog-backed REST operations', () => {
     expect(missingCancel.status).toBe(404);
     expect(await missingCancel.json()).toEqual(await missingGet.json());
     expect((await post(`/v1/jobs/${job.id}/retry`, {})).status).toBe(200);
+    const timeline = await request(`/v1/jobs/${job.id}/events`);
+    expect(timeline.status).toBe(200);
+    const { items } = (await timeline.json()) as { items: { type: string }[] };
+    expect(items.map((event) => event.type)).toEqual(
+      expect.arrayContaining(['created', 'canceled', 'retried']),
+    );
+    expect((await request(`/v1/jobs/${unknown}/events`)).status).toBe(404);
   });
 
   it('rejects malformed inputs without dispatching', async () => {

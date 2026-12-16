@@ -125,7 +125,9 @@ An `article` job turns a video into a short structured article: a title, a one- 
 
 ## Admin and retained history
 
-Open your Media Ingest origin or `/admin` and enter the owner API token. The dashboard shows running/queued work, recent failed jobs with explicit retry, and paginated successful history. Open a saved result to read its output, translation, timestamps and media identifiers, or download text/JSON. The token stays in tab memory and is cleared on sign-out.
+Open your Media Ingest origin or `/admin` and enter the owner API token. The dashboard shows running/queued work, recent failed jobs with explicit retry, and paginated successful history. Open a saved result to read its output, translation, timestamps and media identifiers, or download text/JSON. The browser remembers the token until Sign out or until the server rejects it.
+
+Every job has a page at `<public URL>/admin/jobs/<job-id>`, linked from the active, failed and history lists, which clients can link to directly; it opens after sign-in. It shows status, stage, provider, source, attempt and chunk progress, the error with its details and suggested next steps, Retry, Cancel or the saved result, and the job's timeline with the time spent in each stage, counting up while the job runs. The timeline is `GET /v1/jobs/{id}/events` (`media events <job-id>`, MCP `media_events`): creation, each attempt started or reclaimed after a lost lease, stages entered, chunk progress at each quarter, retries, cancel and the outcome, at most the latest 200 per job, deleted with the job ([ADR 0022](docs/adr/0022-job-timeline-and-job-page.md)). Jobs created before 2.2.0 have no stored timeline; their page shows creation and outcome from the job record.
 
 Successful outputs and metadata live independently in `media_v3.results`. Completed and failed jobs and their checkpoints expire after 30 days; active jobs do not. Failed uploads remain standalone after job expiry. Use history for older results and their published figures.
 

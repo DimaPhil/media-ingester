@@ -108,6 +108,11 @@ describe('agent-artifact evals: SKILL.md examples and article-style-guide contra
           if (url.pathname === '/v1/jobs' && init?.method === 'GET') {
             return Response.json({ items: [fakeJob(undefined)] });
           }
+          if (url.pathname.startsWith('/v1/jobs/') && url.pathname.endsWith('/events')) {
+            return Response.json({
+              items: [{ at: '2026-01-01T00:00:00.000Z', attempt: 0, type: 'created' }],
+            });
+          }
           if (url.pathname.startsWith('/v1/jobs/')) {
             return Response.json(fakeJob(undefined));
           }

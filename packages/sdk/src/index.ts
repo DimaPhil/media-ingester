@@ -9,6 +9,7 @@ export * from './cache.js';
 export * from './synthesis.js';
 export * from './workers.js';
 export * from './job-view.js';
+export * from './job-events.js';
 export * from './translation.js';
 export * from './article.js';
 export { MAX_INTERRUPTED_ATTEMPTS } from './worker.js';

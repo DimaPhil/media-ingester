@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { sql, type Selectable } from 'kysely';
 import {
+  jobEventSchema,
   jobSchema,
+  stageSchema,
   processedMediaSchema,
   processedMediaSummarySchema,
 } from '@media-ingest/contracts';
@@ -22,6 +24,7 @@ import type {
   ProcessedMediaDetails,
   ListHistory,
   HistoryPage,
+  JobEvent,
 } from '@media-ingest/contracts';
 import {
   assertJobHeaderInvariants,
@@ -45,6 +48,11 @@ import {
   assertChunkPlanInvariants,
   assertSamePreparation,
   chunkOutputSchema,
+  failureDetail,
+  jobEvent,
+  MAX_JOB_EVENTS,
+  progressDetail,
+  progressMilestone,
   type RunningStage,
 } from '@media-ingest/sdk';
 import type { Database, DatabaseTransaction } from './database.js';
@@ -475,6 +483,26 @@ async function snapshot(
   });
 }
 
+/**
+ * Appends one timeline event and drops those beyond the latest `MAX_JOB_EVENTS`, in one
+ * statement. Callers hold the job's row lock, which orders `seq`.
+ */
+async function appendEvent(tx: DatabaseTransaction, jobId: string, event: JobEvent) {
+  await sql`WITH next AS (
+      SELECT coalesce(max(seq), 0) + 1 AS seq FROM media_v3.job_events WHERE job_id = ${jobId}::uuid
+    ), inserted AS (
+      INSERT INTO media_v3.job_events (job_id, seq, at, attempt, type, stage, detail)
+      SELECT ${jobId}::uuid, next.seq, ${event.at}::timestamptz, ${event.attempt}::integer,
+        ${event.type}::media_v3.job_event_type, ${event.stage ?? null}::text, ${event.detail ?? null}::text
+      FROM next
+      RETURNING seq
+    )
+    DELETE FROM media_v3.job_events
+    WHERE job_id = ${jobId}::uuid AND seq <= (SELECT seq FROM inserted) - ${MAX_JOB_EVENTS}::integer`.execute(
+    tx,
+  );
+}
+
 // clock_timestamp() advances while waiting for locks. PostgreSQL now() is fixed at BEGIN.
 function clockExpression(clock?: () => number) {
   return clock
@@ -552,6 +580,11 @@ export class PostgresJobRepository implements JobRepository {
       }
       await this.uploads?.submitted(transaction, accepted, !!inserted);
       if (inserted) {
+        await appendEvent(
+          transaction,
+          job.id,
+          jobEvent(job.createdAt, job.attempt, 'created', job.stage),
+        );
         for (const stage of ['speech', 'answer'] as const) {
           const planned =
             stage === 'speech'
@@ -653,6 +686,11 @@ export class PostgresJobRepository implements JobRepository {
         error: null,
       });
       await writeJob(transaction, job);
+      await appendEvent(
+        transaction,
+        job.id,
+        jobEvent(now, job.attempt, row.status === 'running' ? 'reclaimed' : 'started', job.stage),
+      );
       return { job: await hydrate(transaction, job), token };
     });
   }
@@ -777,6 +815,11 @@ export class PostgresJobRepository implements JobRepository {
         job.preparation?.details ?? cached.media ?? undefined,
         cached.id,
       );
+      await appendEvent(
+        transaction,
+        id,
+        jobEvent(now, job.attempt, 'cached', 'completed', `reused result ${cached.id}`),
+      );
       await this.uploads?.completed(transaction, job);
     });
   }
@@ -890,7 +933,9 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async saveStage(id: string, token: string, stage: RunningStage, _now: number): Promise<void> {
-    await this.fenced(id, token, (job) => {
+    await this.fenced(id, token, async (job, now, transaction) => {
+      if (job.stage !== stage)
+        await appendEvent(transaction, id, jobEvent(now, job.attempt, 'stage', stage));
       job.stage = stage;
     });
   }
@@ -903,7 +948,7 @@ export class PostgresJobRepository implements JobRepository {
     _now: number,
     media?: ProcessedMediaDetails,
   ): Promise<void> {
-    await this.fenced(id, token, (job) => {
+    await this.fenced(id, token, async (job, now, transaction) => {
       if (
         (job.preparation || job.plan || job.sourceFingerprint !== null) &&
         job.sourceFingerprint !== sourceFingerprint
@@ -924,6 +969,18 @@ export class PostgresJobRepository implements JobRepository {
       if (media) job.plannedMedia = media;
       job.sourceFingerprint = sourceFingerprint;
       job.totalChunks = plan.length;
+      if (job.stage !== 'processing')
+        await appendEvent(
+          transaction,
+          id,
+          jobEvent(
+            now,
+            job.attempt,
+            'stage',
+            'processing',
+            plan.length ? `${plan.length} chunks` : undefined,
+          ),
+        );
       job.stage = 'processing';
     });
   }
@@ -942,6 +999,8 @@ export class PostgresJobRepository implements JobRepository {
         .selectFrom('media_v3.jobs')
         .select([
           'lease_expires_at',
+          'attempt',
+          'stage',
           (stage === 'speech'
             ? sql<number>`coalesce(jsonb_array_length(preparation -> 'speechPlan'), 0)`
             : sql<number>`coalesce(jsonb_array_length(plan), 0)`
@@ -956,6 +1015,21 @@ export class PostgresJobRepository implements JobRepository {
       const now = await readClock(transaction, this.clock);
       if (Number(row.lease_expires_at) <= now) throw new LeaseLostError();
       const fresh = await putChunk(transaction, id, index, output, stage, row.planned);
+      if (fresh) {
+        const done = (await countChunks(transaction, id))[stage];
+        if (progressMilestone(done, row.planned))
+          await appendEvent(
+            transaction,
+            id,
+            jobEvent(
+              now,
+              row.attempt,
+              'progress',
+              stageSchema.safeParse(row.stage).data,
+              progressDetail(done, row.planned, stage === 'speech'),
+            ),
+          );
+      }
       const written = await transaction
         .updateTable('media_v3.jobs')
         .set({
@@ -993,13 +1067,19 @@ export class PostgresJobRepository implements JobRepository {
       if (!job.plan || job.plan.length !== job.completedChunks)
         throw new MediaError('incomplete_job', 'Cannot complete a job with missing chunks');
       await snapshot(transaction, job, result, now, mediaId, media ?? job.preparation?.details);
+      await appendEvent(transaction, id, jobEvent(now, job.attempt, 'completed', 'completed'));
       // The final fenced write also rolls back this intent if the lease expired while waiting.
       await this.uploads?.completed(transaction, job);
     });
   }
 
   async fail(id: string, token: string, error: JobError, _now: number): Promise<void> {
-    await this.fenced(id, token, (job) => {
+    await this.fenced(id, token, async (job, now, transaction) => {
+      await appendEvent(
+        transaction,
+        id,
+        jobEvent(now, job.attempt, 'failed', job.stage, failureDetail(error)),
+      );
       Object.assign(job, {
         status: 'failed',
         stage: 'failed',
@@ -1033,6 +1113,7 @@ export class PostgresJobRepository implements JobRepository {
         updatedAt: new Date(now).toISOString(),
       });
       await writeJob(transaction, job);
+      await appendEvent(transaction, id, jobEvent(now, job.attempt, 'retried', 'queued'));
       return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
     });
   }
@@ -1050,6 +1131,7 @@ export class PostgresJobRepository implements JobRepository {
       const job = readHeader(row, counts);
       if (row.status === 'queued' || row.status === 'running') {
         const now = await readClock(transaction, this.clock);
+        await appendEvent(transaction, id, jobEvent(now, job.attempt, 'canceled', job.stage));
         Object.assign(job, {
           status: 'failed',
           stage: 'failed',
@@ -1061,6 +1143,39 @@ export class PostgresJobRepository implements JobRepository {
         await writeJob(transaction, job);
       }
       return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
+    });
+  }
+
+  async events(ownerId: string, id: string): Promise<JobEvent[] | null> {
+    const rows = await this.db
+      .selectFrom('media_v3.jobs as jobs')
+      .leftJoin('media_v3.job_events as events', 'events.job_id', 'jobs.id')
+      .select([
+        'events.seq',
+        'events.at',
+        'events.attempt',
+        'events.type',
+        'events.stage',
+        'events.detail',
+      ])
+      .where('jobs.owner_id', '=', ownerId)
+      .where('jobs.id', '=', id)
+      .orderBy('events.seq')
+      .execute();
+    if (!rows.length) return null;
+    // A diagnostic timeline: a row this version cannot read (written by a newer one) is left out.
+    return rows.flatMap((row) => {
+      if (row.seq === null || !row.at || row.attempt === null || !row.type) return [];
+      const parsed = jobEventSchema.safeParse(
+        jobEvent(
+          row.at.toISOString(),
+          row.attempt,
+          row.type,
+          row.stage as JobEvent['stage'],
+          row.detail ?? undefined,
+        ),
+      );
+      return parsed.success ? [parsed.data] : [];
     });
   }
 }

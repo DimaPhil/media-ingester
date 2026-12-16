@@ -29,6 +29,7 @@ export interface OperationDependencies {
     | 'list'
     | 'retry'
     | 'cancel'
+    | 'events'
     | 'history'
     | 'getResult'
   >;
@@ -105,6 +106,11 @@ export function createDispatcher(options: OperationDependencies) {
         break;
       case 'cancel':
         output = await options.sdk.cancel(ownerId, operations.cancel.input.parse(input).id);
+        break;
+      case 'events':
+        output = {
+          items: await options.sdk.events(ownerId, operations.events.input.parse(input).id),
+        };
         break;
       case 'history':
         output = await options.sdk.history(ownerId, operations.history.input.parse(input));

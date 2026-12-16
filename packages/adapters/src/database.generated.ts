@@ -28,6 +28,8 @@ export type MediaV3ChunkStage = "answer" | "speech";
 
 export type MediaV3EvidenceKind = "periodic" | "scenes" | "transcript";
 
+export type MediaV3JobEventType = "cached" | "canceled" | "completed" | "created" | "failed" | "progress" | "reclaimed" | "retried" | "stage" | "started";
+
 export type MediaV3JobStatus = "completed" | "failed" | "queued" | "running";
 
 export type MediaV3UploadState = "awaiting_submit" | "pending";
@@ -76,6 +78,16 @@ export interface MediaV3JobChunks {
   job_id: string;
   output: Documents['checkpoint'];
   stage: MediaV3ChunkStage;
+}
+
+export interface MediaV3JobEvents {
+  at: Timestamp;
+  attempt: number;
+  detail: string | null;
+  job_id: string;
+  seq: number;
+  stage: string | null;
+  type: MediaV3JobEventType;
 }
 
 export interface MediaV3JobEvidence {
@@ -159,6 +171,7 @@ export interface DB {
   "media_v3.evidence": MediaV3Evidence;
   "media_v3.evidence_blobs": MediaV3EvidenceBlobs;
   "media_v3.job_chunks": MediaV3JobChunks;
+  "media_v3.job_events": MediaV3JobEvents;
   "media_v3.job_evidence": MediaV3JobEvidence;
   "media_v3.jobs": MediaV3Jobs;
   "media_v3.media": MediaV3Media;

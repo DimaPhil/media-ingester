@@ -24,6 +24,11 @@ Commands:
   cancel [options] [id]          Cancel a queued or running job; it fails with
                                  code canceled. A finished job is returned
                                  unchanged
+  events [options] [id]          Read a job timeline, oldest first: created,
+                                 each attempt started or reclaimed after a lost
+                                 lease, stages entered, chunk progress, retries
+                                 and the outcome. Keeps the latest 200 events;
+                                 jobs from before 2.2.0 have none
   history [options]              List retained processing results and media
                                  metadata
   result [options] [id]          Read a retained result by original job ID

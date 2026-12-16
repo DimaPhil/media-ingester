@@ -54,12 +54,14 @@ export function createApplication(options: ApplicationOptions) {
   // No database query here: the image HEALTHCHECK polls every 30 s and would keep Neon awake (ADR 0013).
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
   app.get('/', (c) => c.redirect('/admin'));
-  app.get('/admin', (c) => {
-    c.header('content-security-policy', adminContentSecurityPolicy);
-    c.header('x-frame-options', 'DENY');
-    c.header('referrer-policy', 'no-referrer');
-    return c.html(adminPage());
-  });
+  // A job page is the admin page; its script reads the job ID from the path after sign-in.
+  for (const path of ['/admin', '/admin/jobs/:id'])
+    app.get(path, (c) => {
+      c.header('content-security-policy', adminContentSecurityPolicy);
+      c.header('x-frame-options', 'DENY');
+      c.header('referrer-policy', 'no-referrer');
+      return c.html(adminPage());
+    });
   app.get('/admin/client.js', async (c) => {
     c.header('content-type', 'text/javascript; charset=utf-8');
     return c.body(await readFile(new URL('../dist/admin-client.js', import.meta.url), 'utf8'));

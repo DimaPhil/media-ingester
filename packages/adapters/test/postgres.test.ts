@@ -923,6 +923,87 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     expect(await repository.cancel(running.ownerId, running.id, canceled, 3011)).toEqual(completed);
   });
 
+  it('records the job timeline with each write, keeps the latest events and deletes them with the job', async () => {
+    const record = await repository.enqueue(job());
+    const lease = (await repository.claim(4000, 60_000))!;
+    expect(lease.job.id).toBe(record.id);
+    const { id, ownerId } = record;
+    await repository.saveStage(id, lease.token, 'downloading', 4001);
+    await repository.saveStage(id, lease.token, 'downloading', 4001);
+    const plan = [
+      { index: 0, startMs: 0, endMs: 1000 },
+      { index: 1, startMs: 1000, endMs: 2000 },
+    ];
+    await repository.savePlan(id, lease.token, plan, 'sha256:timeline', 4002);
+    const output = { text: 'saved', segments: [], timeRanges: [], detectedLanguage: 'en' };
+    await repository.saveChunk(id, lease.token, 0, output, 4003);
+    await repository.saveChunk(id, lease.token, 0, output, 4003);
+    const failure = { code: 'provider_rejected', message: 'Rejected', retryable: true };
+    await repository.fail(id, lease.token, failure, 4004);
+    // A fenced write that loses its lease records nothing.
+    await expect(repository.saveStage(id, lease.token, 'inspecting', 4004)).rejects.toBeInstanceOf(
+      LeaseLostError,
+    );
+    // Retry stamps the caller's clock, like updatedAt; the other writes read the database clock.
+    await repository.retry(ownerId, id, Date.now());
+    const again = (await repository.claim(4006, 60_000))!;
+    await repository.saveChunk(id, again.token, 1, output, 4007);
+    await repository.complete(
+      id,
+      again.token,
+      { ...output, kind: 'transcription', provider: 'openai', model: 'test' },
+      4008,
+    );
+    const events = (await repository.events(ownerId, id))!;
+    expect(
+      events.map(({ type, stage, attempt, detail }) => [type, stage, attempt, detail]),
+    ).toEqual([
+      ['created', undefined, 0, undefined],
+      ['started', 'resolving', 1, undefined],
+      ['stage', 'downloading', 1, undefined],
+      ['stage', 'processing', 1, '2 chunks'],
+      ['progress', 'processing', 1, '1/2 chunks'],
+      ['failed', 'processing', 1, 'provider_rejected: Rejected'],
+      ['retried', 'queued', 1, undefined],
+      ['started', 'resolving', 2, undefined],
+      ['progress', 'resolving', 2, '2/2 chunks'],
+      ['completed', 'completed', 2, undefined],
+    ]);
+    expect(events[0]!.at).toBe(record.createdAt);
+    const times = events.slice(1).map((event) => Date.parse(event.at));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(await repository.events('other', id)).toBeNull();
+    expect(await repository.events(ownerId, randomUUID())).toBeNull();
+
+    const long = await repository.enqueue(job());
+    const held = (await repository.claim(5000, 60_000))!;
+    for (let index = 0; index < 205; index++)
+      await repository.saveStage(
+        long.id,
+        held.token,
+        index % 2 ? 'inspecting' : 'downloading',
+        5001,
+      );
+    const kept = (await repository.events(long.ownerId, long.id))!;
+    expect(kept).toHaveLength(200);
+    expect(kept.at(-1)).toMatchObject({ type: 'stage', stage: 'downloading' });
+    const { rows } = await sql<{
+      first: number;
+      last: number;
+    }>`SELECT min(seq) AS first, max(seq) AS last FROM media_v3.job_events WHERE job_id = ${long.id}`.execute(
+      database,
+    );
+    expect(rows[0]).toEqual({ first: 8, last: 207 });
+
+    await database.deleteFrom('media_v3.jobs').where('id', 'in', [id, long.id]).execute();
+    const left = await database
+      .selectFrom('media_v3.job_events')
+      .select('job_id')
+      .where('job_id', 'in', [id, long.id])
+      .execute();
+    expect(left).toEqual([]);
+  });
+
   describe('uploaded media retention', () => {
     const encoded = Buffer.from('original bytes').toString('base64');
     const result = {

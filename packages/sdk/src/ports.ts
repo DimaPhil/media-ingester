@@ -16,6 +16,7 @@ import type {
   ListHistory,
   HistoryPage,
   JobError,
+  JobEvent,
 } from '@media-ingest/contracts';
 import type { PlanSettings, Preparation, EvidenceManifest, CaptionReason } from './documents.js';
 
@@ -212,6 +213,14 @@ export interface JobRepository {
    * job is returned unchanged. Throws `not_found` for an unknown job or another owner's.
    */
   cancel(ownerId: string, id: string, error: JobError, now: number): Promise<JobSnapshot>;
+  /**
+   * The job's timeline, oldest first, at most `MAX_JOB_EVENTS`; null for an unknown job or
+   * another owner's. The mutations above append to it in the same atomic write: `enqueue`
+   * (created), `claim` (started or reclaimed), `saveStage` and `savePlan` (stage, when it changes),
+   * `saveChunk` (progress at each quarter of a plan), `retry`, `cancel`, `complete`,
+   * `completeFromCache` and `fail`. Optional: without it, jobs have an empty timeline.
+   */
+  events?(ownerId: string, id: string): Promise<JobEvent[] | null>;
 }
 export interface AdapterContext {
   ownerId: string;

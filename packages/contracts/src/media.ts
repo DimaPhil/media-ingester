@@ -330,6 +330,37 @@ export const stageSchema = z.enum([
   'failed',
 ]);
 export type JobStage = z.infer<typeof stageSchema>;
+/**
+ * What happened to a job: `created`; `started` (a worker claimed it, starting attempt `attempt`)
+ * or `reclaimed` (claimed again after the previous attempt stopped renewing its lease); `stage`
+ * (a stage was entered); `progress` (saved chunks at each quarter of the plan); `retried` (a client
+ * queued a failed job again); and the outcome: `completed`, `cached` (a retained result was
+ * reused), `failed` or `canceled`.
+ */
+export const jobEventTypeSchema = z.enum([
+  'created',
+  'started',
+  'reclaimed',
+  'stage',
+  'progress',
+  'retried',
+  'canceled',
+  'completed',
+  'cached',
+  'failed',
+]);
+export type JobEventType = z.infer<typeof jobEventTypeSchema>;
+export const jobEventSchema = z.strictObject({
+  at: z.iso.datetime(),
+  /** The attempt the event belongs to; 0 before the first claim. */
+  attempt: z.number().int().nonnegative(),
+  type: jobEventTypeSchema,
+  /** The stage entered, or the stage the job was in when it progressed, failed or was canceled. */
+  stage: stageSchema.optional(),
+  /** Short and content-free: chunk counts, an error code and message, a reused result ID. */
+  detail: z.string().max(200).optional(),
+});
+export type JobEvent = z.infer<typeof jobEventSchema>;
 /** Catalog operation names; a contract test keeps this list equal to the operation catalog. */
 export const operationNameSchema = z.enum([
   'methods',
@@ -338,6 +369,7 @@ export const operationNameSchema = z.enum([
   'list',
   'retry',
   'cancel',
+  'events',
   'history',
   'result',
   'resolve',

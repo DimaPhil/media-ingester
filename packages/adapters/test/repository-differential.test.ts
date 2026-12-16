@@ -580,6 +580,11 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
             pair.pg.get(ownerId, jobId),
           ]);
           expect(normalizeSnapshot(pgSnap)).toEqual(normalizeSnapshot(memSnap));
+          const [memEvents, pgEvents] = await Promise.all([
+            pair.mem.events(ownerId, jobId),
+            pair.pg.events(ownerId, jobId),
+          ]);
+          expect(pgEvents).toEqual(memEvents);
         }
         for (const idx of [0, 1]) {
           const ownerId = `${state.ownerPrefix}-${idx}`;

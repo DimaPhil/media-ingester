@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { JobView, ProcessedMedia, ProcessedMediaSummary } from '@media-ingest/contracts';
+import type {
+  JobEvent,
+  JobView,
+  ProcessedMedia,
+  ProcessedMediaSummary,
+} from '@media-ingest/contracts';
 import { adminPage } from '../src/admin-page.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
@@ -514,5 +519,154 @@ describe('admin workspace', () => {
     expect(element('result-content').textContent).toContain('Unavailable');
     expect(element('result-content').textContent).toContain('Unspecified');
     expect(element('result-source').querySelector('a')).toBeNull();
+  });
+});
+
+describe('job page', () => {
+  const missing = '33333333-3333-4333-8333-333333333333';
+  let job: JobView;
+  let events: JobEvent[];
+  let canceled: boolean;
+
+  async function openJobPage(jobId: string) {
+    window.history.replaceState(null, '', '/admin/jobs/' + jobId);
+    localStorage.setItem('media-ingest.owner-token', token);
+    await reload();
+  }
+
+  beforeEach(() => {
+    vi.setSystemTime(Date.parse('2026-11-01T10:05:00.000Z'));
+    canceled = false;
+    job = { ...jobs[0]!, stage: 'framing', updatedAt: '2026-11-01T10:03:00.000Z' };
+    events = [
+      { at: '2026-11-01T10:00:00.000Z', attempt: 0, type: 'created', stage: 'queued' },
+      { at: '2026-11-01T10:00:05.000Z', attempt: 1, type: 'started', stage: 'resolving' },
+      { at: '2026-11-01T10:00:20.000Z', attempt: 1, type: 'stage', stage: 'transcribing' },
+      {
+        at: '2026-11-01T10:01:20.000Z',
+        attempt: 1,
+        type: 'progress',
+        stage: 'transcribing',
+        detail: '2/4 speech chunks',
+      },
+      { at: '2026-11-01T10:02:00.000Z', attempt: 1, type: 'stage', stage: 'framing' },
+    ];
+    const base = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (path: string, init: RequestInit) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === `/v1/jobs/${id}`) return Response.json(job);
+      if (url.pathname === `/v1/jobs/${id}/events`) return Response.json({ items: events });
+      if (url.pathname === `/v1/jobs/${id}/cancel`) {
+        canceled = true;
+        job = {
+          ...job,
+          status: 'failed',
+          stage: 'failed',
+          error: { code: 'canceled', message: 'Canceled by the client', retryable: false },
+        };
+        return Response.json(job);
+      }
+      if (
+        url.pathname.startsWith(`/v1/jobs/${missing}`) ||
+        url.pathname === `/v1/history/${missing}`
+      )
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      if (url.pathname.startsWith(`/v1/jobs/${olderId}`))
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      return base(path, init);
+    });
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('opens the job from its URL after a remembered sign-in, with stage times that count up', async () => {
+    await openJobPage(id);
+    await vi.waitFor(() => expect(element('job-body').hidden).toBe(false));
+    expect(element('workspace').hidden).toBe(true);
+    expect(element('job-title').textContent).toBe('https://youtube.com/watch?v=fixture');
+    expect(element('job-fields').textContent).toContain('1 / 3');
+    const rows = [...element('job-events').querySelectorAll('tr')].map((row) =>
+      [...row.querySelectorAll('td')].map((cell) => cell.textContent),
+    );
+    expect(rows.map((cells) => [cells[1], cells[2], cells[5]])).toEqual([
+      ['Created', 'queued', '5 s'],
+      ['Attempt started', 'resolving', '15 s'],
+      ['Stage', 'transcribing', '1 min 40 s'],
+      ['Progress', 'transcribing', '+1 min 00 s'],
+      ['Stage', 'framing', '3 min 00 s'],
+    ]);
+    expect(rows[3]![4]).toBe('2/4 speech chunks');
+    vi.advanceTimersByTime(2000);
+    expect(element('job-events').querySelector('.elapsed')?.textContent).toBe('3 min 02 s');
+    expect(element('job-retry').hidden).toBe(true);
+    expect(element('job-result').hidden).toBe(true);
+    // Cancel needs a second click and then shows the canceled job without polling it further.
+    element('job-cancel').click();
+    expect(canceled).toBe(false);
+    element('job-cancel').click();
+    await vi.waitFor(() => expect(element('job-error-section').hidden).toBe(false));
+    expect(canceled).toBe(true);
+    expect(element('job-error').textContent).toContain('canceled');
+    expect(element('job-error').textContent).toContain('Not retryable');
+    expect(element('job-retry').hidden).toBe(false);
+    expect(element('job-events').querySelector('.elapsed')).toBeNull();
+  });
+
+  it('shows errors with details and next steps, and a job without a stored timeline', async () => {
+    events = [];
+    job = {
+      ...job,
+      status: 'failed',
+      stage: 'failed',
+      error: {
+        code: 'processing_failed',
+        message: 'Media processing failed: ffmpeg exited with code 1',
+        retryable: false,
+        details: { stage: 'framing', tool: 'ffmpeg', exitCode: 1, stderr: 'Invalid argument' },
+        nextSteps: [
+          { operation: 'resolve', input: { source: job.request.source }, reason: 'Check' },
+        ],
+      },
+    };
+    await openJobPage(id);
+    await vi.waitFor(() => expect(element('job-body').hidden).toBe(false));
+    const error = element('job-error').textContent;
+    for (const text of ['processing_failed', 'ffmpeg exited', 'exitCode', 'Invalid argument'])
+      expect(error).toContain(text);
+    expect(error).toContain('media resolve --input');
+    expect(element('job-events-note').hidden).toBe(false);
+    expect(element('job-events').textContent).toContain('processing_failed: Media processing');
+    fetcher.mockClear();
+    vi.advanceTimersByTime(10_000);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('says when a job is unknown and offers the result of an expired one', async () => {
+    await openJobPage(missing);
+    await vi.waitFor(() => expect(element('job-missing').hidden).toBe(false));
+    expect(element('job-missing').textContent).toContain('Job not found');
+    expect(element('job-missing-actions').hidden).toBe(true);
+    await openJobPage(olderId);
+    await vi.waitFor(() => expect(element('job-missing').textContent).toContain('record expired'));
+    expect(element('job-missing-actions').hidden).toBe(false);
+    await openJobPage('not-a-job');
+    await vi.waitFor(() => expect(element('job-missing').hidden).toBe(false));
+  });
+
+  it('links jobs in every overview list to their page', async () => {
+    jobs.push({
+      ...jobs[0]!,
+      id: olderId,
+      status: 'failed',
+      error: { code: 'x', message: 'x', retryable: true },
+    });
+    await signIn();
+    const links = (container: string) =>
+      [...element(container).querySelectorAll('a')].map((link) => link.getAttribute('href'));
+    expect(links('active-jobs')).toEqual([`/admin/jobs/${id}`]);
+    expect(links('failed-jobs')).toEqual([`/admin/jobs/${olderId}`]);
+    expect(links('history-rows')).toContain(`/admin/jobs/${id}`);
   });
 });

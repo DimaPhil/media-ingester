@@ -5,8 +5,10 @@ import {
   LeaseLostError,
   MediaError,
   MediaSdk,
+  MAX_JOB_EVENTS,
   MemoryJobRepository,
   planChunks,
+  progressMilestone,
 } from '../src/index.js';
 import type { AdapterContext, ChunkOutput, SdkOptions } from '../src/index.js';
 
@@ -1152,5 +1154,142 @@ describe('job cancel', () => {
     expect(process.mock.calls[0]![2].signal.reason).toBeInstanceOf(LeaseLostError);
     expect(fail).not.toHaveBeenCalled();
     expect(await api.get('alice', job.id)).toMatchObject({ status: 'failed', error: canceled });
+  });
+});
+
+describe('job timeline', () => {
+  const shape = (events: Awaited<ReturnType<MediaSdk['events']>>) =>
+    events.map(({ type, stage, attempt, detail }) => [type, stage, attempt, detail]);
+
+  it('records creation, the attempt, stages, quarterly progress and the outcome in order', async () => {
+    let now = Date.parse('2026-12-01T00:00:00.000Z');
+    const { sdk } = fixture({ clock: () => (now += 1000) });
+    const job = await sdk.submit('alice', request);
+    await sdk.runNext();
+    const events = await sdk.events('alice', job.id);
+    expect(shape(events)).toEqual([
+      ['created', 'queued', 0, undefined],
+      ['started', 'resolving', 1, undefined],
+      ['stage', 'downloading', 1, undefined],
+      ['stage', 'inspecting', 1, undefined],
+      ['stage', 'transcribing', 1, undefined],
+      ['progress', 'transcribing', 1, '1/2 speech chunks'],
+      ['progress', 'transcribing', 1, '2/2 speech chunks'],
+      ['stage', 'processing', 1, undefined],
+      ['completed', 'completed', 1, undefined],
+    ]);
+    const times = events.map((event) => Date.parse(event.at));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(events[0]!.at).toBe(job.createdAt);
+  });
+
+  it('records a failure with its code, a client retry and the next attempt', async () => {
+    const { sdk, provider } = fixture({ chunkConcurrency: 1 });
+    provider.process.mockRejectedValueOnce(
+      new MediaError('provider_rejected', 'Rejected https://example.test/secret?token=1', false),
+    );
+    provider.process.mockRejectedValueOnce(new MediaError('invalid_media', 'Bad media', false));
+    const job = await sdk.submit('alice', request);
+    await sdk.runNext();
+    await sdk.retry('alice', job.id);
+    await sdk.runNext();
+    await sdk.retry('alice', job.id);
+    await sdk.runNext();
+    const events = shape(await sdk.events('alice', job.id));
+    const outcomes = events.filter(([type]) => type !== 'stage' && type !== 'progress');
+    expect(outcomes).toEqual([
+      ['created', 'queued', 0, undefined],
+      ['started', 'resolving', 1, undefined],
+      // A detail never carries an address: the code stands alone.
+      ['failed', 'transcribing', 1, 'provider_rejected'],
+      ['retried', 'queued', 1, undefined],
+      ['started', 'resolving', 2, undefined],
+      ['failed', 'transcribing', 2, 'invalid_media: Bad media'],
+      ['retried', 'queued', 2, undefined],
+      ['started', 'resolving', 3, undefined],
+      ['completed', 'completed', 3, undefined],
+    ]);
+  });
+
+  it('records a cancel with the stage it stopped and a reclaim after a lost lease', async () => {
+    const { sdk, repository } = fixture();
+    const queued = await sdk.submit('alice', request);
+    await sdk.cancel('alice', queued.id);
+    await sdk.cancel('alice', queued.id);
+    expect(shape(await sdk.events('alice', queued.id))).toEqual([
+      ['created', 'queued', 0, undefined],
+      ['canceled', 'queued', 0, undefined],
+    ]);
+    await sdk.retry('alice', queued.id);
+    const first = await repository.claim(1000, 10);
+    await repository.saveStage(first!.job.id, first!.token, 'downloading', 1001);
+    await repository.saveStage(first!.job.id, first!.token, 'downloading', 1002);
+    const second = await repository.claim(2000, 10);
+    expect(second?.job.attempt).toBe(2);
+    expect(shape(await sdk.events('alice', queued.id)).slice(2)).toEqual([
+      ['retried', 'queued', 0, undefined],
+      ['started', 'resolving', 1, undefined],
+      ['stage', 'downloading', 1, undefined],
+      ['reclaimed', 'resolving', 2, undefined],
+    ]);
+    await expect(sdk.events('bob', queued.id)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(sdk.events('alice', crypto.randomUUID())).rejects.toMatchObject({
+      code: 'not_found',
+    });
+  });
+
+  it('keeps the latest events of a long timeline', async () => {
+    const { sdk, repository } = fixture();
+    const job = await sdk.submit('alice', request);
+    const lease = await repository.claim(1000, 1_000_000);
+    for (let index = 0; index < MAX_JOB_EVENTS; index++)
+      await repository.saveStage(
+        job.id,
+        lease!.token,
+        index % 2 ? 'inspecting' : 'downloading',
+        1001 + index,
+      );
+    await repository.fail(
+      job.id,
+      lease!.token,
+      { code: 'stopped', message: 'Stopped', retryable: false },
+      5000,
+    );
+    const events = await sdk.events('alice', job.id);
+    expect(events).toHaveLength(MAX_JOB_EVENTS);
+    expect(events.at(-1)).toMatchObject({
+      type: 'failed',
+      stage: 'inspecting',
+      detail: 'stopped: Stopped',
+    });
+    expect(events[0]).toMatchObject({ type: 'stage' });
+  });
+
+  it('answers with an empty timeline when the repository keeps none', async () => {
+    const base = fixture();
+    const legacy = new Proxy(base.repository, {
+      get(target, key) {
+        if (key === 'events') return undefined;
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const { sdk } = fixture({ repository: legacy });
+    const job = await sdk.submit('alice', request);
+    expect(await sdk.events('alice', job.id)).toEqual([]);
+    await expect(sdk.events('bob', job.id)).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('marks progress at each quarter of a plan', () => {
+    const marks = (total: number) =>
+      Array.from({ length: total }, (_, index) => index + 1).filter((done) =>
+        progressMilestone(done, total),
+      );
+    expect(marks(1)).toEqual([1]);
+    expect(marks(3)).toEqual([1, 2, 3]);
+    expect(marks(10)).toEqual([3, 5, 8, 10]);
+    expect(marks(100)).toEqual([25, 50, 75, 100]);
+    expect(progressMilestone(0, 4)).toBe(false);
+    expect(progressMilestone(5, 4)).toBe(false);
   });
 });

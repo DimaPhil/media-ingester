@@ -1,7 +1,9 @@
 import type {
   HistoryPage,
   Input,
+  JobEvent,
   JobView,
+  NextStep,
   OperationId,
   Output,
   ProcessedMedia,
@@ -54,6 +56,25 @@ const IDLE_POLL_MS = 30_000;
 let activeJobs = false;
 let lastRefresh = 0;
 let requests = new AbortController();
+/** The job a `/admin/jobs/<id>` page shows instead of the overview. */
+const jobRoute = /^\/admin\/jobs\/([^/]+)\/?$/u.exec(location.pathname);
+const jobPageId = jobRoute ? decodeURIComponent(jobRoute[1]!) : null;
+const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
+let jobPending = false;
+let jobActive = false;
+let renderedJob = '';
+let jobTicker: ReturnType<typeof setInterval> | undefined;
+let cancelArmed: ReturnType<typeof setTimeout> | undefined;
+
+/** A request the service answered with an error status. */
+class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 /** The owner token survives reloads in this browser until Sign out or a rejected request. */
 const TOKEN_KEY = 'media-ingest.owner-token';
 
@@ -112,6 +133,7 @@ function signOut(message = '') {
   byId('result-title').textContent = '';
   byId('result-source').replaceChildren();
   if (dialog.open) dialog.close();
+  resetJobPage();
   notice(message, Boolean(message));
 }
 
@@ -154,12 +176,12 @@ async function request<T>(operation: { method: string; path: string }, input: ob
     throw new DOMException('Signed out', 'AbortError');
   }
   if (!response.ok) {
-    if (response.status === 403)
-      throw new Error('This token does not have the required permission.');
+    const fail = (message: string) => new RequestError(response.status, message);
+    if (response.status === 403) throw fail('This token does not have the required permission.');
     if (response.status === 409)
-      throw new Error('The request conflicted. Refresh or reload before retrying.');
-    if (response.status === 404) throw new Error('This record is no longer available.');
-    throw new Error('The service could not complete this request. Try again.');
+      throw fail('The request conflicted. Refresh or reload before retrying.');
+    if (response.status === 404) throw fail('This record is no longer available.');
+    throw fail('The service could not complete this request. Try again.');
   }
   const value = (await response.json()) as T;
   if (currentSession !== session) throw new DOMException('Session changed', 'AbortError');
@@ -280,6 +302,31 @@ function dateLabel(value: string): string {
   }).format(new Date(value));
 }
 
+function jobLink(id: string, text: string): HTMLAnchorElement {
+  const link = node('a', text);
+  link.href = '/admin/jobs/' + encodeURIComponent(id);
+  return link;
+}
+
+function timeLabel(value: string): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(value));
+}
+
+/** A span such as 42 s, 2 min 05 s or 1 h 04 min. */
+function spanLabel(milliseconds: number): string {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  if (seconds < 60) return seconds + ' s';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + ' min ' + String(seconds % 60).padStart(2, '0') + ' s';
+  return Math.floor(minutes / 60) + ' h ' + String(minutes % 60).padStart(2, '0') + ' min';
+}
+
 function durationLabel(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1000);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
@@ -299,8 +346,10 @@ function renderActive(running: JobView[], queued: JobView[]) {
   for (const job of [...running, ...queued]) {
     const row = node('div', undefined, 'job');
     const identity = node('div');
+    const title = node('div', undefined, 'job-title');
+    title.append(jobLink(job.id, shortSource(job)));
     identity.append(
-      node('div', shortSource(job), 'job-title'),
+      title,
       node(
         'div',
         kindLabel(job.request.kind) +
@@ -350,7 +399,9 @@ function renderFailed(jobs: JobView[]) {
     const row = node('div', undefined, 'failure-row');
     const identity = node('div');
     const title = node('div', undefined, 'failure-title');
-    title.append(node('strong', shortSource(job)), node('span', 'Failed', 'badge failed'));
+    const name = node('strong');
+    name.append(jobLink(job.id, shortSource(job)));
+    title.append(name, node('span', 'Failed', 'badge failed'));
     identity.append(
       title,
       node('div', job.error?.message ?? 'Processing did not complete.', 'failure-message'),
@@ -396,7 +447,10 @@ function renderHistory() {
     open.type = 'button';
     open.setAttribute('aria-label', 'Open result for ' + shortSource(record));
     open.addEventListener('click', () => void openResult(record.id));
-    action.append(open);
+    const job = jobLink(record.id, 'Job');
+    job.className = 'media-sub';
+    job.setAttribute('aria-label', 'Job details for ' + shortSource(record));
+    action.append(open, job);
     row.append(
       media,
       kind,
@@ -669,6 +723,244 @@ async function openResult(id: string) {
   }
 }
 
+const eventLabels: Record<JobEvent['type'], string> = {
+  created: 'Created',
+  started: 'Attempt started',
+  reclaimed: 'Restarted after a lost lease',
+  stage: 'Stage',
+  progress: 'Progress',
+  retried: 'Retried',
+  canceled: 'Canceled',
+  completed: 'Completed',
+  cached: 'Reused a saved result',
+  failed: 'Failed',
+};
+const terminalEvents = new Set<JobEvent['type']>(['completed', 'cached', 'failed', 'canceled']);
+
+function resetJobPage() {
+  jobPending = false;
+  jobActive = false;
+  renderedJob = '';
+  clearInterval(jobTicker);
+  clearTimeout(cancelArmed);
+  byId('job-page').hidden = true;
+  byId('job-body').hidden = true;
+  byId('job-missing').hidden = true;
+  byId('job-title').textContent = 'Loading job';
+  byId('job-eyebrow').textContent = 'Job';
+  byId('job-subtitle').replaceChildren();
+  byId('job-refresh').textContent = 'Connecting';
+  byId('job-fields').replaceChildren();
+  byId('job-error').replaceChildren();
+  byId('job-events').replaceChildren();
+}
+
+/** A suggested follow-up rendered as the `media` command that makes it. */
+function stepCommand(step: NextStep): string {
+  const keys = Object.keys(step.input);
+  return keys.length === 1 && keys[0] === 'id'
+    ? `media ${step.operation} ${String(step.input.id)}`
+    : `media ${step.operation} --input '${JSON.stringify(step.input)}'`;
+}
+
+/** What a job from before timelines existed still tells: creation and its outcome. */
+function recordedEvents(job: JobView): JobEvent[] {
+  const events: JobEvent[] = [{ at: job.createdAt, attempt: 0, type: 'created', stage: 'queued' }];
+  if (job.status === 'completed')
+    events.push({
+      at: job.updatedAt,
+      attempt: job.attempt,
+      type: job.cachedFrom ? 'cached' : 'completed',
+      stage: 'completed',
+    });
+  else if (job.status === 'failed' && job.error)
+    events.push({
+      at: job.updatedAt,
+      attempt: job.attempt,
+      type: job.error.code === 'canceled' ? 'canceled' : 'failed',
+      detail: job.error.code + ': ' + job.error.message,
+    });
+  return events;
+}
+
+function renderJobError(error: NonNullable<JobView['error']>) {
+  const container = byId('job-error');
+  container.replaceChildren();
+  const head = node('div', undefined, 'error-head');
+  head.append(
+    node('span', error.code, 'badge failed'),
+    node('span', error.retryable ? 'Retryable' : 'Not retryable', 'badge'),
+  );
+  container.append(head, node('p', error.message, 'failure-message'));
+  const details = Object.entries(error.details ?? {});
+  if (details.length) {
+    const table = node('table', undefined, 'details-table');
+    table.setAttribute('aria-label', 'Error details');
+    for (const [key, value] of details) {
+      const row = node('tr');
+      row.append(node('th', key), node('td', String(value), 'mono'));
+      table.append(row);
+    }
+    container.append(table);
+  }
+  if (error.nextSteps?.length) {
+    const steps = node('ul', undefined, 'steps');
+    for (const step of error.nextSteps) {
+      const item = node('li');
+      item.append(node('code', stepCommand(step), 'mono'), node('div', step.reason, 'muted'));
+      steps.append(item);
+    }
+    container.append(steps);
+  }
+}
+
+/**
+ * Rows oldest first. A row that enters a stage shows the time until the next event that is not
+ * chunk progress, counting up while the job is still in it; progress rows show the time since the
+ * previous event.
+ */
+function renderTimeline(job: JobView, events: JobEvent[]) {
+  const body = byId('job-events');
+  body.replaceChildren();
+  byId('job-events-note').hidden = events.length > 0;
+  const rows = events.length ? events : recordedEvents(job);
+  rows.forEach((event, index) => {
+    const row = node('tr');
+    const label =
+      event.type === 'started' && event.attempt > 1
+        ? 'Attempt ' + event.attempt + ' started'
+        : eventLabels[event.type];
+    const duration = node('td', undefined, 'no-wrap');
+    if (event.type === 'progress') {
+      if (index > 0)
+        duration.textContent =
+          '+' + spanLabel(Date.parse(event.at) - Date.parse(rows[index - 1]!.at));
+    } else if (!terminalEvents.has(event.type)) {
+      const ends = rows.slice(index + 1).find((next) => next.type !== 'progress');
+      if (ends) duration.textContent = spanLabel(Date.parse(ends.at) - Date.parse(event.at));
+      else if (jobActive) {
+        duration.className = 'no-wrap elapsed';
+        duration.dataset.since = event.at;
+        duration.textContent = spanLabel(Date.now() - Date.parse(event.at));
+        row.className = 'current';
+      }
+    }
+    row.append(
+      node('td', timeLabel(event.at), 'no-wrap'),
+      node('td', label),
+      node('td', event.stage ?? ''),
+      node('td', String(event.attempt)),
+      node('td', event.detail ?? '', 'mono'),
+      duration,
+    );
+    body.append(row);
+  });
+}
+
+function tickElapsed() {
+  for (const cell of Array.from(byId('job-events').querySelectorAll<HTMLElement>('[data-since]')))
+    cell.textContent = spanLabel(Date.now() - Date.parse(cell.dataset.since!));
+}
+
+function renderJob(job: JobView, events: JobEvent[]) {
+  jobActive = job.status === 'queued' || job.status === 'running';
+  clearInterval(jobTicker);
+  if (jobActive) jobTicker = setInterval(tickElapsed, 1000);
+  const signature = JSON.stringify([job, events]);
+  if (signature === renderedJob) return;
+  renderedJob = signature;
+  byId('job-missing').hidden = true;
+  byId('job-body').hidden = false;
+  byId('job-eyebrow').textContent = kindLabel(job.request.kind) + ' job';
+  byId('job-title').textContent = shortSource(job);
+  const subtitle = byId('job-subtitle');
+  subtitle.replaceChildren(node('span', job.status, 'badge ' + job.status));
+  if (job.stage && job.stage !== job.status) subtitle.append(' ' + job.stage);
+  const link = sourceLink(job.request.source.uri);
+  if (link) subtitle.append(' · ', link);
+  const fields: [string, string][] = [
+    ['Status', job.status],
+    ['Stage', job.stage ?? 'Unrecorded'],
+    ['Output', kindLabel(job.request.kind)],
+    ['Provider', job.request.provider + (job.request.model ? ' · ' + job.request.model : '')],
+    ['Source', job.request.source.kind.replaceAll('_', ' ') + ' · ' + shortSource(job)],
+    ['Created', timeLabel(job.createdAt)],
+    ['Updated', timeLabel(job.updatedAt)],
+    ['Attempt', String(job.attempt)],
+    ['Chunks', job.totalChunks ? job.completedChunks + ' / ' + job.totalChunks : 'Not planned'],
+    ['Job ID', job.id],
+  ];
+  if (job.cachedFrom) fields.push(['Reused from', job.cachedFrom]);
+  const list = byId('job-fields');
+  list.replaceChildren();
+  for (const [label, value] of fields) {
+    const item = node('div');
+    item.append(node('dt', label), node('dd', value));
+    list.append(item);
+  }
+  byId('job-result').hidden = job.status !== 'completed';
+  byId('job-retry').hidden = job.status !== 'failed';
+  byId('job-cancel').hidden = !jobActive;
+  byId('job-error-section').hidden = !job.error;
+  if (job.error) renderJobError(job.error);
+  renderTimeline(job, events);
+}
+
+/** An unknown job; one whose record expired may still have a retained result. */
+async function renderMissing(id: string | null) {
+  jobActive = false;
+  clearInterval(jobTicker);
+  byId('job-body').hidden = true;
+  byId('job-missing').hidden = false;
+  byId('job-title').textContent = 'Job not found';
+  byId('job-missing-actions').hidden = true;
+  if (!id) return;
+  try {
+    await call('result', { id });
+    byId('job-missing-title').textContent = 'The job record expired.';
+    byId('job-missing-text').textContent =
+      'Job details are kept for 30 days after a job finishes; its result is still saved.';
+    byId('job-missing-actions').hidden = false;
+  } catch (error) {
+    if (!(error instanceof RequestError && error.status === 404)) report(error);
+  }
+}
+
+async function loadJob() {
+  if (!token || jobPending || jobPageId === null) return;
+  const currentSession = session;
+  jobPending = true;
+  try {
+    if (!uuidPattern.test(jobPageId)) return await renderMissing(null);
+    const [job, events] = await Promise.all([
+      call('get', { id: jobPageId }),
+      call('events', { id: jobPageId }),
+    ]);
+    if (currentSession !== session) return;
+    renderJob(job, events.items);
+    byId('job-refresh').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  } catch (error) {
+    if (currentSession !== session) return;
+    if (error instanceof RequestError && error.status === 404) await renderMissing(jobPageId);
+    else report(error);
+  } finally {
+    if (currentSession === session) jobPending = false;
+  }
+}
+
+function jobAction(button: HTMLButtonElement, run: () => Promise<unknown>, done: string) {
+  button.disabled = true;
+  void run()
+    .then(async () => {
+      notice(done);
+      await loadJob();
+    })
+    .catch(report)
+    .finally(() => {
+      button.disabled = false;
+    });
+}
+
 function connect(value: string) {
   signOut();
   token = value;
@@ -680,10 +972,19 @@ function connect(value: string) {
       if (currentSession !== session) return;
       rememberToken(value);
       byId('login').hidden = true;
-      byId('workspace').hidden = false;
       byId('sign-out').hidden = false;
       byId('server-version').textContent = 'v' + info.version;
       notice('');
+      if (jobPageId !== null) {
+        byId('job-page').hidden = false;
+        await loadJob();
+        if (currentSession === session && token)
+          polling = setInterval(() => {
+            if (!document.hidden && jobActive) void loadJob();
+          }, ACTIVE_POLL_MS);
+        return;
+      }
+      byId('workspace').hidden = false;
       void syncSettings();
       await refresh(true);
       if (currentSession === session && token) {
@@ -730,6 +1031,33 @@ byId('close-result').addEventListener('click', () => {
 });
 dialog.addEventListener('cancel', () => {
   resultRequest++;
+});
+byId('job-result').addEventListener('click', () => {
+  if (jobPageId) void openResult(jobPageId);
+});
+byId('job-missing-result').addEventListener('click', () => {
+  if (jobPageId) void openResult(jobPageId);
+});
+byId('job-retry').addEventListener('click', () => {
+  const button = byId<HTMLButtonElement>('job-retry');
+  if (jobPageId) jobAction(button, () => call('retry', { id: jobPageId }), 'Job queued again.');
+});
+/** Cancel takes a second click within five seconds; there is no undo besides Retry. */
+byId('job-cancel').addEventListener('click', () => {
+  const button = byId<HTMLButtonElement>('job-cancel');
+  if (!jobPageId) return;
+  if (!cancelArmed) {
+    button.textContent = 'Click again to cancel';
+    cancelArmed = setTimeout(() => {
+      cancelArmed = undefined;
+      button.textContent = 'Cancel job';
+    }, 5000);
+    return;
+  }
+  clearTimeout(cancelArmed);
+  cancelArmed = undefined;
+  button.textContent = 'Cancel job';
+  jobAction(button, () => call('cancel', { id: jobPageId }), 'Job canceled.');
 });
 const saved = rememberedToken();
 if (saved) {

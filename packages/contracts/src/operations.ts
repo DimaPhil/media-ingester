@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   frameIdSchema,
   jobSchema,
+  jobEventSchema,
   remoteRequestSchema,
   remoteSubmissionSchema,
   processingDefaultsSchema,
@@ -18,7 +19,7 @@ import {
   processedMediaSummarySchema,
 } from './media.js';
 
-export const RELEASE_VERSION = '2.1.0';
+export const RELEASE_VERSION = '2.2.0';
 export const API_VERSION = 'v1';
 export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
@@ -104,6 +105,15 @@ export const operations = {
     scope: 'media:write',
     input: idInput,
     output: remoteJobSchema,
+  },
+  events: {
+    method: 'GET',
+    path: '/v1/jobs/:id/events',
+    description:
+      'Read a job timeline, oldest first: created, each attempt started or reclaimed after a lost lease, stages entered, chunk progress, retries and the outcome. Keeps the latest 200 events; jobs from before 2.2.0 have none',
+    scope: 'media:read',
+    input: idInput,
+    output: z.object({ items: z.array(jobEventSchema) }),
   },
   history: {
     method: 'GET',

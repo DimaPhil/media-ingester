@@ -277,7 +277,7 @@ beforeAll(async () => {
 }, 600_000);
 
 beforeEach(async () => {
-  await sql`TRUNCATE media_v3.media, media_v3.evidence, media_v3.evidence_blobs, media_v3.jobs, media_v3.job_chunks, media_v3.job_evidence, media_v3.results, media_v3.auth_entries, media_v3.upload_retention, media_v3.article_frames, media_v3.processing_defaults`.execute(
+  await sql`TRUNCATE media_v3.media, media_v3.evidence, media_v3.evidence_blobs, media_v3.jobs, media_v3.job_chunks, media_v3.job_events, media_v3.job_evidence, media_v3.results, media_v3.auth_entries, media_v3.upload_retention, media_v3.article_frames, media_v3.processing_defaults`.execute(
     database,
   );
   processed.length = 0;
@@ -548,6 +548,25 @@ describe('real HTTP, CLI and durable worker', () => {
     });
     expect(await newSdk().runNext()).toBe(false);
     expect(jobSchema.parse(await cliJson(['retry', next.id])).status).toBe('queued');
+    // The timeline of the first job tells its two attempts apart; the CLI and MCP read it too.
+    const timeline = (await cliJson(['events', queued.id])) as {
+      items: { type: string; attempt: number; stage?: string }[];
+    };
+    const outcomes = timeline.items.filter(({ type }) => type !== 'stage' && type !== 'progress');
+    expect(outcomes.map(({ type, attempt }) => [type, attempt])).toEqual([
+      ['created', 0],
+      ['started', 1],
+      ['failed', 1],
+      ['retried', 1],
+      ['started', 2],
+      ['completed', 2],
+    ]);
+    expect(timeline.items.some(({ type }) => type === 'stage')).toBe(true);
+    const timelineOverMcp = await rpc('tools/call', {
+      name: 'media_events',
+      arguments: { id: queued.id },
+    });
+    expect((await timelineOverMcp.json()).result.structuredContent).toEqual(timeline);
   });
 
   it('reuses retained results across CLI and MCP submissions unless forced', async () => {

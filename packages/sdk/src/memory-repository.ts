@@ -7,6 +7,7 @@ import type {
   ProcessedMediaDetails,
   ListHistory,
   HistoryPage,
+  JobEvent,
 } from '@media-ingest/contracts';
 import { LeaseLostError, MediaError } from './errors.js';
 import { digest } from './cache.js';
@@ -33,6 +34,13 @@ import type {
 } from './ports.js';
 import { makeProcessedMedia, summarizeProcessedMedia } from './history.js';
 import { jobSnapshot, type RunningStage } from './job-view.js';
+import {
+  appendEvent,
+  failureDetail,
+  jobEvent,
+  progressDetail,
+  progressMilestone,
+} from './job-events.js';
 
 /** Reference implementation: mutations run synchronously before their promises resolve. */
 export class MemoryJobRepository implements JobRepository {
@@ -43,6 +51,11 @@ export class MemoryJobRepository implements JobRepository {
   >();
   private readonly current = new Map<string, Evidence>();
   private readonly published = new Map<string, string | null>();
+  private readonly timelines = new Map<string, JobEvent[]>();
+
+  private record(id: string, event: JobEvent): void {
+    this.timelines.set(id, appendEvent(this.timelines.get(id) ?? [], event));
+  }
 
   private commit(job: JobRecord): void {
     assertJobHeaderInvariants(job);
@@ -83,6 +96,7 @@ export class MemoryJobRepository implements JobRepository {
     const copy = structuredClone(job);
     assertJobRecordInvariants(copy);
     this.jobs.set(copy.id, copy);
+    this.record(copy.id, jobEvent(copy.createdAt, copy.attempt, 'created', copy.stage));
     return structuredClone(copy);
   }
 
@@ -111,6 +125,7 @@ export class MemoryJobRepository implements JobRepository {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
     if (!next) return null;
     const job = { ...next };
+    const reclaimed = job.status === 'running';
     const token = randomUUID();
     // Reclaiming a running job means its previous attempt ended without a terminal write.
     if (job.status === 'running') job.interruptedAttempts = (job.interruptedAttempts ?? 0) + 1;
@@ -125,6 +140,7 @@ export class MemoryJobRepository implements JobRepository {
     });
     assertJobRecordInvariants(job);
     this.jobs.set(job.id, job);
+    this.record(job.id, jobEvent(now, job.attempt, reclaimed ? 'reclaimed' : 'started', job.stage));
     return { job: structuredClone(job), token };
   }
 
@@ -305,7 +321,10 @@ export class MemoryJobRepository implements JobRepository {
   }
 
   async saveStage(id: string, token: string, stage: RunningStage, now: number): Promise<void> {
-    this.commit({ ...this.fenced(id, token, now), stage });
+    const job = this.fenced(id, token, now);
+    const prior = job.stage;
+    this.commit({ ...job, stage });
+    if (prior !== stage) this.record(id, jobEvent(now, job.attempt, 'stage', stage));
   }
 
   async savePlan(
@@ -334,8 +353,20 @@ export class MemoryJobRepository implements JobRepository {
     if (media) job.plannedMedia = structuredClone(media);
     job.sourceFingerprint = sourceFingerprint;
     job.totalChunks = plan.length;
+    const prior = job.stage;
     job.stage = 'processing';
     this.commit(job);
+    if (prior !== 'processing')
+      this.record(
+        id,
+        jobEvent(
+          now,
+          job.attempt,
+          'stage',
+          'processing',
+          plan.length ? `${plan.length} chunks` : undefined,
+        ),
+      );
   }
 
   async saveChunk(
@@ -351,10 +382,23 @@ export class MemoryJobRepository implements JobRepository {
     if (plan?.[index]?.index !== index)
       throw new MediaError('invalid_chunk', 'Chunk does not belong to the saved plan');
     const field = stage === 'speech' ? 'speechChunks' : 'chunks';
-    if (!job[field]?.[index]) job.interruptedAttempts = 0;
+    const fresh = !job[field]?.[index];
+    if (fresh) job.interruptedAttempts = 0;
     job[field] = { ...job[field], [index]: chunkOutputSchema.parse(output) };
     job.completedChunks = Object.keys(job.chunks).length;
     this.commit(job);
+    const done = Object.keys(job[field] ?? {}).length;
+    if (fresh && progressMilestone(done, plan.length))
+      this.record(
+        id,
+        jobEvent(
+          now,
+          job.attempt,
+          'progress',
+          job.stage,
+          progressDetail(done, plan.length, stage === 'speech'),
+        ),
+      );
   }
 
   async saveFinalization(
@@ -404,6 +448,12 @@ export class MemoryJobRepository implements JobRepository {
       leaseExpiresAt: null,
     });
     this.commit(job);
+    this.record(
+      job.id,
+      cachedFrom
+        ? jobEvent(now, job.attempt, 'cached', 'completed', `reused result ${cachedFrom}`)
+        : jobEvent(now, job.attempt, 'completed', 'completed'),
+    );
     this.results.set(job.id, {
       ownerId: job.ownerId,
       media,
@@ -414,6 +464,7 @@ export class MemoryJobRepository implements JobRepository {
 
   async fail(id: string, token: string, error: JobError, now: number): Promise<void> {
     const job = this.fenced(id, token, now);
+    const prior = job.stage;
     Object.assign(job, {
       status: 'failed',
       stage: 'failed',
@@ -422,6 +473,7 @@ export class MemoryJobRepository implements JobRepository {
       leaseExpiresAt: null,
     });
     this.commit(job);
+    this.record(id, jobEvent(now, job.attempt, 'failed', prior, failureDetail(error)));
   }
 
   async retry(ownerId: string, id: string, now: number): Promise<JobSnapshot> {
@@ -441,6 +493,7 @@ export class MemoryJobRepository implements JobRepository {
       updatedAt: new Date(now).toISOString(),
     };
     this.commit(queued);
+    this.record(id, jobEvent(now, queued.attempt, 'retried', 'queued'));
     return structuredClone(jobSnapshot(queued));
   }
 
@@ -459,6 +512,12 @@ export class MemoryJobRepository implements JobRepository {
       updatedAt: new Date(now).toISOString(),
     };
     this.commit(canceled);
+    this.record(id, jobEvent(now, job.attempt, 'canceled', job.stage));
     return structuredClone(jobSnapshot(canceled));
+  }
+
+  async events(ownerId: string, id: string): Promise<JobEvent[] | null> {
+    const job = this.jobs.get(id);
+    return job?.ownerId === ownerId ? structuredClone(this.timelines.get(id) ?? []) : null;
   }
 }
