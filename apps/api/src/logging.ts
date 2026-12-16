@@ -69,7 +69,7 @@ export function jobFailureLog(jobId: string, error: unknown, failure: JobError):
   });
 }
 
-/** One JSON line for a content-free job lifecycle milestone (claimed, stage, completed, lease_lost). */
+/** One JSON line for a content-free job lifecycle milestone (claimed, stage, completed, lease_lost, canceled). */
 export function jobEventLog(event: JobLifecycleEvent): string {
   const { type, ...fields } = event;
   return JSON.stringify({

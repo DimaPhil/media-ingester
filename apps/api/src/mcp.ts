@@ -28,7 +28,8 @@ export function createMediaMcpHandler(
             outputSchema: operation.output as z.ZodType,
             annotations: {
               readOnlyHint: operation.scope !== 'media:write',
-              destructiveHint: false,
+              // Cancel stops work in progress; nothing else here ends or discards anything.
+              destructiveHint: id === 'cancel',
               openWorldHint: id === 'submit' || id === 'resolve' || id === 'download',
               idempotentHint: operation.scope !== 'media:write',
             },

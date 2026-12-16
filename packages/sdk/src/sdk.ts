@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   requestSchema,
   historyInputSchema,
+  type JobError,
   type JobView,
   initialDefaults,
   processingDefaultsSchema,
@@ -19,6 +20,13 @@ import { runWorkerLoops, WorkSignal, type WorkerLoopOptions } from './workers.js
 import type { JobRecord, JobRepository, JobSnapshot, ListJobs, SdkOptions } from './ports.js';
 
 export { planChunks, aggregate, stitchOverlap, NO_PAUSES } from './chunks.js';
+
+/** The recorded failure of a job a client canceled. */
+const canceledError = {
+  code: 'canceled',
+  message: 'Canceled by the client',
+  retryable: false,
+} as const satisfies JobError;
 
 export class MediaSdk {
   readonly repository: JobRepository;
@@ -174,6 +182,17 @@ export class MediaSdk {
     const job = this.view(await this.repository.retry(ownerId, id, this.now()));
     this.wake();
     return job;
+  }
+
+  /**
+   * Cancels a queued or running job: it fails with code `canceled`, not retryable, and a running
+   * attempt in this process stops at once; one in another process stops at its next lease renewal.
+   * A completed or failed job is returned unchanged. `retry` restarts a canceled job.
+   */
+  async cancel(ownerId: string, id: string): Promise<JobView> {
+    const job = await this.repository.cancel(ownerId, id, canceledError, this.now());
+    if (job.status === 'failed' && job.error?.code === canceledError.code) this.worker.cancel(id);
+    return this.view(job);
   }
 
   /** Public view with derived stage and suggested next calls; alternatives come from the provider. */

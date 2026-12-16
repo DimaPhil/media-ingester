@@ -188,6 +188,7 @@ export const commandExamples: Record<string, string[]> = {
   ],
   list: [`media list --input '{"limit":10,"status":"failed"}'`, 'media list'],
   retry: ['media retry 00000000-0000-4000-8000-000000000000'],
+  cancel: ['media cancel 00000000-0000-4000-8000-000000000000'],
   history: ['media history', `media history --input '{"limit":5,"mediaId":"youtube:abc"}'`],
   result: ['media result 00000000-0000-4000-8000-000000000000'],
   resolve: [`media resolve --input '{"source":{"kind":"youtube","uri":"https://youtu.be/abc"}}'`],

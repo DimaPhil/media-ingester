@@ -21,6 +21,9 @@ Commands:
   get [options] [id]             Read job status and result
   list [options]                 List recent jobs
   retry [options] [id]           Retry a failed job using saved chunk results
+  cancel [options] [id]          Cancel a queued or running job; it fails with
+                                 code canceled. A finished job is returned
+                                 unchanged
   history [options]              List retained processing results and media
                                  metadata
   result [options] [id]          Read a retained result by original job ID

@@ -2943,6 +2943,7 @@
                                       "get",
                                       "list",
                                       "retry",
+                                      "cancel",
                                       "history",
                                       "result",
                                       "resolve",
@@ -3008,6 +3009,7 @@
                               "get",
                               "list",
                               "retry",
+                              "cancel",
                               "history",
                               "result",
                               "resolve",
@@ -5473,6 +5475,7 @@
                                             "get",
                                             "list",
                                             "retry",
+                                            "cancel",
                                             "history",
                                             "result",
                                             "resolve",
@@ -5538,6 +5541,7 @@
                                     "get",
                                     "list",
                                     "retry",
+                                    "cancel",
                                     "history",
                                     "result",
                                     "resolve",
@@ -7992,6 +7996,7 @@
                                       "get",
                                       "list",
                                       "retry",
+                                      "cancel",
                                       "history",
                                       "result",
                                       "resolve",
@@ -8057,6 +8062,7 @@
                               "get",
                               "list",
                               "retry",
+                              "cancel",
                               "history",
                               "result",
                               "resolve",
@@ -10504,6 +10510,7 @@
                                       "get",
                                       "list",
                                       "retry",
+                                      "cancel",
                                       "history",
                                       "result",
                                       "resolve",
@@ -10569,6 +10576,2521 @@
                               "get",
                               "list",
                               "retry",
+                              "cancel",
+                              "history",
+                              "result",
+                              "resolve",
+                              "upload",
+                              "download",
+                              "frame",
+                              "info"
+                            ]
+                          },
+                          "input": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {}
+                          },
+                          "reason": {
+                            "type": "string",
+                            "maxLength": 300
+                          },
+                          "pollAfterSeconds": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "input",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "request",
+                    "createdAt",
+                    "updatedAt",
+                    "completedChunks",
+                    "totalChunks",
+                    "attempt",
+                    "result",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "description": "Cancel a queued or running job; it fails with code canceled. A finished job is returned unchanged",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "resolving",
+                        "downloading",
+                        "inspecting",
+                        "planning",
+                        "processing",
+                        "transcribing",
+                        "framing",
+                        "writing",
+                        "rendering",
+                        "synthesizing",
+                        "translating",
+                        "completed",
+                        "failed"
+                      ]
+                    },
+                    "request": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "not": {}
+                            },
+                            "prompt": {
+                              "not": {}
+                            },
+                            "inputLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "targetLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "force": {
+                              "description": "Bypass cross-job evidence and result reuse. Use a new idempotency key.",
+                              "type": "boolean"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "transcription"
+                            },
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "http",
+                                    "youtube",
+                                    "instagram",
+                                    "x",
+                                    "yt_dlp",
+                                    "google_drive",
+                                    "telegram",
+                                    "upload"
+                                  ]
+                                },
+                                "uri": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "uri"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "provider": {
+                              "type": "string",
+                              "const": "auto"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "source",
+                            "provider"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "prompt": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 20000
+                            },
+                            "inputLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "targetLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "force": {
+                              "description": "Bypass cross-job evidence and result reuse. Use a new idempotency key.",
+                              "type": "boolean"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "understanding"
+                            },
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "http",
+                                    "youtube",
+                                    "instagram",
+                                    "x",
+                                    "yt_dlp",
+                                    "google_drive",
+                                    "telegram",
+                                    "upload"
+                                  ]
+                                },
+                                "uri": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "uri"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "provider": {
+                              "type": "string",
+                              "const": "google-gemini"
+                            },
+                            "mode": {
+                              "not": {}
+                            },
+                            "speech": {
+                              "not": {}
+                            }
+                          },
+                          "required": [
+                            "prompt",
+                            "kind",
+                            "source",
+                            "provider"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "prompt": {
+                              "not": {}
+                            },
+                            "inputLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "targetLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "force": {
+                              "description": "Bypass cross-job evidence and result reuse. Use a new idempotency key.",
+                              "type": "boolean"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "transcription"
+                            },
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "http",
+                                    "youtube",
+                                    "instagram",
+                                    "x",
+                                    "yt_dlp",
+                                    "google_drive",
+                                    "telegram",
+                                    "upload"
+                                  ]
+                                },
+                                "uri": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "uri"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "openai",
+                                "google-gemini",
+                                "google-speech",
+                                "codex",
+                                "local"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "source",
+                            "provider"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "prompt": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 20000
+                            },
+                            "inputLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "targetLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "force": {
+                              "description": "Bypass cross-job evidence and result reuse. Use a new idempotency key.",
+                              "type": "boolean"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "understanding"
+                            },
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "http",
+                                    "youtube",
+                                    "instagram",
+                                    "x",
+                                    "yt_dlp",
+                                    "google_drive",
+                                    "telegram",
+                                    "upload"
+                                  ]
+                                },
+                                "uri": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "uri"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "claude-code",
+                                "codex"
+                              ]
+                            },
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "overview",
+                                "detailed"
+                              ],
+                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                            },
+                            "speech": {
+                              "type": "string",
+                              "enum": [
+                                "auto",
+                                "local"
+                              ],
+                              "description": "Original YouTube captions then local speech, or local only"
+                            }
+                          },
+                          "required": [
+                            "prompt",
+                            "kind",
+                            "source",
+                            "provider"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "article"
+                            },
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "http",
+                                    "youtube",
+                                    "instagram",
+                                    "x",
+                                    "yt_dlp",
+                                    "google_drive",
+                                    "telegram",
+                                    "upload"
+                                  ]
+                                },
+                                "uri": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "uri"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "claude-code",
+                                "codex"
+                              ]
+                            },
+                            "speech": {
+                              "type": "string",
+                              "enum": [
+                                "auto",
+                                "local"
+                              ],
+                              "description": "Original YouTube captions then local speech, or local only"
+                            },
+                            "inputLanguage": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 32
+                            },
+                            "prompt": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 20000
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "force": {
+                              "description": "Bypass cross-job evidence and result reuse. Use a new idempotency key.",
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "source",
+                            "provider"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "completedChunks": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "totalChunks": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "attempt": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "transcription",
+                                        "understanding"
+                                      ]
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    },
+                                    "segments": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          },
+                                          "speaker": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs",
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "timeRanges": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "label": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "detectedLanguage": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "translatedText": {
+                                      "type": "string"
+                                    },
+                                    "provider": {
+                                      "type": "string",
+                                      "enum": [
+                                        "openai",
+                                        "google-gemini",
+                                        "google-speech",
+                                        "codex",
+                                        "claude-code",
+                                        "local"
+                                      ]
+                                    },
+                                    "model": {
+                                      "type": "string"
+                                    },
+                                    "provenance": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "codex"
+                                                    },
+                                                    "protocol": {
+                                                      "type": "string",
+                                                      "const": "realtime-v3"
+                                                    },
+                                                    "model": {
+                                                      "type": "null"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "protocol",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "local"
+                                                    },
+                                                    "engine": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "engine",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "openai",
+                                                        "google-speech",
+                                                        "google-gemini"
+                                                      ]
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "youtube"
+                                                    },
+                                                    "trackKind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "manual",
+                                                        "automatic"
+                                                      ]
+                                                    },
+                                                    "language": {
+                                                      "type": "string",
+                                                      "minLength": 2,
+                                                      "maxLength": 35
+                                                    },
+                                                    "format": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "json3",
+                                                        "vtt"
+                                                      ]
+                                                    },
+                                                    "sha256": {
+                                                      "type": "string",
+                                                      "pattern": "^[0-9a-f]{64}$"
+                                                    },
+                                                    "parserVersion": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "trackKind",
+                                                    "language",
+                                                    "format",
+                                                    "sha256",
+                                                    "parserVersion"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "scenes"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "not": {}
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "codex"
+                                                    },
+                                                    "protocol": {
+                                                      "type": "string",
+                                                      "const": "realtime-v3"
+                                                    },
+                                                    "model": {
+                                                      "type": "null"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "protocol",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "local"
+                                                    },
+                                                    "engine": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "engine",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "openai",
+                                                        "google-speech",
+                                                        "google-gemini"
+                                                      ]
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "youtube"
+                                                    },
+                                                    "trackKind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "manual",
+                                                        "automatic"
+                                                      ]
+                                                    },
+                                                    "language": {
+                                                      "type": "string",
+                                                      "minLength": 2,
+                                                      "maxLength": 35
+                                                    },
+                                                    "format": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "json3",
+                                                        "vtt"
+                                                      ]
+                                                    },
+                                                    "sha256": {
+                                                      "type": "string",
+                                                      "pattern": "^[0-9a-f]{64}$"
+                                                    },
+                                                    "parserVersion": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "trackKind",
+                                                    "language",
+                                                    "format",
+                                                    "sha256",
+                                                    "parserVersion"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "periodic"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            }
+                                          },
+                                          "required": [
+                                            "visuals"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "text",
+                                    "segments",
+                                    "timeRanges",
+                                    "detectedLanguage",
+                                    "provider",
+                                    "model"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "transcription"
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    },
+                                    "segments": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          },
+                                          "speaker": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs",
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "timeRanges": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "label": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "detectedLanguage": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "translatedText": {
+                                      "type": "string"
+                                    },
+                                    "provider": {
+                                      "type": "string",
+                                      "const": "codex"
+                                    },
+                                    "model": {
+                                      "type": "null"
+                                    },
+                                    "provenance": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "codex"
+                                                    },
+                                                    "protocol": {
+                                                      "type": "string",
+                                                      "const": "realtime-v3"
+                                                    },
+                                                    "model": {
+                                                      "type": "null"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "protocol",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "local"
+                                                    },
+                                                    "engine": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "engine",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "openai",
+                                                        "google-speech",
+                                                        "google-gemini"
+                                                      ]
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "youtube"
+                                                    },
+                                                    "trackKind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "manual",
+                                                        "automatic"
+                                                      ]
+                                                    },
+                                                    "language": {
+                                                      "type": "string",
+                                                      "minLength": 2,
+                                                      "maxLength": 35
+                                                    },
+                                                    "format": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "json3",
+                                                        "vtt"
+                                                      ]
+                                                    },
+                                                    "sha256": {
+                                                      "type": "string",
+                                                      "pattern": "^[0-9a-f]{64}$"
+                                                    },
+                                                    "parserVersion": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "trackKind",
+                                                    "language",
+                                                    "format",
+                                                    "sha256",
+                                                    "parserVersion"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "scenes"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "not": {}
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "codex"
+                                                    },
+                                                    "protocol": {
+                                                      "type": "string",
+                                                      "const": "realtime-v3"
+                                                    },
+                                                    "model": {
+                                                      "type": "null"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "protocol",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "local"
+                                                    },
+                                                    "engine": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "engine",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "openai",
+                                                        "google-speech",
+                                                        "google-gemini"
+                                                      ]
+                                                    },
+                                                    "model": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "model"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "const": "youtube"
+                                                    },
+                                                    "trackKind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "manual",
+                                                        "automatic"
+                                                      ]
+                                                    },
+                                                    "language": {
+                                                      "type": "string",
+                                                      "minLength": 2,
+                                                      "maxLength": 35
+                                                    },
+                                                    "format": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "json3",
+                                                        "vtt"
+                                                      ]
+                                                    },
+                                                    "sha256": {
+                                                      "type": "string",
+                                                      "pattern": "^[0-9a-f]{64}$"
+                                                    },
+                                                    "parserVersion": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "provider",
+                                                    "trackKind",
+                                                    "language",
+                                                    "format",
+                                                    "sha256",
+                                                    "parserVersion"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "periodic"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            }
+                                          },
+                                          "required": [
+                                            "visuals"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "text",
+                                    "segments",
+                                    "timeRanges",
+                                    "detectedLanguage",
+                                    "provider",
+                                    "model"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "transcription"
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    },
+                                    "segments": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          },
+                                          "speaker": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs",
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "timeRanges": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "startMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "endMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "label": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "startMs",
+                                          "endMs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "detectedLanguage": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "translatedText": {
+                                      "type": "string"
+                                    },
+                                    "provider": {
+                                      "type": "string",
+                                      "const": "youtube"
+                                    },
+                                    "model": {
+                                      "type": "null"
+                                    },
+                                    "provenance": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "youtube"
+                                                },
+                                                "trackKind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "manual",
+                                                    "automatic"
+                                                  ]
+                                                },
+                                                "language": {
+                                                  "type": "string",
+                                                  "minLength": 2,
+                                                  "maxLength": 35
+                                                },
+                                                "format": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "json3",
+                                                    "vtt"
+                                                  ]
+                                                },
+                                                "sha256": {
+                                                  "type": "string",
+                                                  "pattern": "^[0-9a-f]{64}$"
+                                                },
+                                                "parserVersion": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "trackKind",
+                                                "language",
+                                                "format",
+                                                "sha256",
+                                                "parserVersion"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "scenes"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "not": {}
+                                            }
+                                          },
+                                          "required": [
+                                            "transcription"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "transcription": {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "youtube"
+                                                },
+                                                "trackKind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "manual",
+                                                    "automatic"
+                                                  ]
+                                                },
+                                                "language": {
+                                                  "type": "string",
+                                                  "minLength": 2,
+                                                  "maxLength": 35
+                                                },
+                                                "format": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "json3",
+                                                    "vtt"
+                                                  ]
+                                                },
+                                                "sha256": {
+                                                  "type": "string",
+                                                  "pattern": "^[0-9a-f]{64}$"
+                                                },
+                                                "parserVersion": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "trackKind",
+                                                "language",
+                                                "format",
+                                                "sha256",
+                                                "parserVersion"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "fallbackReason": {
+                                              "type": "string",
+                                              "enum": [
+                                                "missing",
+                                                "language",
+                                                "invalid",
+                                                "limit",
+                                                "timeout",
+                                                "unavailable",
+                                                "duration"
+                                              ]
+                                            },
+                                            "mode": {
+                                              "type": "string",
+                                              "enum": [
+                                                "overview",
+                                                "detailed"
+                                              ],
+                                              "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                            },
+                                            "evidenceDigests": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              }
+                                            },
+                                            "reused": {
+                                              "type": "boolean"
+                                            },
+                                            "visuals": {
+                                              "type": "object",
+                                              "properties": {
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "strategy": {
+                                                  "type": "string",
+                                                  "const": "periodic"
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "version",
+                                                "strategy"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "frameIntervalMs": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            }
+                                          },
+                                          "required": [
+                                            "transcription",
+                                            "visuals"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "text",
+                                    "segments",
+                                    "timeRanges",
+                                    "detectedLanguage",
+                                    "provider",
+                                    "model",
+                                    "provenance"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "article"
+                                },
+                                "article": {
+                                  "type": "object",
+                                  "properties": {
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "dek": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "takeaways": {
+                                      "minItems": 2,
+                                      "maxItems": 4,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "text": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "atMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          }
+                                        },
+                                        "required": [
+                                          "label",
+                                          "text",
+                                          "atMs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "sections": {
+                                      "minItems": 3,
+                                      "maxItems": 6,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "heading": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "atMs": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "paragraphs": {
+                                            "minItems": 1,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            }
+                                          },
+                                          "figure": {
+                                            "type": "object",
+                                            "properties": {
+                                              "frameId": {
+                                                "type": "string",
+                                                "pattern": "^[0-9a-f]{64}$"
+                                              },
+                                              "atMs": {
+                                                "type": "number",
+                                                "minimum": 0
+                                              },
+                                              "caption": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "alt": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              }
+                                            },
+                                            "required": [
+                                              "frameId",
+                                              "atMs",
+                                              "caption",
+                                              "alt"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "heading",
+                                          "atMs",
+                                          "paragraphs"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "audience": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "categories": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
+                                    },
+                                    "language": {
+                                      "type": "string",
+                                      "minLength": 2,
+                                      "maxLength": 35
+                                    }
+                                  },
+                                  "required": [
+                                    "title",
+                                    "dek",
+                                    "takeaways",
+                                    "sections",
+                                    "audience",
+                                    "categories",
+                                    "language"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "frames": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "pattern": "^[0-9a-f]{64}$"
+                                      },
+                                      "atMs": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "width": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "height": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "contentType": {
+                                        "type": "string",
+                                        "const": "image/webp"
+                                      },
+                                      "bytes": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "atMs",
+                                      "width",
+                                      "height",
+                                      "contentType",
+                                      "bytes"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "text": {
+                                  "type": "string"
+                                },
+                                "segments": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "startMs": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "endMs": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      "text": {
+                                        "type": "string"
+                                      },
+                                      "speaker": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "startMs",
+                                      "endMs",
+                                      "text"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "detectedLanguage": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "claude-code",
+                                    "codex"
+                                  ]
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "provenance": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "transcription": {
+                                          "oneOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "codex"
+                                                },
+                                                "protocol": {
+                                                  "type": "string",
+                                                  "const": "realtime-v3"
+                                                },
+                                                "model": {
+                                                  "type": "null"
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "protocol",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "local"
+                                                },
+                                                "engine": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "model": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "engine",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "openai",
+                                                    "google-speech",
+                                                    "google-gemini"
+                                                  ]
+                                                },
+                                                "model": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "youtube"
+                                                },
+                                                "trackKind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "manual",
+                                                    "automatic"
+                                                  ]
+                                                },
+                                                "language": {
+                                                  "type": "string",
+                                                  "minLength": 2,
+                                                  "maxLength": 35
+                                                },
+                                                "format": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "json3",
+                                                    "vtt"
+                                                  ]
+                                                },
+                                                "sha256": {
+                                                  "type": "string",
+                                                  "pattern": "^[0-9a-f]{64}$"
+                                                },
+                                                "parserVersion": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "trackKind",
+                                                "language",
+                                                "format",
+                                                "sha256",
+                                                "parserVersion"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          ]
+                                        },
+                                        "fallbackReason": {
+                                          "type": "string",
+                                          "enum": [
+                                            "missing",
+                                            "language",
+                                            "invalid",
+                                            "limit",
+                                            "timeout",
+                                            "unavailable",
+                                            "duration"
+                                          ]
+                                        },
+                                        "mode": {
+                                          "type": "string",
+                                          "enum": [
+                                            "overview",
+                                            "detailed"
+                                          ],
+                                          "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                        },
+                                        "evidenceDigests": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^[0-9a-f]{64}$"
+                                          }
+                                        },
+                                        "reused": {
+                                          "type": "boolean"
+                                        },
+                                        "visuals": {
+                                          "type": "object",
+                                          "properties": {
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "version": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "strategy": {
+                                              "type": "string",
+                                              "const": "scenes"
+                                            }
+                                          },
+                                          "required": [
+                                            "count",
+                                            "version",
+                                            "strategy"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "frameIntervalMs": {
+                                          "not": {}
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "transcription": {
+                                          "oneOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "codex"
+                                                },
+                                                "protocol": {
+                                                  "type": "string",
+                                                  "const": "realtime-v3"
+                                                },
+                                                "model": {
+                                                  "type": "null"
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "protocol",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "local"
+                                                },
+                                                "engine": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "model": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "engine",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "openai",
+                                                    "google-speech",
+                                                    "google-gemini"
+                                                  ]
+                                                },
+                                                "model": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "model"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "provider": {
+                                                  "type": "string",
+                                                  "const": "youtube"
+                                                },
+                                                "trackKind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "manual",
+                                                    "automatic"
+                                                  ]
+                                                },
+                                                "language": {
+                                                  "type": "string",
+                                                  "minLength": 2,
+                                                  "maxLength": 35
+                                                },
+                                                "format": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "json3",
+                                                    "vtt"
+                                                  ]
+                                                },
+                                                "sha256": {
+                                                  "type": "string",
+                                                  "pattern": "^[0-9a-f]{64}$"
+                                                },
+                                                "parserVersion": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                }
+                                              },
+                                              "required": [
+                                                "provider",
+                                                "trackKind",
+                                                "language",
+                                                "format",
+                                                "sha256",
+                                                "parserVersion"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          ]
+                                        },
+                                        "fallbackReason": {
+                                          "type": "string",
+                                          "enum": [
+                                            "missing",
+                                            "language",
+                                            "invalid",
+                                            "limit",
+                                            "timeout",
+                                            "unavailable",
+                                            "duration"
+                                          ]
+                                        },
+                                        "mode": {
+                                          "type": "string",
+                                          "enum": [
+                                            "overview",
+                                            "detailed"
+                                          ],
+                                          "description": "Overview uses scenes and can miss brief events; detailed uses periodic samples"
+                                        },
+                                        "evidenceDigests": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "pattern": "^[0-9a-f]{64}$"
+                                          }
+                                        },
+                                        "reused": {
+                                          "type": "boolean"
+                                        },
+                                        "visuals": {
+                                          "type": "object",
+                                          "properties": {
+                                            "count": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "version": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "strategy": {
+                                              "type": "string",
+                                              "const": "periodic"
+                                            }
+                                          },
+                                          "required": [
+                                            "count",
+                                            "version",
+                                            "strategy"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "frameIntervalMs": {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        }
+                                      },
+                                      "required": [
+                                        "visuals"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "article",
+                                "frames",
+                                "text",
+                                "segments",
+                                "detectedLanguage",
+                                "provider",
+                                "model"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "details": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 500
+                                  },
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "nextSteps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "operation": {
+                                    "type": "string",
+                                    "enum": [
+                                      "methods",
+                                      "submit",
+                                      "get",
+                                      "list",
+                                      "retry",
+                                      "cancel",
+                                      "history",
+                                      "result",
+                                      "resolve",
+                                      "upload",
+                                      "download",
+                                      "frame",
+                                      "info"
+                                    ]
+                                  },
+                                  "input": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  },
+                                  "reason": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "pollAfterSeconds": {
+                                    "type": "integer",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "operation",
+                                  "input",
+                                  "reason"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "retryable"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "cachedFrom": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "nextSteps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "methods",
+                              "submit",
+                              "get",
+                              "list",
+                              "retry",
+                              "cancel",
                               "history",
                               "result",
                               "resolve",

@@ -206,6 +206,12 @@ export interface JobRepository {
   completeFromCache(id: string, token: string, cached: ProcessedMedia, now: number): Promise<void>;
   fail(id: string, token: string, error: JobError, now: number): Promise<void>;
   retry(ownerId: string, id: string, now: number): Promise<JobSnapshot>;
+  /**
+   * Ends a queued or running job as failed with `error` and clears its lease, so every later
+   * renewal and fenced write of a running attempt fails as a lost lease. A completed or failed
+   * job is returned unchanged. Throws `not_found` for an unknown job or another owner's.
+   */
+  cancel(ownerId: string, id: string, error: JobError, now: number): Promise<JobSnapshot>;
 }
 export interface AdapterContext {
   ownerId: string;
@@ -431,7 +437,8 @@ export type JobLifecycleEvent =
       totalChunks: number;
     }
   | {
-      type: 'lease_lost';
+      /** `canceled`: a client canceled the job and this process stopped its attempt. */
+      type: 'lease_lost' | 'canceled';
       jobId: string;
       attempt: number;
       stage: RunningStage;
@@ -474,6 +481,9 @@ export interface SdkOptions {
   onCleanupError?: (error: unknown) => void;
   /** Receives the raw error and the recorded public failure, including worker context. */
   onProcessingError?: (jobId: string, error: unknown, failure: JobError) => void;
-  /** Receives content-free lifecycle milestones (`claimed`, `stage`, `completed`, `lease_lost`). */
+  /**
+   * Receives content-free lifecycle milestones (`claimed`, `stage`, `completed`, `lease_lost`,
+   * `canceled`).
+   */
   onJobEvent?: (event: JobLifecycleEvent) => void;
 }

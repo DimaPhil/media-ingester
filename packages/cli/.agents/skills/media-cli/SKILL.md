@@ -13,7 +13,7 @@ Use `media` for the deployed service. Processing runs on the server; the CLI upl
 1. Run `media --help` and `media schema <operation>` when the input shape is uncertain. These work offline.
 2. Use existing configuration. If missing, ask the user to configure `MEDIA_API_URL` and `MEDIA_API_TOKEN`, or run `media setup --url <url> --token-stdin` with the token supplied securely. Never read, echo, or put secrets in command arguments.
 3. Submit once, keep the returned job ID, and poll with `media get <id>`. A queued/running response is not a finished transcript. Wait `pollAfterSeconds` from its `nextSteps` between polls. `stage` shows progress (`queued`, `resolving`, `downloading`, `inspecting`, `planning`, `processing` with `completedChunks/totalChunks`, `synthesizing`, `translating`; an article job goes through `transcribing`, `framing`, `writing`, `rendering`). Do not claim completion until status is `completed` and a result is present.
-4. For failed jobs read `error.code`, `retryable`, `details` and `error.nextSteps`; the CLI prints the steps as runnable `help` commands. `media retry <id>` reuses saved chunks but may repeat interrupted provider calls. Retry only within the user's authorized task. A suggested `submit` with another provider uses that provider's quota; run it only when the user allows a different provider. Use a stable `idempotencyKey` when resending an uncertain submission; do not invent success after a network failure. A `timeout` CLI error means the server may still have accepted the request; check `media list` first.
+4. For failed jobs read `error.code`, `retryable`, `details` and `error.nextSteps`; the CLI prints the steps as runnable `help` commands. `media retry <id>` reuses saved chunks but may repeat interrupted provider calls. Retry only within the user's authorized task. A suggested `submit` with another provider uses that provider's quota; run it only when the user allows a different provider. `media cancel <id>` stops a queued or running job only when the user asks; it fails with code `canceled`, a finished job is returned unchanged, and `media retry <id>` restarts it. Use a stable `idempotencyKey` when resending an uncertain submission; do not invent success after a network failure. A `timeout` CLI error means the server may still have accepted the request; check `media list` first.
 5. If the CLI rejects contract drift, install the release matching the API. Do not bypass validation or call private endpoints.
 6. Different prompts may reuse prepared speech and frames within 24 hours. Matching settings (including exact prompts and hints) and verified evidence may reuse a durable result. A URL alone is not proof: warm requests may still download bytes. Report `cachedFrom` when present. Use `--force` (JSON `force: true`) with a new key only when authorized to bypass reuse and consume provider usage again.
 
@@ -30,7 +30,8 @@ Use `media` for the deployed service. Processing runs on the server; the CLI upl
 | `subscription_model_unavailable` | The subscription account's CLI does not offer `details.model` | Submit again without `model`, or another model |
 | `subscription_*` | Native Codex/Claude login, limits or timeouts | Operator action or retry; no paid fallback |
 | `invalid_media`, `invalid_source`, `media_too_large`, `source_changed` | Input problem | Check the source (`resolve`) or submit again |
-| `processing_failed` | Unexpected error; `details.errorName` names its class | Retry once, then report the job ID |
+| `canceled` | A client canceled the job | Nothing, or `retry` if the user wants it after all |
+| `processing_failed` | Unexpected error; `details.errorName` names its class, `tool`/`exitCode`/`stderr` a failed media tool | Retry once if `retryable`, otherwise report the job ID and details |
 
 `details` is flat diagnostic context: `stage` where it failed, `attempt`, `provider`, `model`, `chunkIndex` with `chunkStartMs`/`chunkEndMs` on the media timeline, and provider facts such as `finishReason`, token counts or `parseErrorPosition`. Report the code, chunk and suggested steps instead of guessing a cause. CLI command failures print `{"error":{...},"help":[...]}` to stdout with exit code 1; exit code 2 means a usage error, and its `help` lists valid options.
 
@@ -66,6 +67,7 @@ media submit --input '{"request":{"kind":"transcription","source":{"kind":"http"
 media list --input '{"limit":10,"status":"completed"}'
 media get 00000000-0000-4000-8000-000000000000
 media retry 00000000-0000-4000-8000-000000000000
+media cancel 00000000-0000-4000-8000-000000000000
 media list --input '{"limit":10,"status":"failed"}'
 media resolve --input '{"source":{"kind":"http","uri":"https://example.com/audio.mp3"}}'
 ```

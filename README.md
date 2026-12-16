@@ -117,7 +117,7 @@ The same owner can reuse independently prepared speech, scene previews (articles
 
 Compare the resolved request with the actual result `provider` and `model` (captions: `youtube` and null; articles and understanding: the writer). Inspect `provenance` for `transcription`, caption track and language or local fallback reason, `visuals`, effective mode, `evidenceDigests` and `reused` where applicable. Only periodic samples carry `frameIntervalMs`. `cachedFrom` identifies a reused final result.
 
-Transient failures have bounded retries. Use `media retry <job-id>` to resume saved work. A fresh lookup rebuilds corrupt components; a retry must keep the pinned route and verify any reconstructed inputs or fail with `source_changed`. Completed answers can finish synthesis or translation without the source. A call interrupted before its checkpoint can repeat.
+Transient failures have bounded retries. Use `media retry <job-id>` to resume saved work. `POST /v1/jobs/{id}/cancel` (`media cancel <job-id>`) fails a queued or running job with code `canceled` and stops its worker; a finished job is returned unchanged and `retry` restarts a canceled one ([ADR 0021](docs/adr/0021-job-cancel-and-failure-retryability.md)). A fresh lookup rebuilds corrupt components; a retry must keep the pinned route and verify any reconstructed inputs or fail with `source_changed`. Completed answers can finish synthesis or translation without the source. A call interrupted before its checkpoint can repeat.
 
 ## Articles
 

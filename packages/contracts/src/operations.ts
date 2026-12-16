@@ -18,7 +18,7 @@ import {
   processedMediaSummarySchema,
 } from './media.js';
 
-export const RELEASE_VERSION = '2.0.0';
+export const RELEASE_VERSION = '2.1.0';
 export const API_VERSION = 'v1';
 export const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 const idInput = z.object({ id: z.uuid() }).strict();
@@ -92,6 +92,15 @@ export const operations = {
     method: 'POST',
     path: '/v1/jobs/:id/retry',
     description: 'Retry a failed job using saved chunk results',
+    scope: 'media:write',
+    input: idInput,
+    output: remoteJobSchema,
+  },
+  cancel: {
+    method: 'POST',
+    path: '/v1/jobs/:id/cancel',
+    description:
+      'Cancel a queued or running job; it fails with code canceled. A finished job is returned unchanged',
     scope: 'media:write',
     input: idInput,
     output: remoteJobSchema,

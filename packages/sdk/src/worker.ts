@@ -131,6 +131,8 @@ export class JobWorker {
   private readonly heartbeatMs: number;
   private readonly providerAttempts: number;
   private readonly retryDelayMs: number;
+  /** Abort functions of the attempts this worker runs, by job ID, for `cancel`. */
+  private readonly active = new Map<string, () => void>();
   constructor(
     private readonly options: SdkOptions,
     private readonly repository: JobRepository,
@@ -175,6 +177,15 @@ export class JobWorker {
     }
   }
 
+  /**
+   * Stops this process's running attempt of a job that the repository already canceled. The
+   * attempt ends like one that lost its lease: it records nothing more and its workspace is
+   * cleaned up. Attempts in other processes find out at their next renewal or fenced write.
+   */
+  cancel(jobId: string): void {
+    this.active.get(jobId)?.();
+  }
+
   /** Processes one durable job. Returns false when no job is claimable. */
   async runNext(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
@@ -201,6 +212,13 @@ export class JobWorker {
     };
     let heartbeat: Promise<void> | undefined;
     let leaseLost = false;
+    let canceled = false;
+    const stop = () => {
+      canceled = true;
+      leaseLost = true;
+      abort.abort(new LeaseLostError());
+    };
+    this.active.set(job.id, stop);
     // Local clock bound on the lease: a renewal never extends it past its send time plus leaseMs.
     let leaseExpiresAt = claimedAt + this.leaseMs;
     const progress: Progress = { stage: 'resolving', chunkErrors: new WeakMap(), finished: false };
@@ -240,7 +258,7 @@ export class JobWorker {
       if (error instanceof LeaseLostError) leaseLost = true;
       if (leaseLost) {
         this.emitEvent({
-          type: 'lease_lost',
+          type: canceled ? 'canceled' : 'lease_lost',
           jobId: job.id,
           attempt: job.attempt,
           stage: progress.stage,
@@ -279,12 +297,14 @@ export class JobWorker {
     } finally {
       count(this.options, 'wall_ms', Math.max(0, this.now() - claimedAt));
       clearInterval(timer);
+      // A retry after a cancel can already run a newer attempt of the job in this process.
+      if (this.active.get(job.id) === stop) this.active.delete(job.id);
       // A wedged renewal must not hold the worker slot or the workspace.
       if (heartbeat) await Promise.race([heartbeat, delay(this.heartbeatMs)]);
       // Without a durable terminal write the job stays running until its lease expires; look
       // again then instead of waiting for the idle poll. Scheduled after the last renewal settled
       // (or was given up), so the wake-up does not come before the lease it waits for.
-      if (!progress.finished && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
+      if (!progress.finished && !canceled && !signal?.aborted) this.onLeaseLost?.(this.leaseMs);
       signal?.removeEventListener('abort', externalAbort);
       try {
         await this.options.media.cleanup(context);

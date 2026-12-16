@@ -393,6 +393,11 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
         jobIdx: fc.integer({ min: 0, max: 4 }),
         wrongOwner: fc.boolean(),
       }),
+      fc.record({
+        op: fc.constant('cancel' as const),
+        jobIdx: fc.integer({ min: 0, max: 4 }),
+        wrongOwner: fc.boolean(),
+      }),
     );
 
     await fc.assert(
@@ -550,6 +555,18 @@ describe.skipIf(!url)('differential testing: MemoryJobRepository vs PostgresJobR
               const jobId = state.jobIds[step.jobIdx % state.jobIds.length]!;
               const ownerId = step.wrongOwner ? 'intruder' : state.owners.get(jobId)!;
               await runBoth((repo) => repo.retry(ownerId, jobId, state.now));
+              break;
+            }
+            case 'cancel': {
+              if (!state.jobIds.length) break;
+              const jobId = state.jobIds[step.jobIdx % state.jobIds.length]!;
+              const ownerId = step.wrongOwner ? 'intruder' : state.owners.get(jobId)!;
+              const err = { code: 'canceled', message: 'Canceled by the client', retryable: false };
+              const { memRes, pgRes } = await runBoth((repo) =>
+                repo.cancel(ownerId, jobId, err, state.now),
+              );
+              if (memRes.ok && pgRes.ok)
+                expect(normalizeSnapshot(pgRes.value)).toEqual(normalizeSnapshot(memRes.value));
               break;
             }
           }

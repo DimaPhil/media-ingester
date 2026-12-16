@@ -866,6 +866,63 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     });
   });
 
+  it('cancels queued and running jobs, fences the running attempt and keeps finished jobs', async () => {
+    const canceled = { code: 'canceled', message: 'Canceled by the client', retryable: false };
+    const queued = await repository.enqueue(job());
+    await expect(repository.cancel('other', queued.id, canceled, 3000)).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    const stopped = await repository.cancel(queued.ownerId, queued.id, canceled, 3000);
+    expect(stopped).toMatchObject({ status: 'failed', stage: 'failed', error: canceled });
+    expect(stopped).toEqual(await repository.get(queued.ownerId, queued.id));
+    expect(await repository.claim(3001, 60_000)).toBeNull();
+
+    const running = await repository.enqueue(job());
+    const lease = (await repository.claim(3002, 60_000))!;
+    expect(lease.job.id).toBe(running.id);
+    const plan = [{ index: 0, startMs: 0, endMs: 1000 }];
+    await repository.savePlan(running.id, lease.token, plan, 'sha256:original', 3003);
+    expect(await repository.cancel(running.ownerId, running.id, canceled, 3004)).toMatchObject({
+      status: 'failed',
+      error: canceled,
+      totalChunks: 1,
+    });
+    const output = { text: 'late', segments: [], timeRanges: [], detectedLanguage: 'en' };
+    const result = {
+      ...output,
+      kind: 'transcription' as const,
+      provider: 'openai' as const,
+      model: 'test',
+    };
+    // The canceled attempt can neither renew, checkpoint nor finish.
+    for (const write of [
+      () => repository.heartbeat(running.id, lease.token, 3005, 60_000),
+      () => repository.saveStage(running.id, lease.token, 'transcribing', 3005),
+      () => repository.saveChunk(running.id, lease.token, 0, output, 3005),
+      () => repository.complete(running.id, lease.token, result, 3005),
+      () =>
+        repository.fail(
+          running.id,
+          lease.token,
+          { code: 'x', message: 'x', retryable: true },
+          3005,
+        ),
+    ])
+      await expect(write()).rejects.toBeInstanceOf(LeaseLostError);
+    const after = await repository.get(running.ownerId, running.id);
+    expect(after).toMatchObject({ status: 'failed', error: canceled, completedChunks: 0 });
+    expect(await repository.cancel(running.ownerId, running.id, canceled, 3006)).toEqual(after);
+
+    await repository.retry(running.ownerId, running.id, 3007);
+    const again = (await repository.claim(3008, 60_000))!;
+    expect(again.job).toMatchObject({ id: running.id, attempt: 2, error: null });
+    await repository.saveChunk(running.id, again.token, 0, output, 3009);
+    await repository.complete(running.id, again.token, result, 3010);
+    const completed = await repository.get(running.ownerId, running.id);
+    expect(completed?.status).toBe('completed');
+    expect(await repository.cancel(running.ownerId, running.id, canceled, 3011)).toEqual(completed);
+  });
+
   describe('uploaded media retention', () => {
     const encoded = Buffer.from('original bytes').toString('base64');
     const result = {

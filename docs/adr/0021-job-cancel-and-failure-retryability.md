@@ -1,0 +1,19 @@
+# ADR 0021 · Cancel jobs through the lease fence and retry only transient unclassified failures
+
+**Status** Accepted. Extends the lease fencing of [ADR 0003](0003-worker-recovery.md) and [ADR 0016](0016-worker-resilience.md) and the error contract of [ADR 0014](0014-agent-facing-errors-and-progress.md).
+
+## Context
+
+Clients such as a feed reader start analyses they may no longer want, but a queued or running job could only finish or fail. Unclassified failures were always `processing_failed` with `retryable: true` and only `errorName` in details. Two deterministic ffmpeg failures on long videos (a fractional `execFile` timeout, and a frame-selection expression longer than ffmpeg 5.1 parses) were therefore reported as transient, clients retried them pointlessly, and the stored error did not say which tool failed or why.
+
+## Decision
+
+**Cancel.** `POST /v1/jobs/{id}/cancel` (`media cancel <id>`, MCP `media_cancel`, scope `media:write`) ends a queued or running job in one row-locked write: status `failed`, stage `failed`, error `{ code: 'canceled', message: 'Canceled by the client', retryable: false }`, and the lease token and expiry cleared. There is no new status. Clearing the token fences the running attempt like a lost lease: its renewal and every checkpoint or terminal write fail with `LeaseLostError`, so nothing it does later overwrites the canceled state. The API process also aborts its own running attempt at once, which kills yt-dlp and ffmpeg, cancels model calls and cleans the workspace; an attempt in another process stops at its next renewal, within a third of the lease. A completed or failed job is returned unchanged with status 200; an unknown job or another owner's is `not_found` like `get`. `retry` restarts a canceled job like any failed one. The worker logs `job_canceled` instead of `job_lease_lost`. The formal lease model includes the cancel transition.
+
+**Unclassified failures.** `processing_failed` now records how a child process ended (`tool`, `exitCode`, `signal`, `timedOut`, `errorCode`) and up to 180 characters of its stderr tail with addresses, absolute paths, query parameters and token-like strings replaced; arguments are never recorded. A `CommandError` message, which names only the tool and how it ended, becomes part of the job message. `retryable` is false when another attempt fails the same way: a tool that exited with a non-zero code (unless its stderr reports exhausted disk, memory or file handles), a tool that could not be started or that Node refused to run (`ERR_OUT_OF_RANGE`, `ERR_INVALID_*`, output over the buffer limit), and `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError` or `ZodError`. A tool killed by a signal or its own time limit, system and driver errors and anything unrecognized stay retryable.
+
+## Consequences
+
+Cancel needs no migration: it uses the existing columns and constraints. A cancel racing a completion is ordered by the row lock: whichever commits first wins, and the other sees a finished job or a lost lease. A retry immediately after a cancel can claim the job before an attempt in another process has noticed. The new attempt deletes the old attempt's workspace when it starts, as after any reclaim; the old attempt then fails, its writes are fenced out, and only a `job_failed` log line remains of it. Clients that retried every `processing_failed` stop retrying deterministic tool failures; a misclassified transient failure can still be retried by hand.
+
+[Contract](../../packages/contracts/src/operations.ts) · [SDK](../../packages/sdk/src/sdk.ts) · [Worker](../../packages/sdk/src/worker.ts) · [Failure description](../../packages/sdk/src/job-view.ts) · [Command errors](../../packages/adapters/src/command-error.ts) · [PostgreSQL](../../packages/adapters/src/postgres.ts) · [SDK tests](../../packages/sdk/test/sdk.test.ts) · [Storage tests](../../packages/adapters/test/postgres.test.ts) · [Formal model](../../formal/JobLease.tla)

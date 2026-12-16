@@ -396,6 +396,27 @@ describe('catalog-backed REST operations', () => {
     expect((await retry.json()).status).toBe('queued');
     expect((await post(`/v1/jobs/${job.id}/retry`, { id: job.id })).status).toBe(409);
     expect((await request(`/v1/jobs/${randomUUID()}`)).status).toBe(404);
+    const canceled = await post(`/v1/jobs/${job.id}/cancel`, {});
+    expect(canceled.status).toBe(200);
+    const view = await canceled.json();
+    expect(view).toMatchObject({
+      id: job.id,
+      status: 'failed',
+      stage: 'failed',
+      error: { code: 'canceled', message: 'Canceled by the client', retryable: false },
+    });
+    expect(await (await request(`/v1/jobs/${job.id}`)).json()).toEqual(view);
+    const again = await post(`/v1/jobs/${job.id}/cancel`, {});
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(view);
+    const unknown = randomUUID();
+    const [missingGet, missingCancel] = await Promise.all([
+      request(`/v1/jobs/${unknown}`),
+      post(`/v1/jobs/${unknown}/cancel`, {}),
+    ]);
+    expect(missingCancel.status).toBe(404);
+    expect(await missingCancel.json()).toEqual(await missingGet.json());
+    expect((await post(`/v1/jobs/${job.id}/retry`, {})).status).toBe(200);
   });
 
   it('rejects malformed inputs without dispatching', async () => {

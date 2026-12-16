@@ -443,4 +443,22 @@ export class MemoryJobRepository implements JobRepository {
     this.commit(queued);
     return structuredClone(jobSnapshot(queued));
   }
+
+  async cancel(ownerId: string, id: string, error: JobError, now: number): Promise<JobSnapshot> {
+    const job = this.jobs.get(id);
+    if (!job || job.ownerId !== ownerId) throw new MediaError('not_found', 'Job not found');
+    if (job.status !== 'queued' && job.status !== 'running')
+      return structuredClone(jobSnapshot(job));
+    const canceled: JobRecord = {
+      ...job,
+      status: 'failed',
+      stage: 'failed',
+      error: structuredClone(error),
+      leaseToken: null,
+      leaseExpiresAt: null,
+      updatedAt: new Date(now).toISOString(),
+    };
+    this.commit(canceled);
+    return structuredClone(jobSnapshot(canceled));
+  }
 }

@@ -1045,3 +1045,112 @@ describe('planning and aggregation', () => {
     );
   });
 });
+
+describe('job cancel', () => {
+  const canceled = { code: 'canceled', message: 'Canceled by the client', retryable: false };
+  /** A provider call that waits until its attempt is aborted, reporting when it started. */
+  function blockingProvider() {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const process = vi.fn(
+      (_artifact: unknown, _request: unknown, context: AdapterContext) =>
+        new Promise<ChunkOutput>((_resolve, reject) => {
+          started();
+          context.signal.addEventListener('abort', () => reject(context.signal.reason), {
+            once: true,
+          });
+        }),
+    );
+    return { process, running };
+  }
+
+  it('fails a queued job as canceled, which retry restarts', async () => {
+    const { sdk, provider } = fixture();
+    const job = await sdk.submit('alice', request);
+    const view = await sdk.cancel('alice', job.id);
+    expect(view).toMatchObject({ status: 'failed', stage: 'failed', error: canceled });
+    expect(view.error).not.toHaveProperty('nextSteps');
+    expect(view).toEqual(await sdk.get('alice', job.id));
+    expect(await sdk.runNext()).toBe(false);
+    expect(provider.process).not.toHaveBeenCalled();
+    expect(await sdk.retry('alice', job.id)).toMatchObject({ status: 'queued', error: null });
+    await sdk.runNext();
+    expect((await sdk.get('alice', job.id)).status).toBe('completed');
+  });
+
+  it('returns finished jobs unchanged and hides other owners’ jobs', async () => {
+    const { sdk, provider } = fixture();
+    const done = await sdk.submit('alice', request);
+    await sdk.runNext();
+    const completed = await sdk.get('alice', done.id);
+    expect(await sdk.cancel('alice', done.id)).toEqual(completed);
+    provider.process.mockRejectedValue(new MediaError('invalid_media', 'Bad media'));
+    const broken = await sdk.submit('alice', { ...request, force: true });
+    await sdk.runNext();
+    const failed = await sdk.get('alice', broken.id);
+    expect(failed.error?.code).toBe('invalid_media');
+    expect(await sdk.cancel('alice', broken.id)).toEqual(failed);
+    const twice = await sdk.submit('alice', { ...request, force: true }, 'twice');
+    const first = await sdk.cancel('alice', twice.id);
+    expect(await sdk.cancel('alice', twice.id)).toEqual(first);
+    await expect(sdk.cancel('bob', done.id)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(sdk.cancel('alice', crypto.randomUUID())).rejects.toMatchObject({
+      code: 'not_found',
+    });
+  });
+
+  it('stops a running attempt at once and records nothing after the cancel', async () => {
+    const { process, running } = blockingProvider();
+    const onJobEvent = vi.fn();
+    const onProcessingError = vi.fn();
+    const base = fixture({ onJobEvent, onProcessingError });
+    const sdk = new MediaSdk({
+      repository: base.repository,
+      sources: base.sources,
+      media: base.media,
+      provider: { ...base.provider, process },
+      onJobEvent,
+      onProcessingError,
+    });
+    const fail = vi.spyOn(base.repository, 'fail');
+    const job = await sdk.submit('alice', request);
+    const attempt = sdk.runNext();
+    await running;
+    expect((await sdk.get('alice', job.id)).status).toBe('running');
+    expect(await sdk.cancel('alice', job.id)).toMatchObject({ status: 'failed', error: canceled });
+    expect(await attempt).toBe(true);
+    expect(process.mock.calls[0]![2].signal.aborted).toBe(true);
+    expect(await sdk.get('alice', job.id)).toMatchObject({ status: 'failed', error: canceled });
+    expect(fail).not.toHaveBeenCalled();
+    expect(onProcessingError).not.toHaveBeenCalled();
+    expect(base.media.cleanup).toHaveBeenCalled();
+    expect(onJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'canceled', jobId: job.id, attempt: 1 }),
+    );
+    expect(await sdk.runNext()).toBe(false);
+  });
+
+  it('stops an attempt in another process at its next lease renewal', async () => {
+    const { process, running } = blockingProvider();
+    const base = fixture();
+    const fail = vi.spyOn(base.repository, 'fail');
+    const options = {
+      repository: base.repository,
+      sources: base.sources,
+      media: base.media,
+      provider: { ...base.provider, process },
+      leaseMs: 300,
+      heartbeatMs: 20,
+    };
+    const worker = new MediaSdk(options);
+    const api = new MediaSdk(options);
+    const job = await api.submit('alice', request);
+    const attempt = worker.runNext();
+    await running;
+    await api.cancel('alice', job.id);
+    expect(await attempt).toBe(true);
+    expect(process.mock.calls[0]![2].signal.reason).toBeInstanceOf(LeaseLostError);
+    expect(fail).not.toHaveBeenCalled();
+    expect(await api.get('alice', job.id)).toMatchObject({ status: 'failed', error: canceled });
+  });
+});

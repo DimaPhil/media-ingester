@@ -538,6 +538,16 @@ describe('real HTTP, CLI and durable worker', () => {
     expect(completed.attempt).toBe(2);
     expect(completed).toMatchObject({ completedChunks: 2, totalChunks: 2 });
     await expect(cli(['retry', queued.id])).rejects.toMatchObject({ code: 1 });
+    // Cancel returns a finished job unchanged, ends a queued one and retry restarts it.
+    expect(jobSchema.parse(await cliJson(['cancel', queued.id]))).toEqual(completed);
+    const next = jobSchema.parse(await cliJson(['transcribe', 'https://example.com/other.wav']));
+    const canceled = await rpc('tools/call', { name: 'media_cancel', arguments: { id: next.id } });
+    expect((await canceled.json()).result.structuredContent).toMatchObject({
+      status: 'failed',
+      error: { code: 'canceled', retryable: false },
+    });
+    expect(await newSdk().runNext()).toBe(false);
+    expect(jobSchema.parse(await cliJson(['retry', next.id])).status).toBe('queued');
   });
 
   it('reuses retained results across CLI and MCP submissions unless forced', async () => {

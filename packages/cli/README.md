@@ -14,6 +14,7 @@ media understand https://example.com/video.mp4 --prompt 'Describe the demonstrat
 media understand https://example.com/video.mp4 --prompt 'Describe the demonstration' --force
 media article https://youtu.be/abc --provider claude-code --prompt 'Write in Russian. Categories: AI, Infra'
 media get <job-id>
+media cancel <job-id>
 media frame <frame-id> -o figure.webp
 media list --input '{"limit":10}'
 media history
@@ -22,7 +23,7 @@ media result <job-id>
 
 `MEDIA_API_URL` and `MEDIA_API_TOKEN` override `~/.lilfeel/media/config.json`. Setup writes mode 0600 and never prints the token. Remote APIs require HTTPS; localhost HTTP works in development. Requests time out after two minutes plus time to send the body at 100 kB/s; `MEDIA_API_TIMEOUT_MS` changes the two-minute base. A `timeout` error does not mean the server rejected the request: check `media list` before resending. Mutations check the server's contract fingerprint first and fail closed on drift. API tokens must have the needed scopes.
 
-Successful outputs and available media metadata remain in processing history after completed/failed execution records expire at 30 days. `history` returns summaries and a `nextBefore` cursor; pass it as `before` to load the next page. `result <id>` returns the complete saved output using the original job ID. Use `get` and `retry` while the execution record is retained.
+Successful outputs and available media metadata remain in processing history after completed/failed execution records expire at 30 days. `history` returns summaries and a `nextBefore` cursor; pass it as `before` to load the next page. `result <id>` returns the complete saved output using the original job ID. Use `get`, `retry` and `cancel` while the execution record is retained. `cancel <id>` fails a queued or running job with code `canceled` and stops its worker; a finished job is returned unchanged, and `retry` restarts a canceled one.
 
 Run `media methods` for Admin defaults, billing, modes and speech choices. Configuration does not verify authentication. Without `--provider`, the server pins its Admin choice at admission. Specify the authorized provider when usage matters. For Codex or Claude Code understanding, `--mode overview` (default) samples scenes and may miss brief events; `--mode detailed` samples periodically in short windows. Both writers and articles accept `--speech auto|local` (default auto) and `--input-language` to constrain original captions. Gemini understanding takes neither mode nor speech and can process public YouTube URLs directly. No automatic writer switch.
 
@@ -34,7 +35,7 @@ Different prompts may reuse prepared speech and frames within 24 hours. Matching
 
 Output is JSON on stdout; progress such as upload notices goes to stderr. A failed command prints `{"error":{"code","message","details"?},"help":[...]}` and exits 1; usage and input errors exit 2 and list the valid options. Job views include `stage` and suggested `nextSteps`; the CLI renders those as a top-level `help` list of `media` commands, for example `media get <id>  # after 30s: Job is processing (3/18 chunks done)` or `media retry <id>`. `media <command> --help` shows examples.
 
-`media <operation> --input '<json>'` and `--file request.json` cover every catalog operation. `--file -` reads JSON from stdin. `get`, `retry`, `result` and `frame` also accept a positional ID; `upload` accepts a local path. Local uploads and inline downloads are limited to 32 MiB. `download` emits base64 in JSON; remote-source processing can handle larger media within server limits. Save the submission's ID and poll `get`; submission does not wait for processing.
+`media <operation> --input '<json>'` and `--file request.json` cover every catalog operation. `--file -` reads JSON from stdin. `get`, `retry`, `cancel`, `result` and `frame` also accept a positional ID; `upload` accepts a local path. Local uploads and inline downloads are limited to 32 MiB. `download` emits base64 in JSON; remote-source processing can handle larger media within server limits. Save the submission's ID and poll `get`; submission does not wait for processing.
 
 ## Completion
 

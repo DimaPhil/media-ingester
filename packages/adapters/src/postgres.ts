@@ -1036,4 +1036,31 @@ export class PostgresJobRepository implements JobRepository {
       return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
     });
   }
+
+  async cancel(ownerId: string, id: string, error: JobError, _now: number): Promise<JobSnapshot> {
+    return this.db.transaction().execute(async (transaction) => {
+      // The row lock orders the cancel against a claim, renewal or fenced write of the same job.
+      const row = await fullRows(transaction)
+        .where('jobs.owner_id', '=', ownerId)
+        .where('jobs.id', '=', id)
+        .forUpdate('jobs')
+        .executeTakeFirst();
+      if (!row) throw new MediaError('not_found', 'Job not found');
+      const counts = await countChunks(transaction, id);
+      const job = readHeader(row, counts);
+      if (row.status === 'queued' || row.status === 'running') {
+        const now = await readClock(transaction, this.clock);
+        Object.assign(job, {
+          status: 'failed',
+          stage: 'failed',
+          error,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          updatedAt: new Date(now).toISOString(),
+        });
+        await writeJob(transaction, job);
+      }
+      return jobSnapshot({ ...job, completedSpeechChunks: counts.speech });
+    });
+  }
 }

@@ -120,7 +120,15 @@ function leaseSuccessors(
       next: { ...s, status: 'failed', leaseToken: 0, leaseExpired: false },
     });
   }
-  // 4. Retry a failed job (resets interrupted counter, keeps plan & saved chunks)
+  // 4. A client cancels a queued or running job: it fails and its lease is cleared, so the
+  //    running attempt's token no longer fences any write.
+  if (s.status === 'queued' || s.status === 'running') {
+    out.push({
+      action: 'cancel',
+      next: { ...s, status: 'failed', leaseToken: 0, leaseExpired: false },
+    });
+  }
+  // 5. Retry a failed job (resets interrupted counter, keeps plan & saved chunks)
   if (s.status === 'failed') {
     out.push({
       action: 'retry',
@@ -174,8 +182,11 @@ describe('formal verification: exhaustive BFS model checking', () => {
       // Safety 6: completed is strictly absorbing
       if (state.status === 'completed') expect(edges).toHaveLength(0);
 
-      for (const { next, writer } of edges) {
+      for (const { action, next, writer } of edges) {
         transitionCount++;
+        // Safety 9: after a cancel no worker holds a live fence, so none can write again
+        if (action === 'cancel')
+          expect(holdsLiveFence(next, 0) || holdsLiveFence(next, 1)).toBe(false);
         // Safety 7: every fenced write is performed strictly by the live fence holder
         if (writer !== undefined) expect(holdsLiveFence(state, writer)).toBe(true);
         // Safety 8: monotonicity of plan, chunks, and archive across all transitions

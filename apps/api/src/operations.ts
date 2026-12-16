@@ -22,7 +22,15 @@ export const contractHash = createHash('sha256')
 export interface OperationDependencies {
   sdk: Pick<
     MediaSdk,
-    'methods' | 'updateDefaults' | 'submit' | 'get' | 'list' | 'retry' | 'history' | 'getResult'
+    | 'methods'
+    | 'updateDefaults'
+    | 'submit'
+    | 'get'
+    | 'list'
+    | 'retry'
+    | 'cancel'
+    | 'history'
+    | 'getResult'
   >;
   sources: SourceAdapter;
   media: Pick<MediaAdapter, 'cleanup'>;
@@ -94,6 +102,9 @@ export function createDispatcher(options: OperationDependencies) {
         break;
       case 'retry':
         output = await options.sdk.retry(ownerId, operations.retry.input.parse(input).id);
+        break;
+      case 'cancel':
+        output = await options.sdk.cancel(ownerId, operations.cancel.input.parse(input).id);
         break;
       case 'history':
         output = await options.sdk.history(ownerId, operations.history.input.parse(input));

@@ -155,7 +155,8 @@ const sdk = new MediaSdk({
   onCleanupError: (error) => console.error(operationalErrorLog('workspace_cleanup_failed', error)),
   onProcessingError: (jobId, error, failure) => console.error(jobFailureLog(jobId, error, failure)),
   onJobEvent: (event) => {
-    if (event.type === 'completed' || event.type === 'lease_lost') console.log(jobEventLog(event));
+    if (event.type === 'completed' || event.type === 'lease_lost' || event.type === 'canceled')
+      console.log(jobEventLog(event));
   },
 });
 const authStore = new PostgresAuthStore(sql);

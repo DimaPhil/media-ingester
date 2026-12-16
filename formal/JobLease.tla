@@ -105,6 +105,14 @@ Fail(w) ==
   /\ leaseExpired' = FALSE
   /\ UNCHANGED <<epoch, planSaved, savedChunks, interrupted, resultArchived, workerToken>>
 
+(* A client cancels a queued or running job; clearing the lease fences out its attempt. *)
+Cancel ==
+  /\ status \in {"queued", "running"}
+  /\ status' = "failed"
+  /\ leaseToken' = 0
+  /\ leaseExpired' = FALSE
+  /\ UNCHANGED <<epoch, planSaved, savedChunks, interrupted, resultArchived, workerToken>>
+
 Retry ==
   /\ status = "failed"
   /\ status' = "queued"
@@ -115,6 +123,7 @@ Retry ==
 
 Next ==
   \/ ExpireLease
+  \/ Cancel
   \/ Retry
   \/ \E w \in Workers : Claim(w) \/ SavePlan(w) \/ Complete(w) \/ Fail(w)
   \/ \E w \in Workers, c \in Chunks : SaveChunk(w, c)

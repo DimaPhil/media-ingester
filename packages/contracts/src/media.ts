@@ -337,6 +337,7 @@ export const operationNameSchema = z.enum([
   'get',
   'list',
   'retry',
+  'cancel',
   'history',
   'result',
   'resolve',
