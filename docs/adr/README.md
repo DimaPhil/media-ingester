@@ -19,10 +19,11 @@
 | [0015 · Checkpoint synthesis and translate in bounded pieces](0015-checkpointed-finalization.md) | Synthesis, translation, finalization checkpoints |
 | [0016 · Retry transient failures in the worker and survive brief database errors](0016-worker-resilience.md) | Worker retries, heartbeats, terminal writes, attempt limits |
 | [0017 · Finish Codex ASR on final text and recover locks after a restart](0017-codex-asr-completion-and-lock-recovery.md) | Codex ASR completion, credential locks, subscription error codes |
-| [0018 · Transcribe locally for subscription paths and write articles in one call](0018-local-transcription-and-article-jobs.md) | Local ASR, the `local` provider, article jobs, frames |
+| [0018 · Transcribe locally for subscription paths and write articles in one call](0018-local-transcription-and-article-jobs.md) (frame selection replaced by 0023) | Local ASR, the `local` provider, article jobs, frames |
 | [0019 · Prepare evidence independently of the question](0019-reusable-evidence.md) | Caption policy, overview and detailed reasoning, verified reuse, v2 lifecycle (storage rule amended by 0020) |
 | [0020 · Store whole documents as JSONB and rebuild the schema as media_v3](0020-document-columns.md) | Database schema, migrations, JSONB documents, cutover from media_v2 |
 | [0021 · Cancel jobs through the lease fence and retry only transient unclassified failures](0021-job-cancel-and-failure-retryability.md) | Job cancel, `processing_failed` details and retryability |
 | [0022 · Record a bounded job timeline in the job's own writes and give each job a page](0022-job-timeline-and-job-page.md) | Job events, `events` operation, `/admin/jobs/{id}` |
+| [0023 · Detect scene changes between keyframes and read candidate frames by seeking](0023-keyframe-scene-detection.md) | Article and overview frame selection speed, `sampler` revision 2 |
 
 These records explain accepted choices. For a change that alters a boundary or recovery guarantee, add a numbered record with status, context, decision, consequences, and links to the implementing code and tests. If a new decision replaces one here, mark the earlier record superseded and link both ways. Keep operational procedures in the [README](../../README.md) and the [Ubuntu runbook](../ubuntu-deployment.md).

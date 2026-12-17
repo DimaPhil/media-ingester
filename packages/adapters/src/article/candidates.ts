@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mediaInputPolicy, unreadable } from '../media-input.js';
 import { runCommand } from '../run-command.js';
@@ -13,14 +13,21 @@ export interface CandidateFrame {
 
 export interface CandidateOptions {
   ffmpegPath?: string;
-  /** Limit for each of the two decode passes. */
+  /** Limit for each ffmpeg run: the keyframe copy, a scene pass or one frame. */
   timeoutMs?: number;
 }
 
 /** Most frames the writer is shown. */
 export const MAX_CANDIDATES = 40;
-/** Scene score, on video sampled once per second, above which the picture counts as changed. */
+/** Scene score between two sampled frames above which the picture counts as changed. */
 const SCENE_THRESHOLD = 0.05;
+/**
+ * Keyframes at most this far apart on average are the samples compared for scene changes; they
+ * decode without the frames between them. Sparser video is sampled once per second instead.
+ */
+const MAX_KEYFRAME_GAP_SECONDS = 10;
+/** Candidate frames decoded at the same time, each by its own seek. */
+const FRAME_CONCURRENCY = 4;
 /** Frames taken this long after a change, when a cross-fade or slide animation has settled. */
 const SETTLE_SECONDS = 1;
 /** Fewer scene changes than this means a mostly static video; fixed-interval frames are added. */
@@ -96,28 +103,15 @@ export function selectDistinct<T extends { hash: bigint }>(
   return spread(kept, limit);
 }
 
-/**
- * An ffmpeg expression that is non-zero when any of `terms` is. ffmpeg 5.1 cannot parse a flat sum
- * of more than 100 terms, so the sum is nested as a balanced binary tree: each parenthesized level
- * adds two terms and 240 terms nest eight levels deep.
- */
-export function anyOf(terms: string[]): string {
-  if (!terms.length) return '0';
-  if (terms.length === 1) return terms[0]!;
-  const middle = Math.ceil(terms.length / 2);
-  return `(${anyOf(terms.slice(0, middle))}+${anyOf(terms.slice(middle))})`;
-}
+/** One frame per second, for video whose keyframes are too far apart to stand in for samples. */
+const SAMPLING = 'fps=1:round=up,';
 
 /**
- * One frame per second, each the frame on screen at that whole second. The default rounding picks
- * a frame up to half a second later, which is not the frame the article later renders by seeking.
- */
-const SAMPLING = 'fps=1:round=up';
-
-/**
- * Finds up to 40 distinct frames worth showing the writer. Pass one samples the video once per
- * second and lists scene changes; pass two writes the chosen seconds as JPEGs of at most 640
- * pixels together with tiny grayscale thumbnails for duplicate detection.
+ * Finds up to 40 distinct frames worth showing the writer. Scene changes are detected between
+ * keyframes, which are copied out and decoded alone (a two-hour video takes seconds instead of
+ * minutes), or between per-second samples of the whole video when keyframes are sparse. Each
+ * chosen second is then read by seeking, like the article's figures, as a JPEG of at most 640
+ * pixels with a tiny grayscale thumbnail for duplicate detection.
  */
 export async function candidateFrames(
   videoPath: string,
@@ -127,68 +121,119 @@ export async function candidateFrames(
   options: CandidateOptions = {},
 ): Promise<CandidateFrame[]> {
   const ffmpeg = options.ffmpegPath ?? 'ffmpeg';
-  const input = ['-nostdin', '-v', 'error', '-y', ...mediaInputPolicy, '-i', videoPath, '-an'];
   const run = (args: string[]) =>
-    runCommand(ffmpeg, [...input, ...args], signal, options.timeoutMs).catch((error: unknown) => {
-      throw unreadable(error, 'Video');
-    });
-  const scenes = await run([
-    '-map',
-    '0:V:0',
-    '-vf',
-    `${SAMPLING},select='gt(scene,${SCENE_THRESHOLD})',metadata=print:file=-`,
-    '-f',
-    'null',
-    '-',
-  ]);
-  const sceneSeconds = [...scenes.matchAll(/pts_time:(\d+(?:\.\d+)?)/g)].map((match) =>
-    Math.round(Number(match[1])),
-  );
-  const seconds = candidateSeconds(sceneSeconds, durationMs);
+    runCommand(ffmpeg, ['-nostdin', '-v', 'error', '-y', ...args], signal, options.timeoutMs).catch(
+      (error: unknown) => {
+        throw unreadable(error, 'Video');
+      },
+    );
+  // The opening picture counts as a change, so a first slide that never moves is offered too.
+  const changes = async (path: string, sampling = '') =>
+    [
+      ...(
+        await run([
+          ...mediaInputPolicy,
+          '-i',
+          path,
+          '-an',
+          '-map',
+          '0:V:0',
+          '-vf',
+          `${sampling}select='gt(scene,${SCENE_THRESHOLD})+eq(n\\,0)',metadata=print:file=-`,
+          '-f',
+          'null',
+          '-',
+        ])
+      ).matchAll(/pts_time:(\d+(?:\.\d+)?)/g),
+    ].map((match) => Math.round(Number(match[1])));
   await rm(directory, { recursive: true, force: true });
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const hashPath = join(directory, 'thumbnails.gray');
-  // After `fps=1` the frame time is a whole number of seconds, and `-frame_pts` names each JPEG
-  // by that number, so a missing frame cannot shift the others.
-  const picked = anyOf(seconds.map((second) => `eq(t\\,${second})`));
-  await run([
-    '-filter_complex',
-    `[0:V:0]${SAMPLING},select='${picked}',split[full][small];` +
-      `[full]scale=640:640:force_original_aspect_ratio=decrease[jpeg];` +
-      `[small]scale=${HASH_WIDTH}:${HASH_HEIGHT}:flags=area,format=gray[gray]`,
+  const keyframesPath = join(directory, 'keyframes.mkv');
+  // Dropping packets before the decoder works for every codec; `-skip_frame nokey` does not
+  // (ffmpeg 5.1 ignores it for AV1). A stream Matroska cannot hold falls back to sampling.
+  const keyframes = await run([
+    ...mediaInputPolicy,
+    '-i',
+    videoPath,
     '-map',
-    '[jpeg]',
-    '-fps_mode',
-    'passthrough',
-    '-frame_pts',
-    '1',
-    '-q:v',
-    '4',
-    join(directory, 'frame-%d.jpg'),
-    '-map',
-    '[gray]',
-    '-fps_mode',
-    'passthrough',
+    '0:V:0',
+    '-c',
+    'copy',
+    '-bsf:v',
+    'noise=drop=not(key)',
     '-f',
-    'rawvideo',
-    hashPath,
-  ]);
-  const written = (await readdir(directory))
-    .map((name) => /^frame-(\d+)\.jpg$/.exec(name)?.[1])
-    .filter((second): second is string => second !== undefined)
-    .map(Number)
-    .sort((a, b) => a - b);
-  const thumbnails = await readFile(hashPath).catch(() => Buffer.alloc(0));
-  // Both outputs come from the same selected frames, in time order.
-  const frames = written
-    .slice(0, Math.floor(thumbnails.length / HASH_BYTES))
-    .map((second, index) => ({
-      second,
-      hash: differenceHash(thumbnails.subarray(index * HASH_BYTES, (index + 1) * HASH_BYTES)),
-    }));
-  return selectDistinct(frames).map(({ second }, index) => ({
+    'matroska',
+    '-progress',
+    'pipe:1',
+    '-nostats',
+    keyframesPath,
+  ]).then(
+    (progress) => Number([...progress.matchAll(/^frame=\s*(\d+)$/gm)].at(-1)?.[1] ?? 0),
+    () => 0,
+  );
+  signal.throwIfAborted();
+  const sceneSeconds =
+    keyframes * MAX_KEYFRAME_GAP_SECONDS * 1000 >= durationMs
+      ? await changes(keyframesPath).catch(() => undefined)
+      : undefined;
+  signal.throwIfAborted();
+  await rm(keyframesPath, { force: true });
+  const seconds = candidateSeconds(
+    sceneSeconds ?? (await changes(videoPath, SAMPLING)),
+    durationMs,
+  );
+  const jpegPath = (second: number) => join(directory, `frame-${second}.jpg`);
+  const grayPath = (second: number) => join(directory, `frame-${second}.gray`);
+  const queue = [...seconds];
+  const frames: { second: number; hash: bigint }[] = [];
+  await Promise.all(
+    Array.from({ length: Math.min(FRAME_CONCURRENCY, queue.length) }, async () => {
+      for (let second = queue.shift(); second !== undefined; second = queue.shift()) {
+        try {
+          await run([
+            '-ss',
+            String(second),
+            ...mediaInputPolicy,
+            '-i',
+            videoPath,
+            '-an',
+            '-filter_complex',
+            `[0:V:0]split[full][small];` +
+              `[full]scale=640:640:force_original_aspect_ratio=decrease[jpeg];` +
+              `[small]scale=${HASH_WIDTH}:${HASH_HEIGHT}:flags=area,format=gray[gray]`,
+            '-map',
+            '[jpeg]',
+            '-frames:v',
+            '1',
+            // Without a frame, ffmpeg 7+ cannot pick the JPEG pixel format and exits non-zero.
+            '-pix_fmt',
+            'yuvj420p',
+            '-q:v',
+            '4',
+            jpegPath(second),
+            '-map',
+            '[gray]',
+            '-frames:v',
+            '1',
+            '-f',
+            'rawvideo',
+            grayPath(second),
+          ]);
+        } catch (error) {
+          queue.length = 0;
+          throw error;
+        }
+        // Seeking past the end of a shorter video stream exits 0 without writing a frame.
+        const gray = await readFile(grayPath(second)).catch(() => Buffer.alloc(0));
+        const written = (await stat(jpegPath(second)).catch(() => null))?.size;
+        if (written && gray.length >= HASH_BYTES)
+          frames.push({ second, hash: differenceHash(gray.subarray(0, HASH_BYTES)) });
+      }
+    }),
+  );
+  return selectDistinct(frames.sort((a, b) => a.second - b.second)).map(({ second }, index) => ({
     id: `f${String(index + 1).padStart(2, '0')}`,
     atMs: second * 1000,
-    path: join(directory, `frame-${second}.jpg`),
+    path: jpegPath(second),
   }));
 }

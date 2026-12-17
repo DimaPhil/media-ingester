@@ -10,7 +10,6 @@ import type { ArticleRequest } from '@media-ingest/contracts';
 import type { ArticleDraft, ChunkOutput } from '@media-ingest/sdk';
 import { NodeArticles } from '../src/article/articles.js';
 import {
-  anyOf,
   candidateFrames,
   candidateSeconds,
   differenceHash,
@@ -215,9 +214,9 @@ describe('candidate frames', () => {
   });
   it('finds each slide of a real video once, a second after it appears', async () => {
     const frames = await candidateFrames(slides, 28_000, join(root, 'candidates'), signal);
-    // The test pattern's counter also changes within the first second.
+    // The encoder starts every slide with a keyframe; the opening picture counts as a change.
     expect(frames.map((frame) => frame.atMs)).toEqual([
-      2000, 5000, 9000, 13_000, 17_000, 21_000, 25_000,
+      1000, 5000, 9000, 13_000, 17_000, 21_000, 25_000,
     ]);
     expect(frames.map((frame) => frame.id)).toEqual([
       'f01',
@@ -233,26 +232,18 @@ describe('candidate frames', () => {
       expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
     }
   });
-  it('nests the selection so ffmpeg 5.1 parses any number of seconds', () => {
-    expect(anyOf([])).toBe('0');
-    expect(anyOf(['a'])).toBe('a');
-    expect(anyOf(['a', 'b', 'c'])).toBe('((a+b)+c)');
-    for (const count of [2, 99, 100, 101, 240]) {
-      const terms = Array.from({ length: count }, (_, index) => `t${index}`);
-      const expression = anyOf(terms);
-      // Every term once, in order, and never more than two terms summed at one level.
-      expect(expression.match(/t\d+/g)).toEqual(terms);
-      expect(expression).not.toMatch(/\+[^()]*\+/);
-      let depth = 0;
-      let deepest = 0;
-      for (const character of expression) {
-        depth += character === '(' ? 1 : character === ')' ? -1 : 0;
-        deepest = Math.max(deepest, depth);
-      }
-      expect(deepest).toBe(Math.ceil(Math.log2(count)));
-    }
+  it('samples once per second when keyframes are too sparse to compare', async () => {
+    const sparse = join(root, 'sparse.mp4');
+    await ffmpeg(
+      ['-i', slides, '-an', '-c:v', 'libx264', '-x264-params', 'keyint=1000:scenecut=0'],
+      sparse,
+    );
+    const frames = await candidateFrames(sparse, 28_000, join(root, 'sparse-candidates'), signal);
+    expect(frames.map((frame) => frame.atMs)).toEqual(
+      expect.arrayContaining([5000, 9000, 13_000, 17_000, 21_000, 25_000]),
+    );
   });
-  it('decodes well over 100 candidate seconds in one pass', async () => {
+  it('reads well over 100 candidate seconds', async () => {
     const directory = join(root, 'busy-candidates');
     const frames = await candidateFrames(busy, 130_000, directory, signal);
     const written = (await readdir(directory)).filter((name) => name.endsWith('.jpg'));
@@ -610,7 +601,7 @@ describe('article adapter', () => {
     expect(JSON.parse(sent.jsonSchema)).not.toHaveProperty('$schema');
     expect(JSON.parse(sent.jsonSchema).required).toContain('sourceLanguage');
     const rendered = await articles.render({ ...input, draft }, job);
-    expect(rendered.frames.map((frame) => frame.atMs)).toEqual([2000, 5000]);
+    expect(rendered.frames.map((frame) => frame.atMs)).toEqual([1000, 5000]);
     expect(stored.size).toBe(2);
     expect((await stat(join(files.workspace(job), 'article-figures', 'figure-0.webp'))).size).toBe(
       rendered.frames[0]!.bytes,

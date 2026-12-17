@@ -26,7 +26,7 @@ export function settingsFor(options: SdkOptions, request: MediaRequest) {
   return planSettingsSchema.parse({
     parser: '1',
     selector: '1',
-    sampler: '1',
+    sampler: '2',
     decoder: '1',
     segmenter: '1',
     renderer: '1',
