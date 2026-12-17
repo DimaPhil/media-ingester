@@ -97,6 +97,11 @@ interface Progress {
    * checkpoints, so recording a failure would replace a finished result with an error.
    */
   writeFailed?: boolean;
+  /**
+   * The latest stage write. The work does not wait for it; every other write of the attempt
+   * does, so the repository sees the same order of writes as if each stage had been awaited.
+   */
+  stageWrite?: Promise<void>;
 }
 const providerStages: ReadonlySet<RunningStage> = new Set([
   'processing',
@@ -256,7 +261,9 @@ export class JobWorker {
       checkConfiguration(this.options, job.request);
       await this.process(lease, context, abort, progress, claimedAt);
     } catch (error) {
-      if (error instanceof LeaseLostError) leaseLost = true;
+      // A stage write that lost the lease aborts the work, which may fail with another error.
+      if (error instanceof LeaseLostError || abort.signal.reason instanceof LeaseLostError)
+        leaseLost = true;
       if (leaseLost) {
         this.emitEvent({
           type: canceled ? 'canceled' : 'lease_lost',
@@ -321,7 +328,12 @@ export class JobWorker {
    * idempotent under the fence, and a terminal write repeated after an unacknowledged commit
    * fails as a lost lease, which is harmless.
    */
-  private async persist(write: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+  private async persist(
+    write: () => Promise<void>,
+    progress: Progress,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await progress.stageWrite;
     for (let attempt = 1; ; attempt++) {
       try {
         return await write();
@@ -341,7 +353,7 @@ export class JobWorker {
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      await this.persist(write, signal);
+      await this.persist(write, progress, signal);
       progress.finished = true;
     } catch (error) {
       if (!(error instanceof MediaError) && !signal?.aborted) progress.writeFailed = true;
@@ -441,17 +453,22 @@ export class JobWorker {
         this.options.onCleanupError?.(error);
       });
     /**
-     * Records a slow step before starting it: a few fenced writes per job, never per chunk. The
-     * stage is progress information, so only a lost lease stops the attempt.
+     * Records a slow step as it starts: a few fenced writes per job, never per chunk. The step
+     * does not wait for the write, which is several round trips to the database. The stage is
+     * progress information, so only a lost lease stops the attempt.
      */
     const enter = async (stage: RunningStage) => {
       progress.stage = stage;
       this.emitEvent({ type: 'stage', jobId: job.id, attempt: job.attempt, stage });
-      try {
-        await this.repository.saveStage?.(job.id, token, stage, this.now());
-      } catch (error) {
-        if (error instanceof LeaseLostError) throw error;
-      }
+      const earlier = progress.stageWrite;
+      progress.stageWrite = (async () => {
+        await earlier;
+        try {
+          await this.repository.saveStage?.(job.id, token, stage, this.now());
+        } catch (error) {
+          if (error instanceof LeaseLostError) abort.abort(error);
+        }
+      })();
     };
     const request = job.request;
     const settings = (job.settings ??= settingsFor(this.options, request));
@@ -527,11 +544,12 @@ export class JobWorker {
         : undefined;
     if (native && !remote) requireRevisions('decoder');
     const store = new EvidenceStore(lease, this.repository, this.options, this.now, (write) =>
-      this.persist(write, abort.signal),
+      this.persist(write, progress, abort.signal),
     );
     const save = async (preparation: Preparation) => {
       await this.persist(
         () => this.repository.savePreparation(job.id, token, preparation, this.now()),
+        progress,
         abort.signal,
       );
       job.preparation = preparation;
@@ -551,6 +569,7 @@ export class JobWorker {
           const checkpoint = { ...job.finalization, captionFallback: captions.reason };
           await this.persist(
             async () => this.repository.saveFinalization?.(job.id, token, checkpoint, this.now()),
+            progress,
             abort.signal,
           );
           job.finalization = checkpoint;
@@ -855,6 +874,7 @@ export class JobWorker {
     if (!job.plan)
       await this.persist(
         () => this.repository.savePlan(job.id, token, plan, fingerprint, this.now(), details),
+        progress,
         abort.signal,
       );
     if (request.kind === 'article') {
@@ -871,6 +891,7 @@ export class JobWorker {
         abort.signal.throwIfAborted();
         await this.persist(
           async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+          progress,
           abort.signal,
         );
       }
@@ -966,6 +987,7 @@ export class JobWorker {
         }
         await this.persist(
           () => this.repository.saveChunk(job.id, token, chunk.index, validated, this.now(), stage),
+          progress,
           abort.signal,
         );
         outputs[String(chunk.index)] = validated;
@@ -1010,6 +1032,7 @@ export class JobWorker {
     const checkpoint = async () => {
       await this.persist(
         async () => this.repository.saveFinalization?.(job.id, token, finalization, this.now()),
+        progress,
         abort.signal,
       );
     };

@@ -511,6 +511,27 @@ function clockExpression(clock?: () => number) {
     : sql<string>`floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint`;
 }
 
+/**
+ * A locked job row as a header with the clock, in one round trip. Run after the row lock: both
+ * the saved chunk counts and the clock must be read once the previous holder has committed.
+ */
+async function loadLocked(
+  transaction: DatabaseTransaction,
+  row: JobRow,
+  clock?: () => number,
+): Promise<{ job: Header; now: number }> {
+  const saved = (stage: 'answer' | 'speech') =>
+    sql<number>`(SELECT count(*)::integer FROM media_v3.job_chunks WHERE job_id = ${row.id}::uuid AND stage = ${stage})`;
+  const read = await transaction
+    .selectNoFrom([
+      saved('answer').as('answer'),
+      saved('speech').as('speech'),
+      clockExpression(clock).as('ms'),
+    ])
+    .executeTakeFirstOrThrow();
+  return { job: readHeader(row, read), now: Number(read.ms) };
+}
+
 async function readClock(transaction: DatabaseTransaction, clock?: () => number): Promise<number> {
   const row = await transaction
     .selectNoFrom(clockExpression(clock).as('ms'))
@@ -672,8 +693,7 @@ export class PostgresJobRepository implements JobRepository {
         .limit(1)
         .executeTakeFirst();
       if (!row) return null;
-      const job = await loadHeader(transaction, row);
-      const now = await readClock(transaction, this.clock);
+      const { job, now } = await loadLocked(transaction, row, this.clock);
       const token = randomUUID();
       // Reclaiming a running job means its previous attempt ended without a terminal write.
       if (row.status === 'running') job.interruptedAttempts = (job.interruptedAttempts ?? 0) + 1;
@@ -831,7 +851,7 @@ export class PostgresJobRepository implements JobRepository {
     preparation: Preparation,
     _now: number,
   ): Promise<void> {
-    await this.fenced(id, token, async (job, _time, tx) => {
+    await this.fenced(id, token, async (job, _time, tx, mediaId) => {
       const prior = job.preparation;
       assertSamePreparation(prior, preparation);
       if (
@@ -848,7 +868,8 @@ export class PostgresJobRepository implements JobRepository {
       job.preparation = preparation;
       job.sourceFingerprint = preparation.fingerprint;
       job.plannedMedia = preparation.details;
-      await ensureMedia(tx, job, preparation.media);
+      // A later save of the same preparation names the media the first one linked.
+      if (!prior || mediaId === null) await ensureMedia(tx, job, preparation.media);
     });
   }
   async findEvidence(
@@ -901,8 +922,7 @@ export class PostgresJobRepository implements JobRepository {
         .forUpdate()
         .executeTakeFirst();
       if (!row) throw new LeaseLostError();
-      const job = await loadHeader(transaction, row);
-      const now = await readClock(transaction, this.clock);
+      const { job, now } = await loadLocked(transaction, row, this.clock);
       if (job.leaseExpiresAt === null || job.leaseExpiresAt <= now) throw new LeaseLostError();
       const value = await update(job, now, transaction, row.media_id);
       job.updatedAt = new Date(now).toISOString();

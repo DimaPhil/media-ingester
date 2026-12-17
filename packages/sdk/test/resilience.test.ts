@@ -249,6 +249,35 @@ describe('heartbeat and terminal write failures', () => {
     expect(lost.provider.process).not.toHaveBeenCalled();
   });
 
+  it('starts a step without waiting for its stage write and keeps the order of writes', async () => {
+    const { sdk, repository, sources } = fixture();
+    const saveStage = repository.saveStage.bind(repository);
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(repository, 'saveStage').mockImplementation(async (id, token, stage, now) => {
+      if (stage === 'downloading') await held;
+      await saveStage(id, token, stage, now);
+      order.push(stage);
+    });
+    const savePreparation = repository.savePreparation.bind(repository);
+    vi.spyOn(repository, 'savePreparation').mockImplementation(async (...args) => {
+      order.push('preparation');
+      return savePreparation(...args);
+    });
+    const job = await sdk.submit('alice', request);
+    const running = sdk.runNext();
+    // The download starts while its stage write is still on the way to the database.
+    await vi.waitFor(() => expect(sources.materialize).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual([]);
+    release();
+    await running;
+    expect((await sdk.get('alice', job.id)).status).toBe('completed');
+    // Later writes wait for the stage writes before them.
+    expect(order.slice(0, 3)).toEqual(['downloading', 'inspecting', 'preparation']);
+  });
+
   it('repeats a completion write that failed without a lease loss', async () => {
     const { sdk, repository } = fixture();
     const complete = repository.complete.bind(repository);
