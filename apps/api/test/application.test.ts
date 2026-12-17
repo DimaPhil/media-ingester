@@ -488,6 +488,8 @@ describe('catalog-backed REST operations', () => {
     expect(resolved.status).toBe(200);
     expect((await resolved.json()).source).toEqual(source);
     expect(resolveSource.mock.calls[0]![1]).toMatchObject({ ownerId: 'owner', attempt: 0 });
+    // A source may have saved its extraction for a download that never follows.
+    expect(cleanup).toHaveBeenCalledWith(resolveSource.mock.calls[0]![1]);
     const uploaded = await post('/v1/uploads', { fileName: 'a.wav', data: 'YWJj' });
     expect(uploaded.status).toBe(200);
     expect(upload).toHaveBeenCalledWith('owner', 'a.wav', 'YWJj');

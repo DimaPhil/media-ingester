@@ -113,7 +113,8 @@ function verifyId(id: unknown, expected: string) {
 export async function youtubeCaptions(
   metadata: ResolvedSource['metadata'],
   binary: string,
-  source: { uri: string; args: string[] },
+  /** `input` names the video: `--` and its URL, or a saved extraction to load. */
+  source: { input: string[]; args: string[] },
   workspace: string,
   signal: AbortSignal,
   timeoutMs: number,
@@ -147,8 +148,7 @@ export async function youtubeCaptions(
         'playlist:%(.{_type})j',
         ...source.args,
         ...args,
-        '--',
-        source.uri,
+        ...source.input,
       ],
       signal,
       timeoutMs,

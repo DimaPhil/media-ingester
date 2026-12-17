@@ -476,6 +476,59 @@ describe('source adapters', () => {
       ).rejects.toThrow('Playlists');
     }
   });
+  it('extracts once: captions and the download load the extraction resolve saved', async () => {
+    const { files, context } = await setup();
+    const sources = new NodeSources({ files });
+    const source = { kind: 'youtube', uri: 'https://youtube.com/watch?v=abcdefghijk' } as const;
+    const info = join(files.workspace(context), 'source.info.json');
+    const video = { id: 'abcdefghijk', duration: 6, live_status: 'not_live' };
+    const input = (call: number) => mocks.run.mock.calls[call]![1].slice(-2);
+    mocks.run.mockImplementationOnce(async (_binary: string, args: string[]) => {
+      expect(args).toEqual(
+        expect.arrayContaining(['--no-simulate', '--write-info-json', '--skip-download']),
+      );
+      // yt-dlp appends `.info.json` to the template it is given.
+      await writeFile(`${args[args.indexOf('-o') + 1]!.replace(/^infojson:/, '')}.info.json`, '{}');
+      return JSON.stringify({ ...video, title: 'Title', ext: 'mp4' });
+    });
+    const resolved = await sources.resolve(source, context);
+    expect(input(0)).toEqual(['--', source.uri]);
+    mocks.run.mockResolvedValueOnce(
+      `${JSON.stringify({ ...video, subtitles_table: '', automatic_captions_table: '' })}\n[]`,
+    );
+    expect(await sources.captions(resolved, context)).toEqual({ reason: 'missing' });
+    expect(input(1)).toEqual(['--load-info-json', info]);
+    const download = async (_binary: string, args: string[]) => {
+      const template = args[args.indexOf('-o') + 1]!;
+      await writeFile(template.replace('%(id)s', video.id).replace('%(ext)s', 'mp4'), 'video');
+      return '';
+    };
+    mocks.run.mockImplementationOnce(download);
+    await sources.materialize(resolved, context);
+    expect(input(2)).toEqual(['--load-info-json', info]);
+    // Saved media URLs expire: a failed run drops the extraction and reads the page again.
+    mocks.run
+      .mockRejectedValueOnce(ytDlpFailure('ERROR: unable to download video data: HTTP Error 403'))
+      .mockImplementationOnce(download);
+    await sources.materialize(resolved, context);
+    expect(input(3)).toEqual(['--load-info-json', info]);
+    expect(input(4)).toEqual(['--', source.uri]);
+    expect(await readdir(files.workspace(context))).not.toContain('source.info.json');
+    mocks.run.mockImplementationOnce(download);
+    await sources.materialize(resolved, context);
+    expect(input(5)).toEqual(['--', source.uri]);
+    // A cancelled run on the saved extraction is not repeated.
+    await writeFile(info, '{}');
+    const abort = new AbortController();
+    mocks.run.mockImplementationOnce(async () => {
+      abort.abort();
+      throw new CommandError('yt-dlp', null, 'SIGTERM', false, false);
+    });
+    await expect(
+      sources.materialize(resolved, { ...context, signal: abort.signal }),
+    ).rejects.toBeDefined();
+    expect(mocks.run).toHaveBeenCalledTimes(7);
+  });
   it('supports operator-approved yt-dlp hosts and rejects missing downloads', async () => {
     const { files, context } = await setup();
     const sources = new NodeSources({

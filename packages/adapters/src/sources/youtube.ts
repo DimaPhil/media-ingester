@@ -21,14 +21,16 @@ export class YouTubeSource extends YtDlpSourceBase {
     const signal = AbortSignal.any([deadline, context.signal]);
     const source = await this.socialSource(resolved.source);
     try {
-      const result = await youtubeCaptions(
-        resolved.metadata,
-        this.options.ytDlpPath ?? 'yt-dlp',
-        source,
-        this.options.files.workspace(context),
-        signal,
-        timeoutMs,
-        inputLanguage,
+      const result = await this.reusingExtraction(source.uri, context, signal, (input) =>
+        youtubeCaptions(
+          resolved.metadata,
+          this.options.ytDlpPath ?? 'yt-dlp',
+          { input, args: source.args },
+          this.options.files.workspace(context),
+          signal,
+          timeoutMs,
+          inputLanguage,
+        ),
       );
       signal.throwIfAborted();
       return result;

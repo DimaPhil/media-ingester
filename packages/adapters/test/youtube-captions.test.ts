@@ -37,7 +37,7 @@ async function read(
     return await youtubeCaptions(
       { mediaId: info.id, durationMs: 6000, live: false },
       'yt-dlp',
-      { uri: `https://youtu.be/${info.id}`, args: [] },
+      { input: ['--', `https://youtu.be/${info.id}`], args: [] },
       workspace,
       new AbortController().signal,
       30000,

@@ -1,4 +1,4 @@
-import { readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Source, ResolvedSource } from '@media-ingest/contracts';
 import { type AdapterContext, MediaError } from '@media-ingest/sdk';
@@ -24,6 +24,9 @@ const RESOLVE_TIMEOUT_MS = 60_000;
  */
 const VIDEO_FIELDS = '%(.{id,title,ext,duration,availability,age_limit,is_live,live_status})j';
 const PLAYLIST_FIELDS = 'playlist:%(.{_type})j';
+
+/** Base name of the extraction yt-dlp saves in the attempt workspace as `<name>.info.json`. */
+const INFO_NAME = 'source';
 
 // yt-dlp skips a file over --max-filesize with this notice, usually still exiting 0.
 const oversized = /larger than max-filesize/i;
@@ -139,6 +142,34 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
       ],
     };
   }
+  /**
+   * Runs yt-dlp on the extraction `resolveSource` saved in the attempt workspace, so the caption
+   * calls and the download do not each repeat it (about four seconds on YouTube). `run` receives
+   * the arguments that name the input. Without the file, or when the run on it fails (its media
+   * URLs expire), the file is dropped and yt-dlp extracts from the page again.
+   */
+  protected async reusingExtraction<T>(
+    uri: string,
+    context: AdapterContext,
+    signal: AbortSignal,
+    run: (input: string[]) => Promise<T>,
+  ): Promise<T> {
+    const info = join(this.options.files.workspace(context), `${INFO_NAME}.info.json`);
+    if (
+      await stat(info).then(
+        (file) => file.isFile(),
+        () => false,
+      )
+    ) {
+      try {
+        return await run(['--load-info-json', info]);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        await rm(info, { force: true });
+      }
+    }
+    return run(['--', uri]);
+  }
   private cookieArgs(siteId: string): string[] {
     const auth = this.options.ytDlpAuth?.[siteId] ?? {};
     return [
@@ -146,14 +177,26 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
       ...(auth.cookiesFromBrowser ? ['--cookies-from-browser', auth.cookiesFromBrowser] : []),
     ];
   }
-  protected async resolveSource(source: Source, { signal }: AdapterContext) {
+  protected async resolveSource(source: Source, context: AdapterContext) {
+    const { signal } = context;
     const { uri, args, siteId } = await this.socialSource(source);
+    const workspace = this.options.files.workspace(context);
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
     const raw = await runCommand(
       this.options.ytDlpPath ?? 'yt-dlp',
       [
         '--ignore-config',
         '--no-playlist',
         '--skip-download',
+        // `--print` alone simulates and writes nothing; the saved extraction serves later calls.
+        '--no-simulate',
+        '--write-info-json',
+        '--no-write-playlist-metafiles',
+        '-o',
+        `infojson:${join(workspace, INFO_NAME)}`,
+        // The caption listing reads this extraction and must not see auto-translated tracks.
+        '--extractor-args',
+        'youtube:skip=translated_subs',
         '--print',
         VIDEO_FIELDS,
         '--print',
@@ -224,47 +267,52 @@ export abstract class YtDlpSourceBase extends DownloadSource<YtDlpOptions> {
   }
   protected async download(
     { source, metadata }: ResolvedSource,
-    { signal }: AdapterContext,
+    context: AdapterContext,
     { directory, maxBytes, audioOnly, maxVideoHeight }: DownloadTarget,
   ) {
+    const { signal } = context;
     const { uri, args } = await this.socialSource(source);
     const expectedId = source.kind === 'youtube' && metadata.mediaId;
     // A retried download shares the attempt workspace; `--no-part` leaves a failed try's partial
     // file under the final name, which yt-dlp would resume or count as a second output.
     const downloads = (name: string) => name.startsWith('download-');
-    await Promise.all(
-      (await readdir(directory))
-        .filter(downloads)
-        .map((name) => rm(join(directory, name), { force: true })),
-    );
-    const output = await runCommand(
-      this.options.ytDlpPath ?? 'yt-dlp',
-      [
-        '--ignore-config',
-        '--no-playlist',
-        '--no-part',
-        '--no-continue',
-        '--socket-timeout',
-        '30',
-        '--max-filesize',
-        String(maxBytes),
-        ...args,
-        '-f',
-        formatSelector(audioOnly, maxVideoHeight),
-        // Merging separate video and audio must give the same bytes on every download: a retry
-        // compares the file's fingerprint with the one its checkpoints were made from.
-        ...(heightLimit(maxVideoHeight) ? ['--ppa', 'Merger+ffmpeg_o:-fflags +bitexact'] : []),
-        '-o',
-        join(
-          directory,
-          expectedId ? 'download-%(id)s.%(ext)s' : 'download-%(autonumber)05d.%(ext)s',
-        ),
-        '--',
-        uri,
-      ],
-      signal,
-      this.deadlineMs,
-    ).catch((error: unknown) => {
+    const clear = async () => {
+      await Promise.all(
+        (await readdir(directory))
+          .filter(downloads)
+          .map((name) => rm(join(directory, name), { force: true })),
+      );
+    };
+    const output = await this.reusingExtraction(uri, context, signal, async (input) => {
+      await clear();
+      return runCommand(
+        this.options.ytDlpPath ?? 'yt-dlp',
+        [
+          '--ignore-config',
+          '--no-playlist',
+          '--no-part',
+          '--no-continue',
+          '--socket-timeout',
+          '30',
+          '--max-filesize',
+          String(maxBytes),
+          ...args,
+          '-f',
+          formatSelector(audioOnly, maxVideoHeight),
+          // Merging separate video and audio must give the same bytes on every download: a retry
+          // compares the file's fingerprint with the one its checkpoints were made from.
+          ...(heightLimit(maxVideoHeight) ? ['--ppa', 'Merger+ffmpeg_o:-fflags +bitexact'] : []),
+          '-o',
+          join(
+            directory,
+            expectedId ? 'download-%(id)s.%(ext)s' : 'download-%(autonumber)05d.%(ext)s',
+          ),
+          ...input,
+        ],
+        signal,
+        this.deadlineMs,
+      );
+    }).catch((error: unknown) => {
       throw ytDlpError(error, maxBytes);
     });
     const entries = (await readdir(directory)).filter(

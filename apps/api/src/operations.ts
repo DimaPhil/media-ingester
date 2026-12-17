@@ -141,7 +141,12 @@ export function createDispatcher(options: OperationDependencies) {
       case 'resolve': {
         const { source } = operations.resolve.input.parse(input);
         const context = sourceContext(ownerId);
-        output = await direct(context, () => options.sources.resolve(source, context));
+        try {
+          output = await direct(context, () => options.sources.resolve(source, context));
+        } finally {
+          // A source may save its extraction in the workspace for a download that never follows.
+          await options.media.cleanup(context);
+        }
         break;
       }
       case 'download': {
