@@ -271,7 +271,7 @@ export const articleSchema = z.strictObject({
       }),
     )
     .min(2)
-    .max(4),
+    .max(6),
   sections: z
     .array(
       z.strictObject({
@@ -283,7 +283,7 @@ export const articleSchema = z.strictObject({
       }),
     )
     .min(3)
-    .max(6),
+    .max(16),
   /** "Worth watching if ..." */
   audience: z.string().min(1),
   /** Names picked from those the request prompt lists; empty when it lists none. */

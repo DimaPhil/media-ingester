@@ -214,7 +214,7 @@ export function articleDraft(
   const takeaways = value.takeaways
     .map((item) => ({ ...item, label: plainText(item.label), text: plainText(item.text) }))
     .filter((item) => item.label && item.text)
-    .slice(0, 4)
+    .slice(0, 6)
     .map((item, index) => ({
       label: item.label,
       text: item.text,
@@ -222,8 +222,8 @@ export function articleDraft(
     }));
   if (takeaways.length < 2)
     throw unusable(provider, 'fewer than two takeaways', { takeaways: takeaways.length });
-  if (value.sections.length < 3 || value.sections.length > 6)
-    throw unusable(provider, 'the article needs three to six sections', {
+  if (value.sections.length < 3 || value.sections.length > 16)
+    throw unusable(provider, 'the article needs three to sixteen sections', {
       sections: value.sections.length,
     });
   const candidates = new Map(context.candidates.map((frame) => [frame.id, frame]));

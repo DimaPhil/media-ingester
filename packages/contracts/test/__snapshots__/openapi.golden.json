@@ -2301,7 +2301,7 @@
                                     },
                                     "takeaways": {
                                       "minItems": 2,
-                                      "maxItems": 4,
+                                      "maxItems": 6,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -2329,7 +2329,7 @@
                                     },
                                     "sections": {
                                       "minItems": 3,
-                                      "maxItems": 6,
+                                      "maxItems": 16,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -4839,7 +4839,7 @@
                                           },
                                           "takeaways": {
                                             "minItems": 2,
-                                            "maxItems": 4,
+                                            "maxItems": 6,
                                             "type": "array",
                                             "items": {
                                               "type": "object",
@@ -4867,7 +4867,7 @@
                                           },
                                           "sections": {
                                             "minItems": 3,
-                                            "maxItems": 6,
+                                            "maxItems": 16,
                                             "type": "array",
                                             "items": {
                                               "type": "object",
@@ -7366,7 +7366,7 @@
                                     },
                                     "takeaways": {
                                       "minItems": 2,
-                                      "maxItems": 4,
+                                      "maxItems": 6,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -7394,7 +7394,7 @@
                                     },
                                     "sections": {
                                       "minItems": 3,
-                                      "maxItems": 6,
+                                      "maxItems": 16,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -9886,7 +9886,7 @@
                                     },
                                     "takeaways": {
                                       "minItems": 2,
-                                      "maxItems": 4,
+                                      "maxItems": 6,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -9914,7 +9914,7 @@
                                     },
                                     "sections": {
                                       "minItems": 3,
-                                      "maxItems": 6,
+                                      "maxItems": 16,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -12406,7 +12406,7 @@
                                     },
                                     "takeaways": {
                                       "minItems": 2,
-                                      "maxItems": 4,
+                                      "maxItems": 6,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -12434,7 +12434,7 @@
                                     },
                                     "sections": {
                                       "minItems": 3,
-                                      "maxItems": 6,
+                                      "maxItems": 16,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -16091,7 +16091,7 @@
                                 },
                                 "takeaways": {
                                   "minItems": 2,
-                                  "maxItems": 4,
+                                  "maxItems": 6,
                                   "type": "array",
                                   "items": {
                                     "type": "object",
@@ -16119,7 +16119,7 @@
                                 },
                                 "sections": {
                                   "minItems": 3,
-                                  "maxItems": 6,
+                                  "maxItems": 16,
                                   "type": "array",
                                   "items": {
                                     "type": "object",

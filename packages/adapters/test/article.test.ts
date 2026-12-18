@@ -272,7 +272,7 @@ describe('article writer', () => {
   it('gives the writer the style guide, the request as data, frame ids and timestamped lines', async () => {
     const prompt = await writerPrompt(context);
     expect(prompt).toContain(await articleStyleGuide());
-    expect(prompt).toContain('300-500 words');
+    expect(prompt).toContain('ASD-STE100');
     expect(prompt).toContain(JSON.stringify(context.prompt));
     expect(prompt).toContain('[{"id":"f01","atMs":5000},{"id":"f02","atMs":9000}]');
     expect(prompt).toContain('[1000] First point.\n[9000] Second point.');
@@ -355,7 +355,7 @@ describe('article writer', () => {
           { ...sections[2]!, figure: { ...figure('f02'), caption: ' ' } },
           { ...sections[2]!, figure: { ...figure('f02', { x: 0, y: 0, w: 0.2, h: 1 }), alt: '' } },
         ],
-        takeaways: [...written().takeaways, ...written().takeaways],
+        takeaways: [...written().takeaways, ...written().takeaways, ...written().takeaways],
         categories: ['AI agents'],
         language: 'not a tag',
         sourceLanguage: null,
@@ -377,7 +377,7 @@ describe('article writer', () => {
       undefined,
       { atMs: 9000, caption: 'What to notice', alt: 'What to notice' },
     ]);
-    expect(draft.article.takeaways).toHaveLength(4);
+    expect(draft.article.takeaways).toHaveLength(6);
     expect(draft.article.categories).toEqual([]);
     expect(draft.article.language).toBe('und');
     expect(draft.sourceLanguage).toBeNull();
@@ -391,8 +391,12 @@ describe('article writer', () => {
       { takeaways: [written().takeaways[0], { label: '', text: 'x', atMs: 1 }] },
       {},
     ],
-    ['three to six sections', { sections: written().sections.slice(0, 2) }, { sections: 2 }],
-    ['three to six sections', { sections: Array(7).fill(written().sections[1]) }, { sections: 7 }],
+    ['three to sixteen sections', { sections: written().sections.slice(0, 2) }, { sections: 2 }],
+    [
+      'three to sixteen sections',
+      { sections: Array(17).fill(written().sections[1]) },
+      { sections: 17 },
+    ],
     [
       'no text',
       {
