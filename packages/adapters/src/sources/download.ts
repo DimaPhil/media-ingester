@@ -10,20 +10,23 @@ import type { ResolvedSource, Source } from '@media-ingest/contracts';
 import type { NodeFiles } from '../files.js';
 import { mediaTooLarge } from '../source-errors.js';
 
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
-const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const DEFAULT_MAX_DOWNLOAD_BYTES = 4 * 1024 ** 3;
+const DEFAULT_PREFERRED_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
 
 export interface DownloadOptions {
   files: NodeFiles;
   /** Deadline for each of resolve and materialize (`MEDIA_DOWNLOAD_TIMEOUT_MS`). */
   timeoutMs?: number;
   maxDownloadBytes?: number;
+  preferredDownloadBytes?: number;
 }
 
 export interface DownloadTarget {
   directory: string;
   path: string;
   maxBytes: number;
+  preferredMaxBytes: number;
   /** Only the audio stream is needed; a subclass may download less. */
   audioOnly: boolean;
   /** Tallest video the caller needs; a subclass with several renditions picks one within it. */
@@ -94,6 +97,10 @@ export abstract class DownloadSource<
         directory,
         path: join(directory, 'source-media'),
         maxBytes,
+        preferredMaxBytes: Math.min(
+          this.options.preferredDownloadBytes ?? DEFAULT_PREFERRED_DOWNLOAD_BYTES,
+          maxBytes,
+        ),
         audioOnly: options.audioOnly === true,
         ...(options.maxVideoHeight === undefined ? {} : { maxVideoHeight: options.maxVideoHeight }),
       });

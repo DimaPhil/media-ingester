@@ -259,10 +259,12 @@ describe('candidate frames', () => {
     });
   });
   it('limits yt-dlp video height only when asked', () => {
-    expect(formatSelector(false)).toBe('best[ext=mp4]/best');
-    expect(formatSelector(false, 720)).toBe('bv*[height<=720]+ba/b[height<=720]/b');
-    expect(formatSelector(true, 720)).toBe('bestaudio/best[ext=mp4]/best');
-    expect(formatSelector(false, 0)).toBe('best[ext=mp4]/best');
+    expect(formatSelector(false)).toBe('best[ext=mp4]/best/bv*+ba/b');
+    expect(formatSelector(false, 720)).toBe('bv*[height<=720]+ba/b[height<=720]/bv*+ba/b');
+    expect(formatSelector(true, 720)).toBe(
+      'bestaudio/worst[vcodec!=none][acodec!=none]/best[ext=mp4]/best',
+    );
+    expect(formatSelector(false, 0)).toBe('best[ext=mp4]/best/bv*+ba/b');
   });
 });
 

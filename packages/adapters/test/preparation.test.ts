@@ -205,7 +205,9 @@ it('shares a bitexact yt-dlp rendition only across local frame consumers', async
   }));
   const renditions: string[][] = [];
   vi.spyOn(commands, 'runCommand').mockImplementation(async (_binary, args) => {
-    const rendition = args.slice(args.indexOf('-f'), args.indexOf('-o'));
+    const rendition = args.slice(args.indexOf('-f'), args.indexOf('-f') + 2);
+    for (const step of ['Merger', 'FixupM3u8', 'FixupM4a'])
+      expect(args).toContain(step + '+ffmpeg_o:-fflags +bitexact');
     renditions.push(rendition);
     const template = args[args.indexOf('-o') + 1]!;
     await writeFile(
@@ -218,12 +220,7 @@ it('shares a bitexact yt-dlp rendition only across local frame consumers', async
   await run(question);
   await run({ ...question, mode: 'detailed' });
   await run(article);
-  const capped = [
-    '-f',
-    'bv*[height<=720]+ba/b[height<=720]/b',
-    '--ppa',
-    'Merger+ffmpeg_o:-fflags +bitexact',
-  ];
+  const capped = ['-f', 'bv*[height<=720]+ba/b[height<=720]/bv*+ba/b'];
   expect(renditions).toEqual([capped, capped, capped]);
   expect(provider.process).toHaveBeenCalledTimes(1);
 
@@ -237,9 +234,9 @@ it('shares a bitexact yt-dlp rendition only across local frame consumers', async
   };
   await youtube.materialize(await sources.resolve(source, context), context, { maxBytes: 1024 });
   expect(renditions.slice(3)).toEqual([
-    ['-f', 'bestaudio/best[ext=mp4]/best'],
-    ['-f', 'best[ext=mp4]/best'],
-    ['-f', 'best[ext=mp4]/best'],
+    ['-f', 'bestaudio/worst[vcodec!=none][acodec!=none]/best[ext=mp4]/best'],
+    ['-f', 'best[ext=mp4]/best/bv*+ba/b'],
+    ['-f', 'best[ext=mp4]/best/bv*+ba/b'],
   ]);
 });
 

@@ -81,15 +81,34 @@ describe('deployment configuration', () => {
       expect(load).not.toThrow('private-key-material');
     }
   });
-  it('defaults download and provider deadlines to 15 and 10 minutes and bounds overrides', () => {
+  it('bounds download budgets and deadlines and enables web extraction by default', () => {
     const config = loadConfig(env);
-    expect(config.MEDIA_DOWNLOAD_TIMEOUT_MS).toBe(15 * 60_000);
+    expect(config).toMatchObject({
+      MEDIA_DOWNLOAD_TIMEOUT_MS: 30 * 60_000,
+      MEDIA_MAX_DOWNLOAD_BYTES: 4 * 1024 ** 3,
+      MEDIA_PREFERRED_DOWNLOAD_BYTES: 1024 ** 3,
+      MEDIA_ALLOW_WEB_EXTRACTION: true,
+    });
     expect(config.MEDIA_PROVIDER_TIMEOUT_MS).toBe(10 * 60_000);
     const custom = loadConfig({
       ...env,
+      MEDIA_MAX_DOWNLOAD_BYTES: '100',
+      MEDIA_PREFERRED_DOWNLOAD_BYTES: '50',
+      MEDIA_ALLOW_WEB_EXTRACTION: 'false',
       MEDIA_DOWNLOAD_TIMEOUT_MS: String(2 * 60 * 60_000),
       MEDIA_PROVIDER_TIMEOUT_MS: String(20 * 60_000),
     });
+    expect(custom).toMatchObject({
+      MEDIA_MAX_DOWNLOAD_BYTES: 100,
+      MEDIA_PREFERRED_DOWNLOAD_BYTES: 50,
+      MEDIA_ALLOW_WEB_EXTRACTION: false,
+    });
+    for (const name of [
+      'MEDIA_MAX_DOWNLOAD_BYTES',
+      'MEDIA_PREFERRED_DOWNLOAD_BYTES',
+      'MEDIA_ALLOW_WEB_EXTRACTION',
+    ])
+      expect(() => loadConfig({ ...env, [name]: '0' })).toThrow(name);
     expect(custom.MEDIA_DOWNLOAD_TIMEOUT_MS).toBe(2 * 60 * 60_000);
     expect(custom.MEDIA_PROVIDER_TIMEOUT_MS).toBe(20 * 60_000);
     for (const name of ['MEDIA_DOWNLOAD_TIMEOUT_MS', 'MEDIA_PROVIDER_TIMEOUT_MS'])

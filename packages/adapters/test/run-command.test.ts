@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { CommandError, commandError, sanitizeStderr } from '../src/command-error.js';
 import { runCommand } from '../src/run-command.js';
 
@@ -127,3 +130,62 @@ describe('runCommand failures', () => {
     ).toBe('[out#0/mp4] Error writing trailer: No space left on device');
   });
 });
+
+it('merges child overrides, removes undefined keys and bounds a verbose stderr tail', async () => {
+  const signal = new AbortController().signal;
+  const error = (await runCommand(
+    node,
+    [
+      '-e',
+      `
+    process.stdout.write([process.env.TEST_RUN_COMMAND, 'PATH' in process.env].join(','));
+    process.stderr.write('x'.repeat(256 * 1024) + '\\nERROR: last line\\n');
+    process.exitCode = 1;
+  `,
+    ],
+    signal,
+    Infinity,
+    { envOverrides: { TEST_RUN_COMMAND: 'ok', PATH: undefined } },
+  ).catch((e: CommandError) => e)) as CommandError;
+  expect(error.stdout).toBe('ok,false');
+  expect(error.stderr.length).toBe(128 * 1024);
+  expect(error.stderrTail).toBe('ERROR: last line');
+});
+
+it.skipIf(process.platform === 'win32')(
+  'cancellation reaches the whole child process group',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'process-group-'));
+    const path = join(directory, 'marker');
+    const controller = new AbortController();
+    try {
+      const grandchild = `
+      const write = value => require('node:fs').writeFileSync(process.argv[1],value);
+      process.on('SIGTERM',()=>{write('terminated');process.exit(0)});
+      write('ready');
+      setTimeout(()=>process.exit(1),5000);
+    `;
+      const command = runCommand(
+        node,
+        [
+          '-e',
+          `
+      require('node:child_process').spawn(process.execPath,['-e',process.argv[1],process.argv[2]],{stdio:'inherit'});
+    `,
+          grandchild,
+          path,
+        ],
+        controller.signal,
+      );
+      await vi.waitFor(async () => expect(await readFile(path, 'utf8')).toBe('ready'), {
+        timeout: 3000,
+      });
+      controller.abort();
+      await expect(command).rejects.toMatchObject({ name: 'AbortError' });
+      expect(await readFile(path, 'utf8')).toBe('terminated');
+    } finally {
+      controller.abort();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

@@ -268,6 +268,7 @@ const allowedEnvFiles = new Set([
   'packages/cli/src/cli.ts',
   'packages/cli/src/config.ts',
   'packages/adapters/src/subscription-runtime.ts',
+  'packages/adapters/src/run-command.ts',
 ]);
 for (const path of tracked.filter(
   (p) =>

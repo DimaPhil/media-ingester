@@ -52,7 +52,16 @@ const schema = z.object({
     .min(60_000)
     .max(24 * 60 * 60_000)
     .default(60 * 60_000),
+  MEDIA_ALLOW_WEB_EXTRACTION: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
   MEDIA_MAX_DOWNLOAD_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(4 * 1024 ** 3),
+  MEDIA_PREFERRED_DOWNLOAD_BYTES: z.coerce
     .number()
     .int()
     .positive()
@@ -64,7 +73,7 @@ const schema = z.object({
     .int()
     .min(60_000)
     .max(24 * 60 * 60_000)
-    .default(15 * 60_000),
+    .default(30 * 60_000),
   // Deadline for each API provider call: the upload, the processing wait and each generation.
   MEDIA_PROVIDER_TIMEOUT_MS: z.coerce
     .number()

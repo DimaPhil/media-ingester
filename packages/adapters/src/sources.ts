@@ -36,6 +36,7 @@ export { telegramReference } from './sources/telegram.js';
 export { googleAccessToken } from './google-auth.js';
 
 export interface NodeSourceOptions extends YtDlpOptions {
+  allowWebExtraction?: boolean;
   ytDlpSites?: YtDlpSiteDefinition[];
   ytDlpCookiesPath?: string;
   ytDlpCookiesFromBrowser?: string;
@@ -53,6 +54,8 @@ export class NodeSources implements SourceAdapter {
     files,
     timeoutMs,
     maxDownloadBytes,
+    preferredDownloadBytes,
+    allowWebExtraction,
     googleCredentials,
     telegramBaseUrl,
     telegramToken,
@@ -65,7 +68,7 @@ export class NodeSources implements SourceAdapter {
     ytDlpCookiesFromBrowser,
   }: NodeSourceOptions) {
     this.overrides = overrides;
-    const download = { files, timeoutMs, maxDownloadBytes };
+    const download = { files, timeoutMs, maxDownloadBytes, preferredDownloadBytes };
     const social = {
       ...download,
       ytDlpPath,
@@ -80,7 +83,7 @@ export class NodeSources implements SourceAdapter {
     this.adapters = {
       local_file: new LocalFileSource(download),
       upload: new UploadSource(download),
-      http: new HttpSource(download),
+      http: new HttpSource({ ...download, ytDlpPath, allowWebExtraction, sites }),
       youtube: new YouTubeSource(social, sites),
       instagram: new InstagramSource(social, sites),
       x: new XSource(social, sites),

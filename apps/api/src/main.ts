@@ -72,6 +72,8 @@ const media = new NodeMedia({ files });
 const sources = new NodeSources({
   files,
   maxDownloadBytes: config.MEDIA_MAX_DOWNLOAD_BYTES,
+  preferredDownloadBytes: config.MEDIA_PREFERRED_DOWNLOAD_BYTES,
+  allowWebExtraction: config.MEDIA_ALLOW_WEB_EXTRACTION,
   timeoutMs: config.MEDIA_DOWNLOAD_TIMEOUT_MS,
   googleCredentials: credentials,
   telegramBaseUrl: config.TELEGRAM_PROXY_URL,

@@ -28,6 +28,10 @@ vi.mock('../src/safe-fetch.js', async () => {
   return {
     ...actual,
     safeRequest: mocks.safe,
+    safeFetchResponse: async (uri: string, options: unknown) => ({
+      response: await mocks.safe(uri, options),
+      finalUrl: uri,
+    }),
     publicUrl: async (uri: string) => ({ url: new URL(uri), address: '1.1.1.1', family: 4 }),
   };
 });
@@ -442,7 +446,7 @@ describe('source adapters', () => {
     });
     expect((await sources.materialize(resolved, context)).fileName).toBe('Title.mp4');
     expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
-      expect.arrayContaining(['-f', 'best[ext=mp4]/best']),
+      expect.arrayContaining(['-f', 'best[ext=mp4]/best/bv*+ba/b']),
     );
     mocks.run.mockImplementationOnce(async (_binary: string, args: string[]) => {
       const template = args[args.indexOf('-o') + 1]!;
@@ -460,7 +464,10 @@ describe('source adapters', () => {
     );
     expect(audio.fileName).toBe('Title.webm');
     expect(mocks.run.mock.calls.at(-1)![1]).toEqual(
-      expect.arrayContaining(['-f', 'bestaudio/best[ext=mp4]/best']),
+      expect.arrayContaining([
+        '-f',
+        'bestaudio/worst[vcodec!=none][acodec!=none]/best[ext=mp4]/best',
+      ]),
     );
     // Resolution prints only the fields it reads; a full dump can exceed the output buffer.
     expect(mocks.run.mock.calls[0]![1]).toContain('--print');

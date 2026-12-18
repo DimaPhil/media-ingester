@@ -59,6 +59,8 @@ Do not mount the host's normal agent home or copy live refresh-token stores. `ME
 
 HTTP, YouTube, Instagram single posts/reels, X status videos, Google Drive, Telegram proxy, and uploaded media have adapters. SDK consumers may also supply local files. The source registry restricts both hosts and extractor names. Generic `yt_dlp` selects a registered site; custom `YT_DLP_SITES_JSON` entries must specify hosts and extractors. A host allowlist alone no longer enables arbitrary extractors. Site availability still depends on account access and upstream behavior; Threads is not enabled.
 
+Pass a public page with one embedded video or a recorded HLS/DASH manifest directly as a URL (`http`). The API enables this by default. Set `MEDIA_ALLOW_WEB_EXTRACTION=false` to stream direct files only. Standalone `NodeSources` requires `allowWebExtraction: true`. Use the registered source kind for named sites. Web extraction gets no site cookies and rejects live streams and multiple videos. Its temporary proxy pins public addresses and limits transfers on ports 80 and 443. Apply [host or container egress restrictions](docs/ubuntu-deployment.md) for tools that ignore the proxy.
+
 Use `YT_DLP_AUTH_JSON` for per-site cookie/profile paths (see `.env.example`). Legacy `YT_DLP_COOKIES_PATH` and `YT_DLP_COOKIES_FROM_BROWSER` apply only to YouTube. Browser profiles can be mounted read-only into the downloader; cookie jars need a writable private copy if yt-dlp saves updated cookies. Static exports do not renew browser sessions. Third-party extractors require deployment egress controls; public HTTP downloads pin validated DNS and reject private networks. Telegram proxy URLs are trusted operator configuration.
 
 ## Speech and visual inputs
@@ -107,7 +109,9 @@ Example overview submission via authenticated `POST /v1/jobs` (replace `VIDEO_ID
 }
 ```
 
-Uploads/downloads through JSON are capped at 32 MiB; URL processing defaults to a 1 GiB download cap. Source/provider timeouts and chunk concurrency are bounded. Submission is asynchronous: save the returned job ID and poll `get` until terminal. Follow `stage` and `nextSteps`, including `pollAfterSeconds`. Inspect a failure's `error.code`, `retryable` and `details` before retrying. REST and MCP return steps as data; the CLI also prints them as `help` commands. Failed CLI commands print `{"error":…,"help":[…]}` to stdout and exit 1, or 2 for usage errors. See [ADR 0014](docs/adr/0014-agent-facing-errors-and-progress.md).
+Uploads and downloads through JSON stay capped at 32 MiB. URL processing defaults to a 4 GiB hard limit (`MEDIA_MAX_DOWNLOAD_BYTES`). For multiple renditions, yt-dlp sources prefer up to 1 GiB (`MEDIA_PREFERRED_DOWNLOAD_BYTES`), then the smallest fitting rendition. A lower caller cap also lowers the preference. Resolution and download each get 30 minutes by default (`MEDIA_DOWNLOAD_TIMEOUT_MS=1800000`). See [ADR 0024](docs/adr/0024-web-media-extraction-and-download-budgets.md).
+
+Submission is asynchronous: save the returned job ID and poll `get` until terminal. Follow `stage` and `nextSteps`, including `pollAfterSeconds`. Inspect a failure's `error.code`, `retryable` and `details` before retrying. REST and MCP return steps as data; the CLI also prints them as `help` commands. Failed CLI commands print `{"error":…,"help":[…]}` to stdout and exit 1, or 2 for usage errors. See [ADR 0014](docs/adr/0014-agent-facing-errors-and-progress.md).
 
 ## Reuse and recovery
 

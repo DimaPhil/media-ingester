@@ -1,13 +1,11 @@
 import { createHash } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP } from 'node:net';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { MediaError } from '@media-ingest/sdk';
-import { isPublicAddress } from './address-policy.js';
+import { pinnedLookup, resolvePublicAddresses } from './address-policy.js';
 import { retryAfterMs } from './retry-after.js';
 import {
   isNetworkFailure,
@@ -29,26 +27,23 @@ export async function publicUrl(
   }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
     throw new MediaError('invalid_input', 'Source requires an HTTP(S) URL without credentials');
-  const hostname = url.hostname.replace(/^\[|\]$/g, '');
-  let addresses: { address: string; family: number }[];
-  try {
-    addresses = isIP(hostname)
-      ? [{ address: hostname, family: isIP(hostname) }]
-      : await lookup(hostname, { all: true });
-  } catch (error) {
-    throw sourceNetworkError(error);
-  }
-  if (!addresses.length || addresses.some((entry) => !isPublicAddress(entry.address)))
-    throw new MediaError(
-      'invalid_input',
-      'Private and reserved network destinations are forbidden',
-    );
+  const addresses = await resolvePublicAddresses(url.hostname);
   return { url, ...addresses[0]! };
 }
-export async function safeRequest(
+interface RequestOptions {
+  signal: AbortSignal;
+  method?: 'GET' | 'HEAD';
+  maxRedirects?: number;
+}
+
+export async function safeRequest(uri: string, options: RequestOptions): Promise<IncomingMessage> {
+  return (await safeFetchResponse(uri, options)).response;
+}
+
+export async function safeFetchResponse(
   uri: string,
-  options: { signal: AbortSignal; method?: 'GET' | 'HEAD'; maxRedirects?: number },
-): Promise<IncomingMessage> {
+  options: RequestOptions,
+): Promise<{ response: IncomingMessage; finalUrl: string }> {
   let current = uri;
   for (let redirects = 0; redirects <= (options.maxRedirects ?? 5); redirects++) {
     options.signal.throwIfAborted();
@@ -60,7 +55,7 @@ export async function safeRequest(
           method: options.method ?? 'GET',
           signal: options.signal,
           family,
-          lookup: (_hostname, _options, callback) => callback(null, address, family),
+          lookup: pinnedLookup({ address, family }),
           headers: { 'user-agent': 'media-ingest/1' },
         },
         resolve,
@@ -69,16 +64,17 @@ export async function safeRequest(
       request.end();
     });
     if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
-      response.resume();
+      response.destroy();
       current = new URL(response.headers.location, url).href;
       continue;
     }
     if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
-      response.resume();
+      response.destroy();
       const retryAfter = response.headers['retry-after'];
       throw sourceHttpError(response.statusCode ?? 0, undefined, retryAfterMs(retryAfter));
     }
-    return response;
+    url.hash = '';
+    return { response, finalUrl: url.href };
   }
   throw new MediaError('source_unavailable', 'Source redirected too many times', false, {
     reason: 'too_many_redirects',

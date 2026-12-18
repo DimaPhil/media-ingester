@@ -1,4 +1,8 @@
-import { BlockList, isIP } from 'node:net';
+import { lookup } from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import { MediaError } from '@media-ingest/sdk';
+import { sourceNetworkError } from './source-errors.js';
+import { BlockList, type LookupFunction, isIP } from 'node:net';
 
 /**
  * Destinations a server-side fetch must not reach: the IANA IPv4 and IPv6 special-purpose
@@ -44,4 +48,30 @@ export function isPublicAddress(address: string): boolean {
   if (family === 6)
     return globalUnicast.check(normalized, 'ipv6') && !blocked.check(normalized, 'ipv6');
   return false;
+}
+
+export async function resolvePublicAddresses(
+  host: string,
+  resolve: (name: string) => Promise<readonly LookupAddress[]> = (name) =>
+    lookup(name, { all: true }),
+) {
+  const hostname = host.replace(/^\[|\]$/g, '');
+  const family = isIP(hostname);
+  const addresses = family
+    ? [{ address: hostname, family }]
+    : await resolve(hostname).catch((error) => {
+        throw sourceNetworkError(error);
+      });
+  if (!addresses.length || addresses.some((entry) => !isPublicAddress(entry.address)))
+    throw new MediaError(
+      'invalid_input',
+      'Private and reserved network destinations are forbidden',
+    );
+  return addresses;
+}
+
+/** Node can request an array even for a single pinned destination. */
+export function pinnedLookup({ address, family }: LookupAddress): LookupFunction {
+  return (_host, options, callback) =>
+    options?.all ? callback(null, [{ address, family }]) : callback(null, address, family);
 }
