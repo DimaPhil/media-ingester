@@ -38,6 +38,14 @@ const transcriptionProviderSchema = z.enum([
 ]);
 const understandingProviderSchema = z.enum(['google-gemini', 'codex', 'claude-code']);
 const writerSchema = z.enum(['claude-code', 'codex']);
+/** Subscription agents that also answer plain text prompts and list their models. */
+export const agentProviderSchema = z.enum(['codex', 'claude-code']);
+export type AgentProvider = z.infer<typeof agentProviderSchema>;
+export const agentModelSchema = z.object({
+  id: z.string().describe('Value to pass as the model'),
+  name: z.string(),
+});
+export type AgentModel = z.infer<typeof agentModelSchema>;
 export const speechSchema = z
   .enum(['auto', 'local'])
   .describe('Original YouTube captions then local speech, or local only');
@@ -376,6 +384,8 @@ export const operationNameSchema = z.enum([
   'upload',
   'download',
   'frame',
+  'agentModels',
+  'complete',
   'info',
 ]);
 /**

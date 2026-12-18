@@ -13,6 +13,28 @@ import type {
 
 const details = { provider: 'claude-code' };
 
+/** Print mode with no tools, MCP servers, settings, hooks, sessions or permission prompts. */
+export const claudeIsolationArgs = [
+  '-p',
+  '--safe-mode',
+  '--tools',
+  '',
+  '--strict-mcp-config',
+  '--mcp-config',
+  '{"mcpServers":{}}',
+  '--setting-sources',
+  '',
+  '--settings',
+  '{"disableAllHooks":true}',
+  '--no-session-persistence',
+  '--no-chrome',
+  '--disable-slash-commands',
+  '--permission-mode',
+  'dontAsk',
+  '--permission-prompts',
+  'none',
+];
+
 export class ClaudeReasoner implements SubscriptionReasoner {
   readonly provider = 'claude-code';
   readonly homeSetting = 'MEDIA_CLAUDE_HOME';
@@ -25,31 +47,7 @@ export class ClaudeReasoner implements SubscriptionReasoner {
     options: SubscriptionUnderstandingOptions,
     processOptions: SubscriptionProcessOptions,
   ): Promise<unknown> {
-    // `auth status` exits 1 when logged out, still printing its JSON report.
-    const status = await runSubscriptionProcess(
-      options.claudePath ?? 'claude',
-      ['auth', 'status', '--json'],
-      { ...processOptions, returnFailure: true },
-    );
-    let auth: { loggedIn?: boolean; authMethod?: string; apiProvider?: string };
-    try {
-      auth = JSON.parse(status.stdout);
-    } catch {
-      if (status.exitCode !== 0) throw cliExitError(status.exitCode, status.stderr + status.stdout);
-      throw new MediaError(
-        'subscription_auth_required',
-        'Native Claude subscription login is required',
-      );
-    }
-    if (
-      auth?.loggedIn !== true ||
-      auth.authMethod !== 'claude.ai' ||
-      auth.apiProvider !== 'firstParty'
-    )
-      throw new MediaError(
-        'subscription_auth_required',
-        'Native Claude subscription login is required',
-      );
+    await requireClaudeSubscription(options, processOptions);
     const content: unknown[] = [{ type: 'text', text: prompt }];
     for (const frame of frames) {
       content.push({
@@ -68,24 +66,7 @@ export class ClaudeReasoner implements SubscriptionReasoner {
     const result = await runSubscriptionProcess(
       options.claudePath ?? 'claude',
       [
-        '-p',
-        '--safe-mode',
-        '--tools',
-        '',
-        '--strict-mcp-config',
-        '--mcp-config',
-        '{"mcpServers":{}}',
-        '--setting-sources',
-        '',
-        '--settings',
-        '{"disableAllHooks":true}',
-        '--no-session-persistence',
-        '--no-chrome',
-        '--disable-slash-commands',
-        '--permission-mode',
-        'dontAsk',
-        '--permission-prompts',
-        'none',
+        ...claudeIsolationArgs,
         '--input-format',
         'stream-json',
         '--output-format',
@@ -128,6 +109,40 @@ export class ClaudeReasoner implements SubscriptionReasoner {
       );
     return final.structured_output;
   }
+}
+
+/**
+ * Refuses anything but a native claude.ai subscription login, so no run falls back to API-key
+ * billing. `auth status` exits 1 when logged out, still printing its JSON report.
+ */
+export async function requireClaudeSubscription(
+  options: SubscriptionUnderstandingOptions,
+  processOptions: SubscriptionProcessOptions,
+): Promise<void> {
+  const status = await runSubscriptionProcess(
+    options.claudePath ?? 'claude',
+    ['auth', 'status', '--json'],
+    { ...processOptions, returnFailure: true },
+  );
+  let auth: { loggedIn?: boolean; authMethod?: string; apiProvider?: string };
+  try {
+    auth = JSON.parse(status.stdout);
+  } catch {
+    if (status.exitCode !== 0) throw cliExitError(status.exitCode, status.stderr + status.stdout);
+    throw new MediaError(
+      'subscription_auth_required',
+      'Native Claude subscription login is required',
+    );
+  }
+  if (
+    auth?.loggedIn !== true ||
+    auth.authMethod !== 'claude.ai' ||
+    auth.apiProvider !== 'firstParty'
+  )
+    throw new MediaError(
+      'subscription_auth_required',
+      'Native Claude subscription login is required',
+    );
 }
 
 interface ClaudeResult {

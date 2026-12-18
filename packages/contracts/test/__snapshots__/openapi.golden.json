@@ -2951,6 +2951,8 @@
                                       "upload",
                                       "download",
                                       "frame",
+                                      "agentModels",
+                                      "complete",
                                       "info"
                                     ]
                                   },
@@ -3018,6 +3020,8 @@
                               "upload",
                               "download",
                               "frame",
+                              "agentModels",
+                              "complete",
                               "info"
                             ]
                           },
@@ -5485,6 +5489,8 @@
                                             "upload",
                                             "download",
                                             "frame",
+                                            "agentModels",
+                                            "complete",
                                             "info"
                                           ]
                                         },
@@ -5552,6 +5558,8 @@
                                     "upload",
                                     "download",
                                     "frame",
+                                    "agentModels",
+                                    "complete",
                                     "info"
                                   ]
                                 },
@@ -8008,6 +8016,8 @@
                                       "upload",
                                       "download",
                                       "frame",
+                                      "agentModels",
+                                      "complete",
                                       "info"
                                     ]
                                   },
@@ -8075,6 +8085,8 @@
                               "upload",
                               "download",
                               "frame",
+                              "agentModels",
+                              "complete",
                               "info"
                             ]
                           },
@@ -10524,6 +10536,8 @@
                                       "upload",
                                       "download",
                                       "frame",
+                                      "agentModels",
+                                      "complete",
                                       "info"
                                     ]
                                   },
@@ -10591,6 +10605,8 @@
                               "upload",
                               "download",
                               "frame",
+                              "agentModels",
+                              "complete",
                               "info"
                             ]
                           },
@@ -13040,6 +13056,8 @@
                                       "upload",
                                       "download",
                                       "frame",
+                                      "agentModels",
+                                      "complete",
                                       "info"
                                     ]
                                   },
@@ -13107,6 +13125,8 @@
                               "upload",
                               "download",
                               "frame",
+                              "agentModels",
+                              "complete",
                               "info"
                             ]
                           },
@@ -17002,6 +17022,146 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/{provider}/models": {
+      "get": {
+        "operationId": "agentModels",
+        "description": "List the models a subscription agent (codex, claude-code) offers its logged-in account, as the agent lists them",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude-code"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "Value to pass as the model"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "models"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/completions": {
+      "post": {
+        "operationId": "complete",
+        "description": "Answer one text prompt on a subscription agent (codex, claude-code) without tools and return the text. Waits up to 90 seconds for running subscription work, then up to 3 minutes for the answer; a busy or slow agent fails with a retryable error",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "codex",
+                      "claude-code"
+                    ]
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "instructions": {
+                    "type": "string",
+                    "maxLength": 200000,
+                    "description": "Standing instructions, placed first"
+                  },
+                  "input": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000000
+                  }
+                },
+                "required": [
+                  "provider",
+                  "model",
+                  "instructions",
+                  "input"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }

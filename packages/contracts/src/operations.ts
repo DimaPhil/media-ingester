@@ -17,6 +17,8 @@ import {
   processedMediaSchema,
   processedMediaDetailsSchema,
   processedMediaSummarySchema,
+  agentProviderSchema,
+  agentModelSchema,
 } from './media.js';
 
 export const RELEASE_VERSION = '2.2.0';
@@ -183,6 +185,31 @@ export const operations = {
      * MCP and the CLI keep the JSON form.
      */
     binary: true,
+  },
+  agentModels: {
+    method: 'GET',
+    path: '/v1/agents/:provider/models',
+    description:
+      'List the models a subscription agent (codex, claude-code) offers its logged-in account, as the agent lists them',
+    scope: 'media:read',
+    input: z.object({ provider: agentProviderSchema }).strict(),
+    output: z.object({ models: z.array(agentModelSchema) }),
+  },
+  complete: {
+    method: 'POST',
+    path: '/v1/completions',
+    description:
+      'Answer one text prompt on a subscription agent (codex, claude-code) without tools and return the text. Waits up to 90 seconds for running subscription work, then up to 3 minutes for the answer; a busy or slow agent fails with a retryable error',
+    scope: 'media:write',
+    input: z
+      .object({
+        provider: agentProviderSchema,
+        model: z.string().min(1).max(200),
+        instructions: z.string().max(200_000).describe('Standing instructions, placed first'),
+        input: z.string().min(1).max(2_000_000),
+      })
+      .strict(),
+    output: z.object({ text: z.string() }),
   },
   info: {
     method: 'GET',

@@ -14,3 +14,4 @@ export * from './local-asr.js';
 export * from './sherpa-recognizer.js';
 export * from './frame-store.js';
 export * from './article/articles.js';
+export * from './subscription-agents.js';

@@ -38,6 +38,15 @@ Commands:
   download [options]             Download source bytes (maximum 32 MiB)
   frame [options] [id]           Read an article frame (WebP) by its ID from a
                                  result
+  agentModels [options]          List the models a subscription agent (codex,
+                                 claude-code) offers its logged-in account, as
+                                 the agent lists them
+  complete [options]             Answer one text prompt on a subscription agent
+                                 (codex, claude-code) without tools and return
+                                 the text. Waits up to 90 seconds for running
+                                 subscription work, then up to 3 minutes for the
+                                 answer; a busy or slow agent fails with a
+                                 retryable error
   info [options]                 Read server version and contract fingerprint
   transcribe [options] <source>  Upload if local, then queue transcription
                                  through the API

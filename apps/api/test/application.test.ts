@@ -559,6 +559,42 @@ describe('catalog-backed REST operations', () => {
   });
 });
 
+describe('subscription agents', () => {
+  it('lists agent models and answers text prompts over REST', async () => {
+    const agents = {
+      models: vi.fn(async () => [{ id: 'sonnet', name: 'Sonnet 5.5' }]),
+      complete: vi.fn(async () => 'Summary'),
+    };
+    await application.close();
+    application = createApplication({
+      sdk,
+      sources,
+      media,
+      files: { upload, readArtifact },
+      agents,
+      publicUrl,
+      ownerToken,
+      authStore,
+    });
+    const models = await request('/v1/agents/claude-code/models');
+    expect(models.status).toBe(200);
+    expect(await models.json()).toEqual({ models: [{ id: 'sonnet', name: 'Sonnet 5.5' }] });
+    expect(agents.models).toHaveBeenCalledWith('claude-code', expect.any(AbortSignal));
+    expect((await request('/v1/agents/google-gemini/models')).status).toBe(400);
+    const input = { provider: 'codex', model: 'gpt-a', instructions: 'Summarize', input: 'Post' };
+    const answer = await post('/v1/completions', input);
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ text: 'Summary' });
+    expect(agents.complete).toHaveBeenCalledWith(input, expect.any(AbortSignal));
+    expect((await post('/v1/completions', { ...input, extra: 1 })).status).toBe(400);
+  });
+  it('reports agents that are not configured', async () => {
+    const response = await request('/v1/agents/codex/models');
+    expect(response.status).not.toBe(200);
+    expect(await response.json()).toMatchObject({ error: { code: 'provider_not_configured' } });
+  });
+});
+
 describe('article frames', () => {
   it('serves WebP bytes over REST and base64 through MCP and the typed client, for the owner only', async () => {
     const response = await request(`/v1/frames/${frameId}`);

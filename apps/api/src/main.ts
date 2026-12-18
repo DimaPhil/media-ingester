@@ -19,6 +19,7 @@ import {
   LATEST_MIGRATION_VERSION,
   removeStaleCredentialLocks,
   removeStaleWorkspaces,
+  SubscriptionAgents,
 } from '@media-ingest/adapters';
 import { createApplication } from './application.js';
 import { drainAll, startMaintenance } from './background.js';
@@ -171,6 +172,7 @@ const application = createApplication({
   media,
   files,
   frames,
+  agents: new SubscriptionAgents(subscription),
   authStore,
   publicUrl: config.MEDIA_PUBLIC_URL,
   internalHosts: config.MEDIA_INTERNAL_HOSTS,

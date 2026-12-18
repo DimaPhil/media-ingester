@@ -14,6 +14,7 @@ import {
   type AdapterContext,
   type Artifact,
 } from '@media-ingest/sdk';
+import type { SubscriptionAgents } from '@media-ingest/adapters';
 
 export const contractHash = createHash('sha256')
   .update(JSON.stringify(contractDocument()))
@@ -41,6 +42,17 @@ export interface OperationDependencies {
   };
   /** Stored article frames; without it the `frame` operation reports every frame as missing. */
   frames?: { read(ownerId: string, id: string): Promise<Uint8Array | null> };
+  /** Subscription agents for text prompts; without it those operations report no provider. */
+  agents?: Pick<SubscriptionAgents, 'models' | 'complete'>;
+}
+
+/** Caps a direct agent call; the agent's own lock and run deadlines normally end it first. */
+const AGENT_REQUEST_TIMEOUT_MS = 30 * 60_000;
+
+function agentsOf(options: OperationDependencies) {
+  if (!options.agents)
+    throw new MediaError('provider_not_configured', 'Subscription agents are not configured');
+  return options.agents;
 }
 
 const DIRECT_SOURCE_TIMEOUT_MS = 120_000;
@@ -175,6 +187,26 @@ export function createDispatcher(options: OperationDependencies) {
         } finally {
           await options.media.cleanup(context);
         }
+        break;
+      }
+      case 'agentModels': {
+        const { provider } = operations.agentModels.input.parse(input);
+        output = {
+          models: await agentsOf(options).models(
+            provider,
+            AbortSignal.timeout(AGENT_REQUEST_TIMEOUT_MS),
+          ),
+        };
+        break;
+      }
+      case 'complete': {
+        const value = operations.complete.input.parse(input);
+        output = {
+          text: await agentsOf(options).complete(
+            value,
+            AbortSignal.timeout(AGENT_REQUEST_TIMEOUT_MS),
+          ),
+        };
         break;
       }
       default:
