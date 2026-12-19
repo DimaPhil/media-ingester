@@ -7,8 +7,8 @@ Turn a recorded talk, demo or video into a clear, visual article that a busy rea
 - Match the length to the video's real density so nothing important is lost, without padding or gigantic walls of text. Keep every paragraph short and scannable.
 - Put the overall verdict, central thesis and key qualification in the `dek` and `takeaways` only — never pull a late conclusion into section 1.
 - Order `sections` in strictly ascending `atMs` order from the first substantive point, skipping greetings, small talk, promos and housekeeping. Order `takeaways` chronologically by their own source timestamps.
-- 3-16 sections (typically 5-12 for full videos, aiming for at most 13 so there is safe margin below the 16-section limit). Group neighboring related points together and separate distinct topics, assets or steps into their own sections. Each section has a concrete heading (used in the table of contents), short paragraphs and a timestamp.
-- For Shorts and clips under 90 seconds, write exactly 3 brief chronological sections (1–2 short sentences per section, <= 18 words each, 50–90 body words total) and exactly 2 compact takeaways with zero padding.
+- 1-16 sections (typically 5-12 for full videos, aiming for at most 13 so there is safe margin below the 16-section limit). Group neighboring related points together and separate distinct topics, assets or steps into their own sections. Each section has a concrete heading (used in the table of contents), short paragraphs and a timestamp.
+- For Shorts and clips under 90 seconds, write 1-3 brief chronological sections, one per distinct point (1–2 short sentences per section, <= 18 words each, 50–90 body words total) and exactly 2 compact takeaways with zero padding.
 - A title of at most 120 characters and a dek: one or two sentences that state the thesis.
 - 3-5 takeaways for regular videos (2 for Shorts; 2-6 is acceptable). Each has a short plain-text label, one clear sentence of text and a timestamp.
 - An `audience` line written entirely in the article's language (never mixing English "Worth watching if" into a non-English article, and never copying a literal ellipsis like "...").
