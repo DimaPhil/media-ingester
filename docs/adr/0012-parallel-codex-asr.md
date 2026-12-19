@@ -1,6 +1,6 @@
 # ADR 0012 · Lock Codex ASR only while a session starts
 
-**Status** Accepted. Refines the credential locking of [ADR 0004](0004-subscription-clients.md). Since [ADR 0018](0018-local-transcription-and-article-jobs.md) this applies only to the explicitly selected `codex` transcription provider.
+**Status** Accepted. Refines the credential locking of [ADR 0004](0004-subscription-clients.md). Since [ADR 0018](0018-local-transcription-and-article-jobs.md) this applies only to the explicitly selected `codex` transcription provider. Superseded for the transcription engine by [ADR 0025](0025-codex-audio-input.md); the credential-lock rule still holds.
 
 ## Context
 
@@ -18,4 +18,4 @@ The adapter records every ICE connection gathered for the offer and closes each 
 
 Live on 2026-11-10, three concurrent sessions on one ChatGPT account completed in 71 seconds instead of about 200, and no UDP sockets remained afterwards. After twelve more sessions the API process held only its listener and database sockets, with no child processes left. A refresh that a running session performs mid-stream is not serialized; sessions last at most about 70 seconds, so this is unlikely but not excluded. Codex understanding still waits for its reasoning lock, so its gain is smaller than transcription's; Claude Code reasoning uses its own credential home and overlaps fully with Codex ASR. Account-level limits on concurrent realtime sessions are not documented; keep chunk concurrency modest. Speech that Codex's voice detection misses entirely is reported as no speech.
 
-[Codex audio](../../packages/adapters/src/codex-audio.ts) · [Realtime session](../../packages/adapters/src/codex-realtime.ts) · [Credential lock](../../packages/adapters/src/subscription-runtime.ts) · [Tests](../../packages/adapters/test/codex-audio.test.ts) · [Lock tests](../../packages/adapters/test/subscription-runtime.test.ts)
+[Codex audio](../../packages/adapters/src/codex-audio.ts) · [Realtime session, removed by ADR 0025](https://github.com/DimaPhil/media-ingester/blob/7d7b731/packages/adapters/src/codex-realtime.ts) · [Credential lock](../../packages/adapters/src/subscription-runtime.ts) · [Tests](../../packages/adapters/test/codex-audio.test.ts) · [Lock tests](../../packages/adapters/test/subscription-runtime.test.ts)

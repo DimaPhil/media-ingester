@@ -105,6 +105,7 @@ const schema = z.object({
   MEDIA_CODEX_PATH: z.string().min(1).optional(),
   MEDIA_CLAUDE_PATH: z.string().min(1).optional(),
   MEDIA_CODEX_MODEL: z.string().min(1).optional(),
+  MEDIA_CODEX_AUDIO_MODEL: z.string().min(1).optional(),
   MEDIA_CLAUDE_MODEL: z.string().min(1).optional(),
   MEDIA_SUBSCRIPTION_TIMEOUT_MS: z.coerce
     .number()

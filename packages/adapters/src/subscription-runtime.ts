@@ -62,7 +62,7 @@ export function subscriptionEnvironment(
 }
 
 /** True when a signal was aborted by an `AbortSignal.timeout` deadline rather than cancelled. */
-export function deadlineExpired(signal: AbortSignal): boolean {
+function deadlineExpired(signal: AbortSignal): boolean {
   return (
     signal.aborted && signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
   );

@@ -125,6 +125,7 @@ const provider = new NodeProviders({
     googleSpeech: config.MEDIA_GOOGLE_SPEECH_MODEL,
     translation: config.MEDIA_TRANSLATION_MODEL,
     codexUnderstanding: config.MEDIA_CODEX_MODEL,
+    codexAudio: config.MEDIA_CODEX_AUDIO_MODEL,
     claudeUnderstanding: config.MEDIA_CLAUDE_MODEL,
   },
 });

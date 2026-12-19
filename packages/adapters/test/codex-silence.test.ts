@@ -16,7 +16,11 @@ it('skips only exactly silent PCM and sends even a single nonzero sample to Code
     attempt: 1,
     signal: new AbortController().signal,
   };
-  const options = { codexHome: join(dir, 'credentials'), codexPath: join(dir, 'missing-codex') };
+  const options = {
+    codexHome: join(dir, 'credentials'),
+    codexPath: join(dir, 'missing-codex'),
+    model: 'gpt-6.3-astra',
+  };
   try {
     const generate = (source: string) =>
       promisify(execFile)('ffmpeg', [
@@ -41,7 +45,7 @@ it('skips only exactly silent PCM and sends even a single nonzero sample to Code
     });
     await generate("aevalsrc='if(eq(n,5000),1/32768,0)':s=16000:d=0.5");
     await expect(transcribeCodexAudio(artifact, context, options)).rejects.toThrow(
-      'CLI could not be started',
+      'Codex app-server could not start',
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

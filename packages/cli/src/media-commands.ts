@@ -74,7 +74,7 @@ export function registerMediaCommands(
       );
     if (!article) command.option('--target-language <language>');
     if (kind !== 'transcription')
-      command.option('--speech <policy>', 'Subscription speech: auto (default) or local');
+      command.option('--speech <policy>', 'Subscription speech: auto (default), local or codex');
     if (kind === 'understanding')
       command.option(
         '--mode <mode>',

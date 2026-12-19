@@ -683,7 +683,7 @@ describe('current MCP transport and owner-approved OAuth', () => {
           kind: 'understanding',
           provider: 'codex',
           modes: ['overview', 'detailed'],
-          speech: ['auto', 'local'],
+          speech: ['auto', 'local', 'codex'],
         }),
         expect.objectContaining({
           kind: 'transcription',

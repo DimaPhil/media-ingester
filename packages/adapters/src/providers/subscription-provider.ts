@@ -30,11 +30,12 @@ export abstract class SubscriptionProvider implements ProviderAdapter {
 
   /**
    * The reasoning agent needs its credential home, and media with audio needs the local speech
-   * model. Translation runs on the same agent.
+   * model unless Codex listens to it. Translation runs on the same agent.
    */
-  assertConfigured(_request: ProviderCheck): void {
+  assertConfigured(request: ProviderCheck): void {
     void this.subscription;
-    if (!this.configuration?.transcriber?.configured) throw localAsrNotConfigured();
+    if (request.speech !== 'codex' && !this.configuration?.transcriber?.configured)
+      throw localAsrNotConfigured();
   }
 
   protected get subscription(): SubscriptionUnderstandingOptions {

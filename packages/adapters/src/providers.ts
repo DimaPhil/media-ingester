@@ -76,6 +76,8 @@ export interface NodeProviderOptions {
     googleSpeech?: string;
     translation?: string;
     codexUnderstanding?: string;
+    /** Codex model that listens to audio for `codex` transcription and speech. */
+    codexAudio?: string;
     claudeUnderstanding?: string;
   };
   timeoutMs?: number;
@@ -141,7 +143,8 @@ export class NodeProviders implements NodeProviderAdapter {
           translate,
         ),
       codex:
-        overrides?.codex ?? new CodexProvider(options.subscription, models?.codexUnderstanding),
+        overrides?.codex ??
+        new CodexProvider(options.subscription, models?.codexUnderstanding, models?.codexAudio),
       'claude-code':
         overrides?.['claude-code'] ??
         new ClaudeCodeProvider(options.subscription, models?.claudeUnderstanding),

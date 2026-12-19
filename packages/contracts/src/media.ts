@@ -47,8 +47,11 @@ export const agentModelSchema = z.object({
 });
 export type AgentModel = z.infer<typeof agentModelSchema>;
 export const speechSchema = z
-  .enum(['auto', 'local'])
-  .describe('Original YouTube captions then local speech, or local only');
+  .enum(['auto', 'local', 'codex'])
+  .describe(
+    'Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)',
+  );
+export type Speech = z.infer<typeof speechSchema>;
 export const modeSchema = z
   .enum(['overview', 'detailed'])
   .describe('Overview uses scenes and can miss brief events; detailed uses periodic samples');
@@ -182,8 +185,9 @@ const captionSchema = z.strictObject({
 export const transcriptionProvenanceSchema = z.discriminatedUnion('provider', [
   z.strictObject({
     provider: z.literal('codex'),
-    protocol: z.literal('realtime-v3'),
-    model: z.null(),
+    // `realtime-v3` results predate the audio-input engine (ADR 0025) and stay readable.
+    protocol: z.enum(['realtime-v3', 'audio-input']),
+    model: z.string().min(1).nullable(),
   }),
   z.strictObject({
     provider: z.literal('local'),

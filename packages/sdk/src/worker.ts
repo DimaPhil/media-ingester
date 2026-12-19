@@ -714,13 +714,25 @@ export class JobWorker {
       const speech: ChunkedRequest =
         request.kind === 'transcription' && request.provider !== 'auto'
           ? { ...request, targetLanguage: undefined }
-          : {
-              kind: 'transcription',
-              source: request.source,
-              provider: 'local',
-              model: settings.localModel!,
-              inputLanguage: request.inputLanguage,
-            };
+          : request.kind !== 'transcription' && request.speech === 'codex'
+            ? {
+                kind: 'transcription',
+                source: request.source,
+                provider: 'codex',
+                model: provider.resolveModel({
+                  kind: 'transcription',
+                  source: request.source,
+                  provider: 'codex',
+                }),
+                inputLanguage: request.inputLanguage,
+              }
+            : {
+                kind: 'transcription',
+                source: request.source,
+                provider: 'local',
+                model: settings.localModel!,
+                inputLanguage: request.inputLanguage,
+              };
       const engine = speech.provider,
         model = speech.model!;
       const key = digest([
@@ -730,7 +742,7 @@ export class JobWorker {
         durationMs,
         engine === 'local' ? null : speech.inputLanguage,
         engine,
-        engine === 'codex' ? 'realtime-v3' : model,
+        engine === 'codex' ? `audio-input:${model}` : model,
         settings.localChecksum,
         settings.decoder,
         settings.segmenter,
@@ -776,7 +788,7 @@ export class JobWorker {
           (engine === 'local'
             ? { provider: engine, engine: 'sherpa-onnx', model }
             : engine === 'codex'
-              ? { provider: engine, protocol: 'realtime-v3', model: null }
+              ? { provider: engine, protocol: 'audio-input', model }
               : { provider: engine, model });
         return {
           version: 1,

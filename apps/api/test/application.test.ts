@@ -208,7 +208,7 @@ describe('application security boundary', () => {
         kind: 'understanding',
         provider: 'codex',
         modes: ['overview', 'detailed'],
-        speech: ['auto', 'local'],
+        speech: ['auto', 'local', 'codex'],
       }),
     );
     expect(

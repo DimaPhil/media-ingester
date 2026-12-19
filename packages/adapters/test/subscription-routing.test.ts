@@ -50,15 +50,16 @@ describe('subscription provider dispatch', () => {
       'does not translate',
     );
   });
-  it('pins transcription protocol and preserves explicit understanding models', () => {
+  it('listens with the audio model and preserves explicit understanding models', () => {
     const provider = new NodeProviders({
       models: { codexUnderstanding: 'chosen-codex', claudeUnderstanding: 'chosen-claude' },
     });
     const request: MediaRequest = { kind: 'transcription', provider: 'codex', source };
-    expect(provider.resolveModel(request)).toBe('codex-realtime-v3');
-    expect(() => provider.resolveModel({ ...request, model: 'gpt-anything' })).toThrow(
-      'service-selected',
-    );
+    expect(provider.resolveModel(request)).toBe('gpt-6.3-astra');
+    expect(provider.resolveModel({ ...request, model: 'gpt-anything' })).toBe('gpt-anything');
+    expect(
+      new NodeProviders({ models: { codexAudio: 'chosen-audio' } }).resolveModel(request),
+    ).toBe('chosen-audio');
     expect(
       provider.resolveModel({
         kind: 'understanding',
@@ -84,28 +85,47 @@ describe('subscription provider dispatch', () => {
         model: 'explicit',
       }),
     ).toBe('explicit');
-    expect(provider.chunkDurationMs(request)).toBe(60000);
+    expect(provider.chunkDurationMs(request)).toBe(600000);
+    expect(
+      provider.chunkDurationMs({ kind: 'understanding', provider: 'codex', prompt: 'x', source }),
+    ).toBe(60000);
+    const audio = { durationMs: 1000, hasAudio: true, hasVideo: true };
+    expect(provider.inputFormat(request, audio)).toBe('audio');
   });
-  it('uses only native ASR and records unknown underlying model honestly', async () => {
-    vi.mocked(transcribeCodexAudio).mockResolvedValue({
-      ...output,
-      provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
-    });
+  it('lets Codex listen for subscription jobs without the local model', () => {
+    const provider = new NodeProviders({ subscription: { codexHome: '/auth/codex' } });
+    for (const kind of ['understanding', 'article'] as const)
+      expect(() =>
+        provider.assertConfigured({ kind, provider: 'codex', speech: 'codex' }),
+      ).not.toThrow();
+    expect(() => provider.assertConfigured({ kind: 'article', provider: 'codex' })).toThrow(
+      'MEDIA_ASR_MODEL_DIR',
+    );
+  });
+  it('transcribes with the Codex audio model and records it', async () => {
+    const provenance = {
+      transcription: { provider: 'codex' as const, protocol: 'audio-input' as const, model: 'm' },
+    };
+    vi.mocked(transcribeCodexAudio).mockResolvedValue({ ...output, provenance });
     const provider = new NodeProviders({
       subscription,
       openaiApiKey: 'unused',
       geminiApiKey: 'unused',
     });
     const request: MediaRequest = { kind: 'transcription', provider: 'codex', source };
-    expect(await provider.process(artifact, request, context)).toEqual({
+    expect(await provider.process(artifact, { ...request, inputLanguage: 'ru' }, context)).toEqual({
       ...output,
-      provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
+      provenance,
     });
     // One deadline covers the whole ASR operation; its signal also carries the job's.
     expect(transcribeCodexAudio).toHaveBeenCalledWith(
       artifact,
       { ...context, signal: expect.any(AbortSignal) },
-      expect.objectContaining({ codexHome: '/auth/codex' }),
+      expect.objectContaining({
+        codexHome: '/auth/codex',
+        model: 'gpt-6.3-astra',
+        inputLanguage: 'ru',
+      }),
     );
     // The explicit Codex route never touches the local engine.
     expect(transcriber.transcribe).not.toHaveBeenCalled();
@@ -243,7 +263,7 @@ describe('subscription provider dispatch', () => {
       kind: 'transcription',
       provider: 'codex',
       source,
-      model: 'codex-realtime-v3',
+      model: 'gpt-6.3-astra',
       targetLanguage: 'fr',
     };
     await new NodeProviders({

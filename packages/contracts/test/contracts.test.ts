@@ -32,6 +32,8 @@ describe('wire contract', () => {
       native,
       article,
       { ...overview, mode: 'detailed', speech: 'local' },
+      { ...overview, speech: 'codex' },
+      { ...article, speech: 'codex' },
     ])
       expect(operations.submit.input.parse({ request })).toEqual({ request });
     for (const request of [
@@ -42,7 +44,9 @@ describe('wire contract', () => {
       { ...auto, speech: 'auto' },
       { ...native, mode: 'overview' },
       { ...native, speech: 'local' },
-      { ...overview, speech: 'codex' },
+      { ...native, speech: 'codex' },
+      { ...auto, speech: 'codex' },
+      { ...overview, speech: 'listen' },
       { ...article, mode: 'overview' },
     ])
       expect(operations.submit.input.safeParse({ request }).success).toBe(false);

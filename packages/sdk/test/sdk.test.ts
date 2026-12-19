@@ -376,6 +376,96 @@ describe('SDK execution', () => {
     );
   });
 
+  it('lets Codex listen instead of captions or local speech when asked', async () => {
+    const base = fixture();
+    const captions = vi
+      .fn<NonNullable<SdkOptions['sources']['captions']>>()
+      .mockResolvedValue({ reason: 'language' });
+    const assertConfigured = vi.fn((check: { provider: string }) => {
+      if (check.provider === 'local')
+        throw new MediaError('provider_not_configured', 'No local model', false);
+    });
+    const { provider } = base;
+    const sdk = new MediaSdk({
+      repository: base.repository,
+      media: base.media,
+      sources: { ...base.sources, captions },
+      provider: { ...provider, assertConfigured },
+    });
+    const youtube = { kind: 'youtube' as const, uri: 'https://youtu.be/abcdefghijk' };
+    const job = await sdk.submit('alice', {
+      kind: 'understanding',
+      source: youtube,
+      provider: 'claude-code',
+      prompt: 'Summarize',
+      speech: 'codex',
+      inputLanguage: 'ru',
+    });
+    await sdk.runNext();
+    expect(await sdk.get('alice', job.id)).toMatchObject({
+      status: 'completed',
+      request: { speech: 'codex' },
+      result: {
+        provider: 'claude-code',
+        provenance: {
+          transcription: { provider: 'codex', protocol: 'audio-input', model: 'test-model' },
+        },
+      },
+    });
+    expect(captions).not.toHaveBeenCalled();
+    expect(provider.process).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'transcription',
+        provider: 'codex',
+        model: 'test-model',
+        inputLanguage: 'ru',
+      }),
+      expect.anything(),
+    );
+    expect(provider.process.mock.calls.every(([, chunk]) => chunk.provider === 'codex')).toBe(true);
+    expect(assertConfigured).toHaveBeenCalledWith({ kind: 'transcription', provider: 'codex' });
+    expect(assertConfigured).not.toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'local' }),
+    );
+    // Default speech needs the local model, which this service lacks.
+    await expect(
+      sdk.submit('alice', {
+        kind: 'understanding',
+        source: youtube,
+        provider: 'claude-code',
+        prompt: 'Summarize',
+      }),
+    ).rejects.toMatchObject({ code: 'provider_not_configured' });
+  });
+
+  it('keeps Codex speech separate from local speech evidence', async () => {
+    const { sdk, provider } = fixture();
+    const ask = async (speech: 'local' | 'codex') => {
+      const job = await sdk.submit('alice', {
+        kind: 'understanding',
+        source: request.source,
+        provider: 'codex',
+        prompt: 'Summarize',
+        speech,
+      });
+      await sdk.runNext();
+      return sdk.get('alice', job.id);
+    };
+    const local = await ask('local');
+    const codex = await ask('codex');
+    expect(codex.cachedFrom).toBeUndefined();
+    expect(codex.result?.provenance?.evidenceDigests).not.toEqual(
+      local.result?.provenance?.evidenceDigests,
+    );
+    expect(provider.process.mock.calls.map(([, chunk]) => chunk.provider)).toEqual([
+      'local',
+      'local',
+      'codex',
+      'codex',
+    ]);
+  });
+
   it.each([
     { hasAudio: false, hasVideo: true },
     { hasAudio: true, hasVideo: false },

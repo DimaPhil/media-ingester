@@ -16,7 +16,7 @@ RUN fetch-asr-model /opt/asr/parakeet-tdt-0.6b-v3
 
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates tini && python3 -m pip install --no-cache-dir --break-system-packages yt-dlp==2026.11.23 yt-dlp-ejs==0.8.0 pycryptodomex==3.24.2 && yt-dlp --version && rm -rf /var/lib/apt/lists/*
-RUN npm install -g @openai/codex@0.173.0 @anthropic-ai/claude-code@2.1.309 && codex --version && claude --version
+RUN npm install -g @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.309 && codex --version && claude --version
 COPY --from=asr-model /opt/asr /opt/asr
 WORKDIR /app
 COPY --from=build --chown=node:node /runtime ./

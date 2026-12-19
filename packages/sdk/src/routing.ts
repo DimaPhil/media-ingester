@@ -3,11 +3,11 @@ import type { ProviderCheck, SdkOptions } from './ports.js';
 import { planSettingsSchema } from './documents.js';
 import { MediaError } from './errors.js';
 
-function needsLocal({ kind, provider }: ProviderCheck) {
+function needsLocal({ kind, provider, speech }: ProviderCheck) {
   return (
     provider === 'auto' ||
     provider === 'local' ||
-    (kind !== 'transcription' && provider !== 'google-gemini')
+    (kind !== 'transcription' && provider !== 'google-gemini' && speech !== 'codex')
   );
 }
 
@@ -17,6 +17,9 @@ export function checkConfiguration(options: SdkOptions, request: ProviderCheck) 
   if (request.provider !== 'auto') options.provider.assertConfigured?.(request);
   if (needsLocal(request) && request.provider !== 'local')
     options.provider.assertConfigured?.({ kind: 'transcription', provider: 'local' });
+  // Codex listening to the audio needs the Codex login even when Claude Code writes.
+  if (request.kind !== 'transcription' && request.speech === 'codex')
+    options.provider.assertConfigured?.({ kind: 'transcription', provider: 'codex' });
   if (request.kind === 'article' && !options.article)
     throw new MediaError('unsupported_request', 'This service is not set up to write articles');
 }

@@ -612,7 +612,9 @@ function renderResult(record: ProcessedMedia) {
       'Speech',
       speech.provider === 'youtube'
         ? `YouTube · ${speech.trackKind} · ${speech.language} · ${speech.format}`
-        : `${speech.provider} · ${speech.provider === 'codex' ? speech.protocol : speech.model}`,
+        : speech.provider === 'codex'
+          ? ['codex', speech.protocol, speech.model].filter(Boolean).join(' · ')
+          : `${speech.provider} · ${speech.model}`,
     ]);
   if (receipt?.fallbackReason) fields.push(['Caption fallback', receipt.fallbackReason]);
   if (receipt?.visuals)

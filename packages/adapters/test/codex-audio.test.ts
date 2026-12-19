@@ -1,19 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   spawn: vi.fn(),
-  peer: undefined as any,
-  socket: undefined as any,
   release: vi.fn(async () => {}),
-  // A plain function: a spy observes returned promises and would hide an unhandled rejection.
-  plainRelease: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('../src/subscription-runtime.js', async (original) => ({
   ...(await original<typeof import('../src/subscription-runtime.js')>()),
-  acquireCredentialLock: async () => mocks.plainRelease ?? mocks.release,
+  acquireCredentialLock: async () => mocks.release,
   subscriptionEnvironment: () => ({ PATH: '/bin' }),
   runSubscriptionProcess: mocks.run,
 }));
@@ -21,503 +17,306 @@ vi.mock(import('node:child_process'), async (original) => ({
   ...(await original()),
   spawn: mocks.spawn,
 }));
-vi.mock('node:dgram', () => ({
-  createSocket: () => {
-    const socket = new EventEmitter() as any;
-    socket.bind = (_p: number, _a: string, cb: () => void) => cb();
-    socket.address = () => ({ port: 12345 });
-    socket.close = vi.fn();
-    mocks.socket = socket;
-    return socket;
-  },
-}));
-vi.mock('werift', () => ({
-  MediaStreamTrack: class {
-    writeRtp = vi.fn();
-    stop = vi.fn();
-  },
-  RTCPeerConnection: class {
-    localDescription = { sdp: 'offer' };
-    connected: ((state: string) => void) | undefined;
-    receive: ((raw: Buffer) => void) | undefined;
-    connectionStateChange = {
-      subscribe: (fn: (state: string) => void) => {
-        this.connected = fn;
-      },
-    };
-    addTrack() {}
-    // Two transports are gathered; bundling leaves the peer listing only one.
-    gathered = [
-      { connection: { close: vi.fn(async () => {}) } },
-      { connection: { close: vi.fn(async () => {}) } },
-    ];
-    iceTransports: any[] = [];
-    constructor() {
-      mocks.peer = this;
-    }
-    createDataChannel() {
-      return {
-        onMessage: {
-          subscribe: (fn: (raw: Buffer) => void) => {
-            this.receive = fn;
-          },
-        },
-      };
-    }
-    async createOffer() {
-      return { type: 'offer', sdp: 'offer' };
-    }
-    async setLocalDescription() {
-      this.iceTransports = [...this.gathered];
-    }
-    async setRemoteDescription() {
-      this.iceTransports = [this.gathered[0]];
-      this.connected?.('connected');
-    }
-    close = vi.fn(async () => {});
-  },
-}));
 
-import { CodexTranscript, transcribeCodexAudio } from '../src/codex-audio.js';
-const event = (id: string, text: string, start_ms = 0, end_ms = 100) => ({
-  type: 'input_transcript.added',
-  start_ms,
-  end_ms,
-  item: { id, text },
-});
-const artifact = { uri: '/tmp/clip.wav', fileName: 'clip.wav', fingerprint: 'a' };
-const options = { codexHome: '/tmp/dedicated-codex' };
-function fixture(account = 'chatgpt') {
-  mocks.run.mockImplementation(async (_path: string, args: string[]) => ({
-    stdout: args[0] === '--version' ? 'codex-cli 0.173.0' : '{"format":{"duration":"1"}}',
-    stderr: '',
-  }));
-  const children: any[] = [];
-  // Children lead their own process group; group signals reach the fake child with that PID.
-  vi.spyOn(process, 'kill').mockImplementation((pid: number, signal?: string | number) => {
-    const child = children.find((candidate) => candidate.pid === -pid);
-    if (!child) throw new Error('unexpected process signal');
-    child.kill(signal);
-    return true;
-  });
-  mocks.spawn.mockImplementation((_path: string, args: string[], spawnOptions: any) => {
-    const child = new EventEmitter() as any;
-    child.spawnOptions = spawnOptions;
-    child.stdin = new PassThrough();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
-    child.exitCode = null;
-    child.pid = 90_000 + children.length;
-    child.signalCode = null;
-    child.kill = vi.fn((signal: string) => {
-      if (child.signalCode) return true;
-      child.signalCode = signal;
-      child.emit('exit', null, signal);
-      child.emit('close');
-      return true;
-    });
-    children.push(child);
-    if (args[0] === 'app-server')
-      child.stdin.on('data', (raw: Buffer) => {
-        const msg = JSON.parse(raw.toString());
-        if (msg.id === 0) child.stdout.write('{"id":0,"result":{}}\n');
-        if (msg.id === 1)
+import { toChunkOutput, transcribeCodexAudio } from '../src/codex-audio.js';
+
+type Reply = (params: any, server: FakeServer) => unknown;
+interface FakeServer {
+  child: any;
+  sent: { method: string; params: any }[];
+  notify(method: string, params: unknown): void;
+}
+
+const answer = (segments: { start: number; text: string }[], language: string | null = 'ru') =>
+  JSON.stringify({ heard: true, language, segments });
+
+/** A scripted `codex app-server`: replies to requests by method and records what it received. */
+function fakeServer(replies: Record<string, Reply>): FakeServer {
+  const child: any = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.pid = 4242;
+  child.exitCode = null;
+  child.signalCode = null;
+  const server: FakeServer = {
+    child,
+    sent: [],
+    notify: (method, params) => child.stdout.write(JSON.stringify({ method, params }) + '\n'),
+  };
+  let buffered = '';
+  child.stdin.on('data', (data: Buffer) => {
+    buffered += data.toString();
+    let newline: number;
+    while ((newline = buffered.indexOf('\n')) >= 0) {
+      const message = JSON.parse(buffered.slice(0, newline));
+      buffered = buffered.slice(newline + 1);
+      server.sent.push({ method: message.method, params: message.params });
+      if (message.id === undefined || !message.method) continue;
+      const reply = replies[message.method];
+      if (!reply) continue;
+      setImmediate(() => {
+        const result = reply(message.params, server);
+        if (result instanceof Error)
           child.stdout.write(
-            JSON.stringify({ id: 1, result: { account: { type: account } } }) + '\n',
+            JSON.stringify({ id: message.id, error: { message: result.message } }) + '\n',
           );
-        if (msg.id === 2) child.stdout.write('{"id":2,"result":{"thread":{"id":"thread"}}}\n');
-        if (msg.id === 3)
-          child.stdout.write('{"method":"thread/realtime/started","params":{"sdp":"answer"}}\n');
+        else if (result !== undefined)
+          child.stdout.write(JSON.stringify({ id: message.id, result }) + '\n');
       });
-    return child;
+    }
   });
-  return children;
+  mocks.spawn.mockReturnValue(child);
+  return server;
 }
-function expectGroupsStopped(children: any[]) {
-  for (const child of children) {
-    expect(child.spawnOptions.detached).toBe(true);
-    expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGTERM');
-    expect(child.kill.mock.calls[0]).toEqual(['SIGTERM']);
-  }
+
+const astra = {
+  id: 'gpt-6.3-astra',
+  model: 'gpt-6.3-astra',
+  inputModalities: ['text', 'image', 'audio'],
+};
+function happyReplies(turn: Reply): Record<string, Reply> {
+  return {
+    initialize: () => ({}),
+    'account/read': () => ({ account: { type: 'chatgpt' } }),
+    'model/list': () => ({ data: [{ ...astra, id: 'gpt-6.2-astra', inputModalities: [] }, astra] }),
+    'thread/start': () => ({ thread: { id: 'thread-1' } }),
+    'turn/start': (params, server) => {
+      setImmediate(() => turn(params, server));
+      return { turn: { id: 'turn-1' } };
+    },
+  };
 }
-async function started(children: any[], count = 2) {
-  await vi.waitFor(() => expect(children).toHaveLength(count));
-}
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
+const complete = (text: string) => (_params: unknown, server: FakeServer) => {
+  server.notify('item/completed', {
+    threadId: 'thread-1',
+    item: { type: 'agentMessage', text: 'draft' },
+  });
+  server.notify('item/completed', { threadId: 'other', item: { type: 'agentMessage', text: 'x' } });
+  server.notify('item/completed', { threadId: 'thread-1', item: { type: 'agentMessage', text } });
+  server.notify('turn/completed', { threadId: 'thread-1', turn: { status: 'completed' } });
+};
+
+const artifact = {
+  uri: '/tmp/chunk-0.mp3',
+  fileName: 'chunk-0.mp3',
+  fingerprint: 'hash',
+  durationMs: 600_000,
+};
+const options = { codexHome: '/auth/codex', model: 'gpt-6.3-astra', inputLanguage: 'ru' };
+const context = () => ({
+  ownerId: 'owner',
+  jobId: 'job',
+  attempt: 1,
+  signal: new AbortController().signal,
 });
-describe('Codex transcript normalization', () => {
-  it('sorts reordered final items, deduplicates, and ignores deltas', () => {
-    const result = new CodexTranscript(1000);
-    result.add(event('b', ' world', 300, 500));
-    result.add(event('a', 'Hello', 0, 200));
-    expect(result.add(event('a', 'Hello', 0, 200))).toBe(false);
-    result.add({ type: 'turn.delta', text: 'DUPLICATE' });
-    expect(result.result().text).toBe('Hello world');
-    expect(result.result().segments.map((s) => s.startMs)).toEqual([0, 300]);
+
+beforeEach(() => {
+  mocks.run.mockResolvedValue({ stdout: 'lavfi.astats.Overall.Peak_level=-3.1\n', stderr: '' });
+  vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+    const child = mocks.spawn.mock.results.at(-1)?.value;
+    if (pid === -4242 && child) setImmediate(() => child.emit('exit', null, 'SIGTERM'));
+    return true;
+  }) as typeof process.kill);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  mocks.spawn.mockReset();
+  mocks.run.mockReset();
+  mocks.release.mockClear();
+});
+
+describe('Codex audio transcription', () => {
+  it('lets the model listen to the clip and returns chunk-relative segments', async () => {
+    const server = fakeServer(
+      happyReplies(
+        complete(
+          answer([
+            { start: 0.4, text: ' Привет,  всем. ' },
+            { start: 12, text: 'My name is Maria.' },
+            { start: 11, text: 'Out of order.' },
+            { start: 30, text: '   ' },
+          ]),
+        ),
+      ),
+    );
+    const output = await transcribeCodexAudio(artifact, context(), options);
+    expect(output).toEqual({
+      text: 'Привет, всем. My name is Maria. Out of order.',
+      segments: [
+        { startMs: 400, endMs: 12_000, text: 'Привет, всем.' },
+        { startMs: 12_000, endMs: 12_000, text: 'My name is Maria.' },
+        { startMs: 12_000, endMs: 600_000, text: 'Out of order.' },
+      ],
+      timeRanges: [],
+      detectedLanguage: 'ru',
+      provenance: {
+        transcription: { provider: 'codex', protocol: 'audio-input', model: 'gpt-6.3-astra' },
+      },
+    });
+    const [executable, args, spawnOptions] = mocks.spawn.mock.calls[0]!;
+    expect(executable).toBe('codex');
+    expect(args).toEqual(expect.arrayContaining(['app-server', 'features.shell_tool=false']));
+    expect(spawnOptions).toMatchObject({ detached: true, env: { PATH: '/bin' } });
+    const thread = server.sent.find((message) => message.method === 'thread/start')!;
+    expect(thread.params).toMatchObject({
+      ephemeral: true,
+      sandbox: 'read-only',
+      approvalPolicy: 'never',
+      model: 'gpt-6.3-astra',
+    });
+    const turn = server.sent.find((message) => message.method === 'turn/start')!;
+    expect(turn.params).toMatchObject({
+      threadId: 'thread-1',
+      model: 'gpt-6.3-astra',
+      outputSchema: { required: ['heard', 'language', 'segments'] },
+    });
+    expect(turn.params.input[0].text).toContain('600 seconds');
+    expect(turn.params.input[0].text).toContain('expected to use ru');
+    expect(turn.params.input[1]).toEqual({ type: 'localAudio', path: '/tmp/chunk-0.mp3' });
+    expect(server.sent.map((message) => message.method)).toContain('initialized');
+    expect(mocks.release).toHaveBeenCalled();
+    expect(process.kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
   });
-  it('rejects empty, conflicting and malformed transcripts', () => {
-    const result = new CodexTranscript(1000);
-    expect(() => result.result()).toThrow('empty');
-    expect(() => result.result(true)).toThrow('empty');
-    // Without a detected speech turn, the clip simply has no speech.
-    expect(result.result(false)).toEqual({
+
+  it('refuses tool requests from the server', async () => {
+    const server = fakeServer(
+      happyReplies((params, fake) => {
+        fake.child.stdout.write(
+          JSON.stringify({ id: 99, method: 'item/commandExecution/requestApproval', params: {} }) +
+            '\n',
+        );
+        complete(answer([]))(params, fake);
+      }),
+    );
+    await expect(transcribeCodexAudio(artifact, context(), options)).resolves.toMatchObject({
+      text: '',
+      segments: [],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      server.sent.some((message) => message.method === undefined),
+      'the refusal is a response without a method',
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'a model without audio input',
+      { 'model/list': () => ({ data: [{ ...astra, inputModalities: ['text', 'image'] }] }) },
+      { code: 'subscription_model_unavailable', retryable: false },
+      'does not accept audio',
+    ],
+    [
+      'a model missing from the catalog',
+      { 'model/list': () => ({ data: [] }) },
+      { code: 'subscription_model_unavailable', retryable: false },
+      'not available',
+    ],
+    [
+      'an API-key login',
+      { 'account/read': () => ({ account: { type: 'apiKey' } }) },
+      { code: 'subscription_auth_required', retryable: false },
+      'ChatGPT',
+    ],
+    [
+      'a refused thread',
+      { 'thread/start': () => new Error('usage limit reached') },
+      { code: 'subscription_rate_limited', retryable: true },
+      'usage limit',
+    ],
+  ])('fails before the turn on %s', async (_name, overrides, expected, message) => {
+    const server = fakeServer({ ...happyReplies(complete(answer([]))), ...overrides });
+    const error = await transcribeCodexAudio(artifact, context(), options).catch((e) => e);
+    expect(error).toMatchObject(expected);
+    expect(error.message).toContain(message);
+    expect(server.sent.some((m) => m.method === 'turn/start')).toBe(false);
+  });
+
+  it.each([
+    ['The audio input is too long.', 'provider_input_too_large', false],
+    ['You have hit your usage limit', 'subscription_rate_limited', true],
+    ['something else', 'subscription_failed', true],
+  ])('classifies a failed turn: %s', async (message, code, retryable) => {
+    fakeServer(
+      happyReplies((_params, server) => {
+        server.notify('error', { threadId: 'thread-1', willRetry: true, error: { message: 'x' } });
+        server.notify('error', { threadId: 'thread-1', willRetry: false, error: { message } });
+        server.notify('turn/completed', { threadId: 'thread-1', turn: { status: 'failed' } });
+      }),
+    );
+    await expect(transcribeCodexAudio(artifact, context(), options)).rejects.toMatchObject({
+      code,
+      retryable,
+    });
+  });
+
+  it('fails retryably when the server exits mid-turn', async () => {
+    fakeServer(
+      happyReplies((_params, server) => {
+        server.child.exitCode = 1;
+        server.child.emit('exit', 1, null);
+      }),
+    );
+    await expect(transcribeCodexAudio(artifact, context(), options)).rejects.toMatchObject({
+      code: 'subscription_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('stops the server when the job is cancelled', async () => {
+    const controller = new AbortController();
+    fakeServer(happyReplies(() => controller.abort()));
+    await expect(
+      transcribeCodexAudio(artifact, { ...context(), signal: controller.signal }, options),
+    ).rejects.toMatchObject({ code: 'subscription_aborted' });
+    expect(process.kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
+    expect(mocks.release).toHaveBeenCalled();
+  });
+
+  it('rejects a clip Codex would refuse before starting it', async () => {
+    await expect(
+      transcribeCodexAudio({ ...artifact, durationMs: 16 * 60_000 }, context(), options),
+    ).rejects.toMatchObject({ code: 'invalid_media', retryable: false });
+    await expect(
+      transcribeCodexAudio({ ...artifact, uri: 'relative.mp3' }, context(), options),
+    ).rejects.toMatchObject({ code: 'subscription_configuration' });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('skips digitally silent clips without starting Codex', async () => {
+    mocks.run.mockResolvedValue({ stdout: 'lavfi.astats.Overall.Peak_level=-inf\n', stderr: '' });
+    await expect(transcribeCodexAudio(artifact, context(), options)).resolves.toEqual({
       text: '',
       segments: [],
       timeRanges: [],
       detectedLanguage: null,
     });
-    result.add(event('a', 'Hi'));
-    expect(() => result.add(event('a', 'Bye'))).toThrow('conflicting');
-    expect(() => result.add(event('c', 'x', -1, 100))).toThrow('timestamps');
-    expect(() => result.add({ type: 'input_transcript.added' })).toThrow('timestamps');
-  });
-  it('preserves words beyond the clip while bounding intersecting timestamps', () => {
-    const result = new CodexTranscript(2635);
-    result.add(event('a', 'The bicycle', 0, 2800));
-    result.add(event('b', ' is outside.', 2800, 3000));
-    expect(result.result()).toMatchObject({
-      text: 'The bicycle is outside.',
-      segments: [{ startMs: 0, endMs: 2635, text: 'The bicycle' }],
-    });
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 });
-describe('Codex realtime lifecycle', () => {
-  it('checks native account and fails closed before starting encoder', async () => {
-    const children = fixture('apiKey');
-    await expect(
-      transcribeCodexAudio(artifact, { signal: new AbortController().signal } as any, options),
-    ).rejects.toThrow('subscription login');
-    expect(children).toHaveLength(1);
-    expect(children[0].kill).toHaveBeenCalled();
-    expect(mocks.peer.close).toHaveBeenCalled();
-    expect(mocks.socket.close).toHaveBeenCalled();
-  });
-  it('aborts stream and kills encoder, server and peer', async () => {
-    const children = fixture();
-    const controller = new AbortController();
-    const pending = transcribeCodexAudio(artifact, { signal: controller.signal } as any, options);
-    const assertion = expect(pending).rejects.toThrow('aborted');
-    await started(children);
-    controller.abort();
-    await assertion;
-    expectGroupsStopped(children);
-    expect(mocks.peer.close).toHaveBeenCalled();
-    expect(mocks.socket.close).toHaveBeenCalled();
-  });
-  it('rejects encoder failure even after receiving a partial transcript', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const assertion = expect(pending).rejects.toThrow('encoder failed');
-    await started(children);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'partial'))));
-    children[1].emit('exit', 1);
-    await assertion;
-  });
-  it('rejects realtime failure and oversized output without returning partial text', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const assertion = expect(pending).rejects.toThrow('terminated');
-    await started(children);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'partial'))));
-    children[0].stdout.write('{"method":"thread/realtime/error","params":{}}\n');
-    await assertion;
-    const next = fixture();
-    const overflow = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const rejected = expect(overflow).rejects.toThrow('output limit');
-    await started(next);
-    next[0].stdout.write(Buffer.alloc(4 * 1024 * 1024));
-    await rejected;
-  });
-  it('returns settled final input transcript after successful audio flush', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    await started(children);
-    vi.useFakeTimers();
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Hello'))));
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(5100);
-    vi.useRealTimers();
-    expect(await pending).toMatchObject({
-      text: 'Hello',
-      provenance: { transcription: { provider: 'codex', protocol: 'realtime-v3', model: null } },
-    });
-    expectGroupsStopped(children);
-    for (const transport of mocks.peer.gathered)
-      expect(transport.connection.close).toHaveBeenCalled();
-  });
-  it('keeps a finished transcript when shutdown stalls and kills groups ignoring SIGTERM', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    await started(children);
-    const server = children[0];
-    server.kill.mockImplementation((signal: string) => {
-      if (signal !== 'SIGKILL' || server.signalCode) return true;
-      server.signalCode = signal;
-      server.emit('exit', null, signal);
-      return true;
-    });
-    mocks.peer.close.mockImplementation(() => new Promise(() => {}));
-    const dtls = { stop: vi.fn(async () => {}) };
-    mocks.peer.dtlsTransports = [dtls];
-    mocks.peer.iceTransports[0].stop = vi.fn(async () => {});
-    vi.useFakeTimers();
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Hello'))));
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(5100 + 5000);
-    expect(await pending).toMatchObject({ text: 'Hello' });
-    expect(server.kill.mock.calls.map((call: string[]) => call[0])).toEqual([
-      'SIGTERM',
-      'SIGKILL',
-      'SIGKILL',
-    ]);
-    expect(dtls.stop).toHaveBeenCalled();
-    expect(mocks.peer.iceTransports[0].stop).toHaveBeenCalled();
-    for (const transport of mocks.peer.gathered)
-      expect(transport.connection.close).toHaveBeenCalled();
-  });
-  it('releases the credential lock once connected and returns no text for speechless audio', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    await started(children);
-    // The session is live and the encoder still streams; other chunks may start their sessions.
-    expect(mocks.release).toHaveBeenCalled();
-    vi.useFakeTimers();
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(5100);
-    vi.useRealTimers();
-    expect(await pending).toMatchObject({ text: '', segments: [] });
 
-    const heard = fixture();
-    const missing = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
+describe('Codex audio answers', () => {
+  it.each([
+    ['not JSON', 'subscription_invalid_output', true],
+    [JSON.stringify({ heard: true, segments: [] }), 'subscription_invalid_output', true],
+    [
+      JSON.stringify({ heard: false, language: null, segments: [] }),
+      'subscription_model_unavailable',
+      false,
+    ],
+    [answer([{ start: 70, text: 'late' }]), 'subscription_invalid_output', true],
+    [answer([{ start: -1, text: 'early' }]), 'subscription_invalid_output', true],
+  ])('rejects %s', (text, code, retryable) => {
+    expect(() => toChunkOutput(text, 60_000, 'm')).toThrow(
+      expect.objectContaining({ code, retryable }),
     );
-    // A turn without final text keeps the session waiting, then fails retryable.
-    const rejected = expect(missing).rejects.toMatchObject({
-      code: 'subscription_timeout',
-      retryable: true,
-      details: { speechTurns: 1, finalizedTurns: 0 },
-    });
-    await started(heard);
-    vi.useFakeTimers();
-    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} })));
-    heard[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(5100 + 59_000);
-    expect(mocks.peer.close).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1100);
-    vi.useRealTimers();
-    await rejected;
   });
-  it('waits for the final text of every opened speech turn before resolving', async () => {
-    const children = fixture();
-    let settled = false;
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    ).finally(() => {
-      settled = true;
-    });
-    await started(children);
-    vi.useFakeTimers();
-    const turn = Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} }));
-    mocks.peer.receive(turn);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'First.', 0, 400))));
-    mocks.peer.receive(turn);
-    children[1].emit('exit', 0);
-    // The quiet window has long passed, but the second turn has no final text yet.
-    await vi.advanceTimersByTimeAsync(8000);
-    expect(settled).toBe(false);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('b', ' Second.', 500, 900))));
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1100);
-    vi.useRealTimers();
-    expect(await pending).toMatchObject({ text: 'First. Second.' });
-  });
-  it('keeps finalized text when an extra turn never produces input text', async () => {
-    const children = fixture();
-    let settled = false;
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    ).finally(() => {
-      settled = true;
-    });
-    await started(children);
-    vi.useFakeTimers();
-    const turn = Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} }));
-    mocks.peer.receive(turn);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Only words.', 0, 400))));
-    // An assistant turn or a false start: no input transcript ever follows it.
-    mocks.peer.receive(turn);
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(19_000);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1200);
-    vi.useRealTimers();
-    expect(await pending).toMatchObject({ text: 'Only words.' });
-  });
-  it('does not complete while the peer is disconnected', async () => {
-    const children = fixture();
-    let settled = false;
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    ).finally(() => {
-      settled = true;
-    });
-    await started(children);
-    vi.useFakeTimers();
-    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'turn.created', turn: {} })));
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Before.', 0, 400))));
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(1000);
-    mocks.peer.connected('disconnected');
-    // The quiet window passes inside the disconnect grace; silence here is not quiet.
-    await vi.advanceTimersByTimeAsync(4500);
-    expect(settled).toBe(false);
-    mocks.peer.connected('connected');
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('b', ' After.', 500, 900))));
-    await vi.advanceTimersByTimeAsync(4000);
-    vi.useRealTimers();
-    expect(await pending).toMatchObject({ text: 'Before. After.' });
-  });
-  it('lets a disconnected peer recover briefly, then fails retryable', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    await started(children);
-    vi.useFakeTimers();
-    mocks.peer.connected('disconnected');
-    await vi.advanceTimersByTimeAsync(4000);
-    mocks.peer.connected('connected');
-    await vi.advanceTimersByTimeAsync(2000);
-    mocks.peer.receive(Buffer.from(JSON.stringify(event('a', 'Hello'))));
-    mocks.peer.connected('disconnected');
-    const rejected = expect(pending).rejects.toMatchObject({
-      code: 'subscription_unavailable',
-      retryable: true,
-    });
-    await vi.advanceTimersByTimeAsync(5100);
-    vi.useRealTimers();
-    await rejected;
-    expect(children).toHaveLength(2);
-  });
-  it('reports the operation deadline as a timeout, not a cancellation', async () => {
-    const children = fixture();
-    // The caller's deadline arrives as a timeout reason on the context signal.
-    const timed = transcribeCodexAudio(
-      artifact,
-      { signal: AbortSignal.timeout(300) } as any,
-      options,
-    );
-    const assertion = expect(timed).rejects.toMatchObject({
-      code: 'subscription_timeout',
-      retryable: true,
-      message: 'Codex audio exceeded its deadline',
-    });
-    await started(children);
-    await assertion;
-  });
-  it('turns protocol failures into specific service errors', async () => {
-    const children = fixture();
-    const pending = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const assertion = expect(pending).rejects.toMatchObject({
-      code: 'subscription_invalid_output',
-      retryable: true,
-      message: 'Codex sent an unreadable event',
-    });
-    await started(children);
-    mocks.peer.receive(Buffer.from('{not json'));
-    await assertion;
-    const next = fixture();
-    const errored = transcribeCodexAudio(
-      artifact,
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const failed = expect(errored).rejects.toMatchObject({
-      code: 'subscription_unavailable',
-      retryable: true,
-    });
-    await started(next);
-    mocks.peer.receive(Buffer.from(JSON.stringify({ type: 'error' })));
-    await failed;
-  });
-  it('rejects incompatible versions and oversized clips before network setup', async () => {
-    fixture();
-    mocks.run
-      .mockResolvedValueOnce({ stdout: '{"format":{"duration":"1"}}', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'lavfi.astats.Overall.Peak_level=-90.3', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'codex-cli 9.0.0', stderr: '' });
-    await expect(
-      transcribeCodexAudio(artifact, { signal: new AbortController().signal } as any, options),
-    ).rejects.toThrow('0.173.0');
-    expect(mocks.spawn).not.toHaveBeenCalled();
-    mocks.run.mockResolvedValueOnce({ stdout: '{"format":{"duration":"61"}}', stderr: '' });
-    await expect(
-      transcribeCodexAudio(artifact, { signal: new AbortController().signal } as any, options),
-    ).rejects.toThrow('60000');
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
-  it('uses the canonical clip duration and survives a failing early lock release', async () => {
-    const children = fixture();
-    // Each call rejects anew, so a release without a handler would be an unhandled rejection.
-    let releases = 0;
-    mocks.plainRelease = () => (releases++, Promise.reject(new Error('lock volume')));
-    const pending = transcribeCodexAudio(
-      { ...artifact, durationMs: 60_000 },
-      { signal: new AbortController().signal } as any,
-      options,
-    );
-    const rejected = expect(pending).rejects.toThrow('lock volume');
-    await started(children);
-    vi.useFakeTimers();
-    children[1].emit('exit', 0);
-    await vi.advanceTimersByTimeAsync(5100);
-    vi.useRealTimers();
-    await rejected;
-    mocks.plainRelease = undefined;
-    expect(releases).toBe(2);
-    // A clip at exactly 60 s is not re-probed, so encoder padding cannot push it over the limit.
-    expect(mocks.run.mock.calls.map(([binary]) => binary)).not.toContain('ffprobe');
+
+  it('clamps a slightly late start and drops an unusable language', () => {
+    const output = toChunkOutput(answer([{ start: 62, text: 'tail' }], 'Russian'), 60_000, 'm');
+    expect(output.segments).toEqual([{ startMs: 60_000, endMs: 60_000, text: 'tail' }]);
+    expect(output.detectedLanguage).toBeNull();
+    expect(toChunkOutput(answer([], 'pt-BR'), 1000, 'm').detectedLanguage).toBe('pt-BR');
   });
 });

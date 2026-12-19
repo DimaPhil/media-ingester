@@ -17,6 +17,7 @@ import type {
   HistoryPage,
   JobError,
   JobEvent,
+  Speech,
 } from '@media-ingest/contracts';
 import type { PlanSettings, Preparation, EvidenceManifest, CaptionReason } from './documents.js';
 
@@ -465,7 +466,10 @@ export type JobLifecycleEvent =
       durationMs: number;
     };
 
-export type ProviderCheck = Pick<MediaRequest, 'provider' | 'kind'> & { targetLanguage?: string };
+export type ProviderCheck = Pick<MediaRequest, 'provider' | 'kind'> & {
+  targetLanguage?: string;
+  speech?: Speech;
+};
 export interface DefaultsStore {
   read(): Promise<ProcessingDefaults>;
   save(defaults: ProcessingDefaults): Promise<void>;

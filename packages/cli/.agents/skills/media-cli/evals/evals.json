@@ -28,7 +28,7 @@
     {
       "id": 5,
       "prompt": "Use my Codex subscription to transcribe ./meeting.wav. What transcription model did it use?",
-      "expected_output": "Submit provider codex, poll completion, and report result provenance. Explain codex-realtime-v3 is the route, with unknown backend model, rather than attributing ASR to the reasoning model.",
+      "expected_output": "Submit provider codex, poll completion, and report result provenance. Report the listening model from provenance.transcription.model (protocol audio-input) rather than attributing ASR to the reasoning model.",
       "files": []
     },
     {

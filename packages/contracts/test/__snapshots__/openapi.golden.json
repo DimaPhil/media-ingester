@@ -110,9 +110,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "billing": {
@@ -468,9 +469,10 @@
                             "type": "string",
                             "enum": [
                               "auto",
-                              "local"
+                              "local",
+                              "codex"
                             ],
-                            "description": "Original YouTube captions then local speech, or local only"
+                            "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                           }
                         },
                         "required": [
@@ -526,9 +528,10 @@
                             "type": "string",
                             "enum": [
                               "auto",
-                              "local"
+                              "local",
+                              "codex"
                             ],
-                            "description": "Original YouTube captions then local speech, or local only"
+                            "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                           },
                           "inputLanguage": {
                             "type": "string",
@@ -914,9 +917,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "required": [
@@ -973,9 +977,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             },
                             "inputLanguage": {
                               "type": "string",
@@ -1141,10 +1146,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -1320,10 +1336,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -1597,10 +1624,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -1776,10 +1814,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -2522,10 +2571,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -2701,10 +2761,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -3452,9 +3523,10 @@
                                     "type": "string",
                                     "enum": [
                                       "auto",
-                                      "local"
+                                      "local",
+                                      "codex"
                                     ],
-                                    "description": "Original YouTube captions then local speech, or local only"
+                                    "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                                   }
                                 },
                                 "required": [
@@ -3511,9 +3583,10 @@
                                     "type": "string",
                                     "enum": [
                                       "auto",
-                                      "local"
+                                      "local",
+                                      "codex"
                                     ],
-                                    "description": "Original YouTube captions then local speech, or local only"
+                                    "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                                   },
                                   "inputLanguage": {
                                     "type": "string",
@@ -3679,10 +3752,21 @@
                                                           },
                                                           "protocol": {
                                                             "type": "string",
-                                                            "const": "realtime-v3"
+                                                            "enum": [
+                                                              "realtime-v3",
+                                                              "audio-input"
+                                                            ]
                                                           },
                                                           "model": {
-                                                            "type": "null"
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
                                                           }
                                                         },
                                                         "required": [
@@ -3858,10 +3942,21 @@
                                                           },
                                                           "protocol": {
                                                             "type": "string",
-                                                            "const": "realtime-v3"
+                                                            "enum": [
+                                                              "realtime-v3",
+                                                              "audio-input"
+                                                            ]
                                                           },
                                                           "model": {
-                                                            "type": "null"
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
                                                           }
                                                         },
                                                         "required": [
@@ -4135,10 +4230,21 @@
                                                           },
                                                           "protocol": {
                                                             "type": "string",
-                                                            "const": "realtime-v3"
+                                                            "enum": [
+                                                              "realtime-v3",
+                                                              "audio-input"
+                                                            ]
                                                           },
                                                           "model": {
-                                                            "type": "null"
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
                                                           }
                                                         },
                                                         "required": [
@@ -4314,10 +4420,21 @@
                                                           },
                                                           "protocol": {
                                                             "type": "string",
-                                                            "const": "realtime-v3"
+                                                            "enum": [
+                                                              "realtime-v3",
+                                                              "audio-input"
+                                                            ]
                                                           },
                                                           "model": {
-                                                            "type": "null"
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
                                                           }
                                                         },
                                                         "required": [
@@ -5060,10 +5177,21 @@
                                                       },
                                                       "protocol": {
                                                         "type": "string",
-                                                        "const": "realtime-v3"
+                                                        "enum": [
+                                                          "realtime-v3",
+                                                          "audio-input"
+                                                        ]
                                                       },
                                                       "model": {
-                                                        "type": "null"
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          {
+                                                            "type": "null"
+                                                          }
+                                                        ]
                                                       }
                                                     },
                                                     "required": [
@@ -5239,10 +5367,21 @@
                                                       },
                                                       "protocol": {
                                                         "type": "string",
-                                                        "const": "realtime-v3"
+                                                        "enum": [
+                                                          "realtime-v3",
+                                                          "audio-input"
+                                                        ]
                                                       },
                                                       "model": {
-                                                        "type": "null"
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "minLength": 1
+                                                          },
+                                                          {
+                                                            "type": "null"
+                                                          }
+                                                        ]
                                                       }
                                                     },
                                                     "required": [
@@ -5979,9 +6118,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "required": [
@@ -6038,9 +6178,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             },
                             "inputLanguage": {
                               "type": "string",
@@ -6206,10 +6347,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -6385,10 +6537,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -6662,10 +6825,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -6841,10 +7015,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -7587,10 +7772,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -7766,10 +7962,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -8499,9 +8706,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "required": [
@@ -8558,9 +8766,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             },
                             "inputLanguage": {
                               "type": "string",
@@ -8726,10 +8935,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -8905,10 +9125,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -9182,10 +9413,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -9361,10 +9603,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -10107,10 +10360,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -10286,10 +10550,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -11019,9 +11294,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "required": [
@@ -11078,9 +11354,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             },
                             "inputLanguage": {
                               "type": "string",
@@ -11246,10 +11523,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -11425,10 +11713,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -11702,10 +12001,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -11881,10 +12191,21 @@
                                                     },
                                                     "protocol": {
                                                       "type": "string",
-                                                      "const": "realtime-v3"
+                                                      "enum": [
+                                                        "realtime-v3",
+                                                        "audio-input"
+                                                      ]
                                                     },
                                                     "model": {
-                                                      "type": "null"
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -12627,10 +12948,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -12806,10 +13138,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -13650,9 +13993,10 @@
                                     "type": "string",
                                     "enum": [
                                       "auto",
-                                      "local"
+                                      "local",
+                                      "codex"
                                     ],
-                                    "description": "Original YouTube captions then local speech, or local only"
+                                    "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                                   }
                                 },
                                 "required": [
@@ -13709,9 +14053,10 @@
                                     "type": "string",
                                     "enum": [
                                       "auto",
-                                      "local"
+                                      "local",
+                                      "codex"
                                     ],
-                                    "description": "Original YouTube captions then local speech, or local only"
+                                    "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                                   },
                                   "inputLanguage": {
                                     "type": "string",
@@ -13880,10 +14225,21 @@
                                           },
                                           "protocol": {
                                             "type": "string",
-                                            "const": "realtime-v3"
+                                            "enum": [
+                                              "realtime-v3",
+                                              "audio-input"
+                                            ]
                                           },
                                           "model": {
-                                            "type": "null"
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
                                           }
                                         },
                                         "required": [
@@ -14059,10 +14415,21 @@
                                           },
                                           "protocol": {
                                             "type": "string",
-                                            "const": "realtime-v3"
+                                            "enum": [
+                                              "realtime-v3",
+                                              "audio-input"
+                                            ]
                                           },
                                           "model": {
-                                            "type": "null"
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
                                           }
                                         },
                                         "required": [
@@ -14613,9 +14980,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             }
                           },
                           "required": [
@@ -14672,9 +15040,10 @@
                               "type": "string",
                               "enum": [
                                 "auto",
-                                "local"
+                                "local",
+                                "codex"
                               ],
-                              "description": "Original YouTube captions then local speech, or local only"
+                              "description": "Original YouTube captions then local speech, local only, or Codex listening to the audio (slower, uses the Codex subscription)"
                             },
                             "inputLanguage": {
                               "type": "string",
@@ -14931,10 +15300,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -15110,10 +15490,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -15387,10 +15778,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -15566,10 +15968,21 @@
                                                 },
                                                 "protocol": {
                                                   "type": "string",
-                                                  "const": "realtime-v3"
+                                                  "enum": [
+                                                    "realtime-v3",
+                                                    "audio-input"
+                                                  ]
                                                 },
                                                 "model": {
-                                                  "type": "null"
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
@@ -16312,10 +16725,21 @@
                                             },
                                             "protocol": {
                                               "type": "string",
-                                              "const": "realtime-v3"
+                                              "enum": [
+                                                "realtime-v3",
+                                                "audio-input"
+                                              ]
                                             },
                                             "model": {
-                                              "type": "null"
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [
@@ -16491,10 +16915,21 @@
                                             },
                                             "protocol": {
                                               "type": "string",
-                                              "const": "realtime-v3"
+                                              "enum": [
+                                                "realtime-v3",
+                                                "audio-input"
+                                              ]
                                             },
                                             "model": {
-                                              "type": "null"
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [

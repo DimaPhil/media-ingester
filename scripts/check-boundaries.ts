@@ -451,13 +451,11 @@ for (const path of tracked.filter((p) => p.endsWith('.md'))) {
 // The image pins the native CLIs; the experimental audio path and operator docs name the same versions.
 const dockerfile = await readFile(resolve(root, 'Dockerfile'), 'utf8');
 const codexPin = /@openai\/codex@(\d+\.\d+\.\d+)/.exec(dockerfile)?.[1];
-if (
-  !codexPin ||
-  !(await readFile(resolve(root, 'packages/adapters/src/codex-audio.ts'), 'utf8')).includes(
-    `'codex-cli ${codexPin}'`,
-  )
-)
-  failures.push('Dockerfile @openai/codex pin and codex-audio.ts version check differ');
+// The audio engine checks the model's input modalities, not the CLI version (ADR 0025), so the
+// pin must only be exact and match what operators read.
+for (const doc of ['README.md', 'docs/ubuntu-deployment.md'])
+  if (!codexPin || !(await readFile(resolve(root, doc), 'utf8')).includes(`pins Codex ${codexPin}`))
+    failures.push(`Dockerfile @openai/codex pin and ${doc} differ`);
 if (!dockerfile.includes(rootPackage.packageManager))
   failures.push(`Dockerfile must install ${rootPackage.packageManager} like package.json`);
 if (!/yt-dlp==\d+\.\d+\.\d+/.test(dockerfile))

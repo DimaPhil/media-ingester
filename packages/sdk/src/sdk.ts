@@ -10,6 +10,7 @@ import {
   submissionSchema,
   type Submission,
   type ListHistory,
+  type Speech,
 } from '@media-ingest/contracts';
 import { MediaError } from './errors.js';
 import { digest } from './cache.js';
@@ -51,6 +52,13 @@ export class MediaSdk {
 
   async methods() {
     const defaults = await this.readDefaults();
+    let codexSpeech = true;
+    try {
+      checkConfiguration(this.options, { kind: 'transcription', provider: 'codex' });
+    } catch (error) {
+      if (!(error instanceof MediaError) || error.code !== 'provider_not_configured') throw error;
+      codexSpeech = false;
+    }
     const methods = processingDefaultsSchema.keyof().options.flatMap((kind) =>
       processingDefaultsSchema.shape[kind].options.map((provider) => {
         let configured = kind !== 'article' || !!this.options.article;
@@ -70,7 +78,11 @@ export class MediaSdk {
         const subscription = kind !== 'transcription' && billing === 'subscription';
         const modes: ('overview' | 'detailed')[] =
           subscription && kind === 'understanding' ? ['overview', 'detailed'] : [];
-        const speech: ('auto' | 'local')[] = subscription ? ['auto', 'local'] : [];
+        const speech: Speech[] = !subscription
+          ? []
+          : codexSpeech
+            ? ['auto', 'local', 'codex']
+            : ['auto', 'local'];
         return { kind, provider, billing, configured, modes, speech } as const;
       }),
     );
