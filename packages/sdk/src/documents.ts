@@ -94,7 +94,7 @@ export const finalizationSchema = z.strictObject({
   translation: z.strictObject({ sourceHash: name, pieces: z.array(z.string()) }).optional(),
   article: z
     .strictObject({
-      article: articleSchema.strict().extend({ sections: z.array(section).min(3).max(16) }),
+      article: articleSchema.strict().extend({ sections: z.array(section).min(1).max(16) }),
       sourceLanguage: z.string().nullable(),
     })
     .optional(),

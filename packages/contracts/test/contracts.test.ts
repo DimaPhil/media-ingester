@@ -316,7 +316,7 @@ describe('wire contract', () => {
     for (const invalid of [
       { ...article, title: 'x'.repeat(121) },
       { ...article, takeaways: article.takeaways.slice(0, 1) },
-      { ...article, sections: article.sections.slice(0, 2) },
+      { ...article, sections: [] },
       { ...article, sections: Array(17).fill(section) },
       {
         ...article,

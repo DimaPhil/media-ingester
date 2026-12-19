@@ -286,7 +286,7 @@ export const articleSchema = z.strictObject({
         figure: articleFigureSchema.optional(),
       }),
     )
-    .min(3)
+    .min(1)
     .max(16),
   /** "Worth watching if ..." */
   audience: z.string().min(1),

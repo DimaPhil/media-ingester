@@ -231,8 +231,8 @@ export function articleDraft(
     }));
   if (takeaways.length < 2)
     throw unusable(provider, 'fewer than two takeaways', { takeaways: takeaways.length });
-  if (value.sections.length < 3 || value.sections.length > 16)
-    throw unusable(provider, 'the article needs three to sixteen sections', {
+  if (value.sections.length < 1 || value.sections.length > 16)
+    throw unusable(provider, 'the article needs one to sixteen sections', {
       sections: value.sections.length,
     });
   const sectionStarts = value.sections.map((section, index) =>

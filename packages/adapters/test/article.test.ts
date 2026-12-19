@@ -384,6 +384,14 @@ describe('article writer', () => {
     expect(draft.article.title.length).toBeLessThanOrEqual(120);
     expect(draft.article.title.endsWith('…')).toBe(true);
   });
+  it('accepts a one-section article for a short clip', () => {
+    const draft = articleDraft(
+      written({ sections: written().sections.slice(0, 1) }),
+      context,
+      'claude-code',
+    );
+    expect(draft.article.sections).toHaveLength(1);
+  });
   it.each([
     ['fields do not match', { title: 7 }, { schemaPath: 'title' }],
     [
@@ -391,9 +399,9 @@ describe('article writer', () => {
       { takeaways: [written().takeaways[0], { label: '', text: 'x', atMs: 1 }] },
       {},
     ],
-    ['three to sixteen sections', { sections: written().sections.slice(0, 2) }, { sections: 2 }],
+    ['one to sixteen sections', { sections: [] }, { sections: 0 }],
     [
-      'three to sixteen sections',
+      'one to sixteen sections',
       { sections: Array(17).fill(written().sections[1]) },
       { sections: 17 },
     ],

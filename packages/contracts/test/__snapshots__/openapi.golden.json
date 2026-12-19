@@ -2377,7 +2377,7 @@
                                       }
                                     },
                                     "sections": {
-                                      "minItems": 3,
+                                      "minItems": 1,
                                       "maxItems": 16,
                                       "type": "array",
                                       "items": {
@@ -4983,7 +4983,7 @@
                                             }
                                           },
                                           "sections": {
-                                            "minItems": 3,
+                                            "minItems": 1,
                                             "maxItems": 16,
                                             "type": "array",
                                             "items": {
@@ -7578,7 +7578,7 @@
                                       }
                                     },
                                     "sections": {
-                                      "minItems": 3,
+                                      "minItems": 1,
                                       "maxItems": 16,
                                       "type": "array",
                                       "items": {
@@ -10166,7 +10166,7 @@
                                       }
                                     },
                                     "sections": {
-                                      "minItems": 3,
+                                      "minItems": 1,
                                       "maxItems": 16,
                                       "type": "array",
                                       "items": {
@@ -12754,7 +12754,7 @@
                                       }
                                     },
                                     "sections": {
-                                      "minItems": 3,
+                                      "minItems": 1,
                                       "maxItems": 16,
                                       "type": "array",
                                       "items": {
@@ -16531,7 +16531,7 @@
                                   }
                                 },
                                 "sections": {
-                                  "minItems": 3,
+                                  "minItems": 1,
                                   "maxItems": 16,
                                   "type": "array",
                                   "items": {
