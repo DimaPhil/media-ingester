@@ -463,6 +463,65 @@ describe('article writer', () => {
     ).toBe('See a chart and this.');
     expect(writerSchema.safeParse(written()).success).toBe(true);
   });
+  it('strips backticks from plain-text title, headings, takeaway labels and alt, and drops far out-of-span figures', () => {
+    const longContext: WriterContext = {
+      ...context,
+      durationMs: 300_000,
+      candidates: [
+        { id: 'f01', atMs: 5_000, bytes: new Uint8Array([1]) },
+        { id: 'f02', atMs: 240_000, bytes: new Uint8Array([2]) },
+      ],
+    };
+    const draft = articleDraft(
+      written({
+        title: 'Using `Pi` with `vLLM`',
+        takeaways: [
+          { label: '`BTC` plan', text: 'Watch `$80k` closely.', atMs: 1_000 },
+          { label: '`ETH` risk', text: 'Keep `0.0253` intact.', atMs: 100_000 },
+        ],
+        sections: [
+          {
+            heading: 'Check `BTC` first',
+            atMs: 1_000,
+            paragraphs: ['`BTC` held `$80k`.'],
+            figure: {
+              frameId: 'f01',
+              caption: 'Shows `BTC` level.',
+              alt: 'Chart of `BTC` bars',
+              crop: null,
+            },
+          },
+          {
+            heading: 'Early section borrowing late frame',
+            atMs: 30_000,
+            paragraphs: ['This section ends at 60s.'],
+            figure: {
+              frameId: 'f02',
+              caption: 'From 4 minutes in.',
+              alt: 'Late slide',
+              crop: null,
+            },
+          },
+          {
+            heading: 'Later section',
+            atMs: 60_000,
+            paragraphs: ['Continues the talk.'],
+            figure: null,
+          },
+        ],
+      }),
+      longContext,
+      'claude-code',
+    );
+    expect(draft.article.title).toBe('Using Pi with vLLM');
+    expect(draft.article.takeaways[0]!.label).toBe('BTC plan');
+    expect(draft.article.takeaways[0]!.text).toBe('Watch `$80k` closely.');
+    expect(draft.article.sections[0]!.heading).toBe('Check BTC first');
+    expect(draft.article.sections[0]!.paragraphs[0]).toBe('`BTC` held `$80k`.');
+    expect(draft.article.sections[0]!.figure?.caption).toBe('Shows `BTC` level.');
+    expect(draft.article.sections[0]!.figure?.alt).toBe('Chart of BTC bars');
+    expect(draft.article.sections[1]!.figure).toBeUndefined();
+  });
 });
 
 function memoryStore() {

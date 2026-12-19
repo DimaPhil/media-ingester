@@ -30,7 +30,7 @@ export function settingsFor(options: SdkOptions, request: MediaRequest) {
     decoder: '1',
     segmenter: '1',
     renderer: '1',
-    template: '2',
+    template: '3',
     ...options.revisions,
     localModel: local
       ? request.provider === 'local'

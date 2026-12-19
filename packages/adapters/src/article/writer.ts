@@ -17,6 +17,8 @@ const END_TOLERANCE_MS = 1_000;
 const MIN_CROP = 0.4;
 /** A crop that keeps nearly everything is the full frame. */
 const FULL_CROP = 0.98;
+/** Figures farther than this outside their section's own span are dropped as cross-chapter borrows. */
+const FIGURE_SPAN_TOLERANCE_MS = 15_000;
 const MAX_TITLE_CHARS = 120;
 
 const text = z.string();
@@ -163,6 +165,13 @@ export function plainText(value: string): string {
   return masked;
 }
 
+function plainNoCode(value: string): string {
+  return plainText(value)
+    .replace(/`/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
 function shortTitle(value: string): string {
   if (value.length <= MAX_TITLE_CHARS) return value;
   const cut = value.lastIndexOf(' ', MAX_TITLE_CHARS - 1);
@@ -205,14 +214,14 @@ export function articleDraft(
       throw unusable(provider, 'a timestamp lies outside the video', { field, durationMs });
     return Math.min(Math.round(atMs), durationMs);
   };
-  const required = (raw: string, field: string): string => {
-    const clean = plainText(raw);
+  const required = (raw: string, field: string, allowCode = true): string => {
+    const clean = allowCode ? plainText(raw) : plainNoCode(raw);
     if (!clean) throw unusable(provider, 'a required field is empty', { field });
     return clean;
   };
   // Cleaned before the check: a label of only markup is empty afterwards.
   const takeaways = value.takeaways
-    .map((item) => ({ ...item, label: plainText(item.label), text: plainText(item.text) }))
+    .map((item) => ({ ...item, label: plainNoCode(item.label), text: plainText(item.text) }))
     .filter((item) => item.label && item.text)
     .slice(0, 6)
     .map((item, index) => ({
@@ -226,31 +235,40 @@ export function articleDraft(
     throw unusable(provider, 'the article needs three to sixteen sections', {
       sections: value.sections.length,
     });
+  const sectionStarts = value.sections.map((section, index) =>
+    within(section.atMs, `sections.${index}.atMs`),
+  );
   const candidates = new Map(context.candidates.map((frame) => [frame.id, frame]));
   const used = new Set<string>();
   const sections = value.sections.map((section, index) => {
     const paragraphs = section.paragraphs.map(plainText).filter(Boolean);
     if (!paragraphs.length)
       throw unusable(provider, 'a section has no text', { field: `sections.${index}.paragraphs` });
+    const start = sectionStarts[index]!;
+    const next = sectionStarts[index + 1];
     const frame = section.figure ? candidates.get(section.figure.frameId.trim()) : undefined;
+    const inSpan =
+      frame !== undefined &&
+      frame.atMs >= start - FIGURE_SPAN_TOLERANCE_MS &&
+      (next === undefined || next <= start || frame.atMs < next + FIGURE_SPAN_TOLERANCE_MS);
     const caption = section.figure ? plainText(section.figure.caption) : '';
-    // A figure that cannot be shown is left out; the text stands without it.
+    // A figure that cannot be shown or comes from a distant section is left out; the text stands without it.
     const figure =
-      section.figure && frame && caption && !used.has(frame.id)
+      section.figure && frame && inSpan && caption && !used.has(frame.id)
         ? (() => {
             used.add(frame.id);
             const crop = saneCrop(section.figure.crop);
             return {
               atMs: frame.atMs,
               caption,
-              alt: plainText(section.figure.alt) || caption,
+              alt: plainNoCode(section.figure.alt) || plainNoCode(caption),
               ...(crop ? { crop } : {}),
             };
           })()
         : undefined;
     return {
-      heading: required(section.heading, `sections.${index}.heading`),
-      atMs: within(section.atMs, `sections.${index}.atMs`),
+      heading: required(section.heading, `sections.${index}.heading`, false),
+      atMs: start,
       paragraphs,
       ...(figure ? { figure } : {}),
     };
@@ -271,7 +289,7 @@ export function articleDraft(
       : undefined;
   return {
     article: {
-      title: shortTitle(required(value.title, 'title')),
+      title: shortTitle(required(value.title, 'title', false)),
       dek: required(value.dek, 'dek'),
       takeaways,
       sections,
