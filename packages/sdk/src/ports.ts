@@ -1,4 +1,5 @@
 import type {
+  AgentProvider,
   Article,
   ArticleFrame,
   ArticleRequest,
@@ -475,6 +476,8 @@ export interface DefaultsStore {
   save(defaults: ProcessingDefaults): Promise<void>;
 }
 export interface SdkOptions {
+  /** Optional non-generating availability check before new subscription work. */
+  checkSubscription?(provider: AgentProvider, signal: AbortSignal): Promise<void>;
   blobs?: EvidenceBlobs;
   revisions?: Partial<
     Pick<

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { MediaError } from '@media-ingest/sdk';
 import {
   cliExitError,
+  subscriptionFailure,
   runSubscriptionProcess,
   type SubscriptionProcessOptions,
 } from '../subscription-runtime.js';
@@ -91,7 +92,7 @@ export class ClaudeReasoner implements SubscriptionReasoner {
     );
     const final = resultEvent(result.stdout);
     if (!final) {
-      if (result.exitCode !== 0) throw cliExitError(result.exitCode, result.stderr + result.stdout);
+      if (result.exitCode !== 0) throw cliExitError(result.exitCode, result.stderr);
       throw new MediaError(
         'subscription_invalid_output',
         'Claude returned no result event',
@@ -99,7 +100,13 @@ export class ClaudeReasoner implements SubscriptionReasoner {
         details,
       );
     }
-    if (final.is_error) throw claudeFailure(final, result.exitCode);
+    if (
+      final.is_error ||
+      (typeof final.subtype === 'string' && final.subtype.startsWith('error_')) ||
+      (final.api_error_status ?? 0) >= 400 ||
+      result.exitCode !== 0
+    )
+      throw claudeFailure(final, result.exitCode, result.stderr);
     if (!final.structured_output)
       throw new MediaError(
         'subscription_invalid_output',
@@ -150,6 +157,7 @@ interface ClaudeResult {
   subtype?: string;
   is_error?: boolean;
   api_error_status?: number | null;
+  errors?: unknown;
   result?: unknown;
   structured_output?: unknown;
 }
@@ -173,12 +181,26 @@ function resultEvent(stdout: string): ClaudeResult | undefined {
  * Classifies a failed Claude result by its subtype and API status. Only enumerated values enter
  * the details; the result text can hold private content and is never kept.
  */
-function claudeFailure(final: ClaudeResult, exitCode: number | null): MediaError {
+function claudeFailure(final: ClaudeResult, exitCode: number | null, stderr: string): MediaError {
   const subtype =
-    typeof final.subtype === 'string' && /^[a-z_]{1,64}$/.test(final.subtype)
+    final.subtype &&
+    [
+      'success',
+      'error_during_execution',
+      'error_max_turns',
+      'error_max_budget_usd',
+      'error_max_structured_output_retries',
+    ].includes(final.subtype)
       ? final.subtype
       : 'unknown';
-  const status = Number.isSafeInteger(final.api_error_status) ? final.api_error_status! : undefined;
+  const rawStatus = final.api_error_status;
+  const status =
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 400 &&
+    rawStatus < 600
+      ? rawStatus
+      : undefined;
   const context = {
     ...details,
     subtype,
@@ -192,20 +214,15 @@ function claudeFailure(final: ClaudeResult, exitCode: number | null): MediaError
       true,
       context,
     );
-  if (status === 401 || status === 403)
+  if (subtype === 'error_max_budget_usd' || subtype === 'error_max_turns')
     return new MediaError(
-      'subscription_auth_required',
-      'Native Claude subscription login is required',
+      'subscription_failed',
+      'Claude reached its configured run limit',
       false,
       context,
     );
-  if (status === 429)
-    return new MediaError('subscription_rate_limited', 'Claude usage limit reached', true, context);
-  if (status !== undefined && status >= 400 && status < 500 && status !== 408)
-    return new MediaError('subscription_failed', 'Claude rejected the request', false, context);
-  // Without a status, the CLI's error text selects login or usage-limit codes; it is not kept.
-  const byText = cliExitError(exitCode, typeof final.result === 'string' ? final.result : '');
-  if (byText.code !== 'subscription_failed')
-    return new MediaError(byText.code, byText.message, byText.retryable, context);
-  return new MediaError('subscription_failed', 'Claude reported an error', true, context);
+  const diagnostic = [final.result, ...(Array.isArray(final.errors) ? final.errors : [])]
+    .filter((value) => typeof value === 'string')
+    .join('\n');
+  return subscriptionFailure(diagnostic || stderr, context, status);
 }

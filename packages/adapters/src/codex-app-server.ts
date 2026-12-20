@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { MediaError } from '@media-ingest/sdk';
+import { subscriptionFailure } from './subscription-runtime.js';
 
 /** Notifications and responses together; a transcript is a few tens of kilobytes. */
 const maxOutputBytes = 8 * 1024 * 1024;
@@ -13,7 +14,7 @@ export interface AppServerMessage {
   method?: string;
   params?: unknown;
   result?: unknown;
-  error?: { message?: string };
+  error?: CodexError;
 }
 
 /**
@@ -187,7 +188,7 @@ export class CodexAppServer {
       const waiting = this.pending.get(message.id);
       if (!waiting) return;
       this.pending.delete(message.id);
-      if (message.error) waiting.reject(requestError(message.error.message ?? ''));
+      if (message.error) waiting.reject(requestError(message.error));
       else waiting.resolve(message.result);
       return;
     }
@@ -203,19 +204,26 @@ export class CodexAppServer {
   }
 }
 
-/** Classifies a refused request or failed turn from its message; the message stays private. */
-export function requestError(message: string): MediaError {
+interface CodexError {
+  message?: unknown;
+  codexErrorInfo?: unknown;
+  data?: { codexErrorInfo?: unknown };
+}
+
+/** CodexErrorInfo is a unit variant or an object containing transport details. */
+export function requestError(error?: CodexError | null): MediaError {
+  const info = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
+  const message = typeof error?.message === 'string' ? error.message : '';
   if (/audio input is too long/i.test(message))
     return failure('provider_input_too_large', 'Codex rejected the audio chunk as too long', false);
-  if (/not logged in|login required|authentication|unauthorized|sign in/i.test(message))
-    return failure('subscription_auth_required', 'Native CLI login is required', false);
-  if (/model_not_found|model_not_in_accessible_catalog|model is not supported/i.test(message))
-    return failure(
-      'subscription_model_unavailable',
-      'The selected model is not available to this subscription account',
-      false,
-    );
-  if (/rate.limit|usage.limit|quota|too many requests/i.test(message))
-    return failure('subscription_rate_limited', 'Subscription usage limit reached');
-  return failure('subscription_failed', 'Codex app-server request failed');
+  const details = { provider: 'codex' };
+  if (typeof info === 'string') {
+    const classified = subscriptionFailure(info, details);
+    if (classified.code !== 'subscription_failed') return classified;
+    if (info === 'badRequest' || info === 'contextWindowExceeded')
+      return subscriptionFailure(message, details, 400);
+  }
+  const transport = info && typeof info === 'object' ? Object.values(info)[0] : undefined;
+  const status = transport?.httpStatusCode;
+  return subscriptionFailure(message, details, Number.isInteger(status) ? status : undefined);
 }

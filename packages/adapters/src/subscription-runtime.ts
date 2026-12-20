@@ -5,9 +5,8 @@ import { access, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs
 import { hostname, homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { AgentProvider } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
-
-export type SubscriptionProvider = 'codex' | 'claude-code';
 
 export async function validateCredentialHome(home: string): Promise<string> {
   if (
@@ -38,7 +37,7 @@ export async function validateCredentialHome(home: string): Promise<string> {
 
 /** Native CLIs keep auth in their dedicated stores; inherited API/proxy/tool overrides are absent. */
 export function subscriptionEnvironment(
-  provider: SubscriptionProvider,
+  provider: AgentProvider,
   credentialHome: string,
   workspace: string,
 ): NodeJS.ProcessEnv {
@@ -363,27 +362,77 @@ export async function runSubscriptionProcess(
  * select the code; they never enter the error. An unclassified failure may be transient.
  */
 export function cliExitError(code: number | null, diagnostic: string): MediaError {
-  const details = { exitCode: code };
-  if (/not logged in|login required|authentication|unauthorized|sign in/i.test(diagnostic))
+  return subscriptionFailure(diagnostic, { exitCode: code });
+}
+
+/** Only the caller's public context is retained. A 429 alone does not prove exhaustion. */
+export function subscriptionFailure(
+  diagnostic: string,
+  details: MediaError['details'],
+  status?: number,
+): MediaError {
+  if (
+    /usage[_ ]?limit[_ ]?(?:exceeded|reached)|insufficient_quota|quota[_ ](?:exhausted|exceeded)/i.test(
+      diagnostic,
+    ) ||
+    /(?:hit|reached|exceeded) (?:your |the )?(?:weekly|daily|monthly|session|usage|claude(?: code)?) (?:usage )?limit\b/i.test(
+      diagnostic,
+    ) ||
+    /hit your limit[^\n]{0,40}resets|exceeded your (?:current )?quota|out of credits|credit balance is too low/i.test(
+      diagnostic,
+    )
+  )
     return new MediaError(
-      'subscription_auth_required',
-      'Native CLI login is required',
+      'subscription_quota_exhausted',
+      'Subscription usage limit reached',
       false,
       details,
     );
-  // Codex reports a model outside the account's catalog as HTTP 400 `model_not_found`.
-  if (/model_not_found|model_not_in_accessible_catalog|model is not supported/i.test(diagnostic))
+  if (
+    /model_?not_?found|model_not_in_accessible_catalog|unsupported_model|model (?:is )?(?:not supported|not found|not available)/i.test(
+      diagnostic,
+    ) ||
+    /model [^\n]{1,100} (?:is not available|does not exist)|(?:no|do not have|don't have|does not have) access to (?:this |the )?(?:model|claude code)/i.test(
+      diagnostic,
+    ) ||
+    /not (?:available|supported) (?:on|for|with) (?:your |this )?(?:current )?plan|requires? (?:a )?(?:paid|pro|max) (?:plan|subscription)|upgrade your plan/i.test(
+      diagnostic,
+    )
+  )
     return new MediaError(
       'subscription_model_unavailable',
       'The selected model is not available to this subscription account',
       false,
       details,
     );
-  if (/rate.limit|usage.limit|quota|too many requests/i.test(diagnostic))
+  if (
+    status === 401 ||
+    status === 403 ||
+    /not logged in|login required|authentication[_ ](?:required|failed|error)|unauthorized|sign in|please (?:log in|run \/login)|\b401\b/i.test(
+      diagnostic,
+    ) ||
+    /(?:invalid|expired) (?:access |refresh |oauth )?token|token (?:has )?expired|refresh_token_(?:expired|reused|invalidated)|invalid api key/i.test(
+      diagnostic,
+    )
+  )
+    return new MediaError(
+      'subscription_auth_required',
+      'Native CLI login is required',
+      false,
+      details,
+    );
+  if (status === 429 || /rate[_ -]?limit|too many requests|throttl|\b429\b/i.test(diagnostic))
     return new MediaError(
       'subscription_rate_limited',
-      'Subscription usage limit reached',
+      'Subscription requests temporarily rate limited',
       true,
+      details,
+    );
+  if (status !== undefined && status >= 400 && status < 500 && status !== 408)
+    return new MediaError(
+      'subscription_failed',
+      'Subscription provider rejected the request',
+      false,
       details,
     );
   return new MediaError('subscription_failed', 'Subscription CLI failed', true, details);

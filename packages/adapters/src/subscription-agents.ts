@@ -2,13 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { AgentModel, AgentProvider } from '@media-ingest/contracts';
+import type { AgentModel, AgentProvider, JobError } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
 import {
   ClaudeReasoner,
   claudeIsolationArgs,
   requireClaudeSubscription,
 } from './reasoning/claude.js';
+import { CodexAppServer } from './codex-app-server.js';
 import { CodexReasoner } from './reasoning/codex.js';
 import type {
   SubscriptionReasoner,
@@ -61,6 +62,41 @@ export class SubscriptionAgents {
       codex: reasoners.codex ?? new CodexReasoner(),
       'claude-code': reasoners['claude-code'] ?? new ClaudeReasoner(),
     };
+  }
+
+  // Claude exposes login status but no headless quota read. Bound stale denials after
+  // a reset or account change. A rejected preflight must never extend this window.
+  private claudeBlockedUntil = 0;
+
+  observe(failure: JobError): void {
+    if (
+      failure.code === 'subscription_quota_exhausted' &&
+      failure.details?.provider === 'claude-code' &&
+      !failure.details.preflight
+    )
+      this.claudeBlockedUntil = Date.now() + 5 * 60_000;
+  }
+
+  async check(provider: AgentProvider, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    try {
+      if (provider === 'claude-code' && Date.now() < this.claudeBlockedUntil)
+        throw quotaError(provider);
+      await this.inAgent(provider, signal, { lockWaitMs: 3000, limitMs: 8000 }, (process) =>
+        provider === 'codex'
+          ? checkCodex(this.options, process)
+          : requireClaudeSubscription(this.options, process),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      // An unavailable status endpoint or busy login says nothing about remaining usage.
+      if (error instanceof MediaError && !error.retryable)
+        throw new MediaError(error.code, error.message, false, {
+          ...error.details,
+          provider,
+          preflight: true,
+        });
+    }
   }
 
   /** The models the logged-in account offers, as the agent itself lists them. */
@@ -231,4 +267,50 @@ function parseJson<T>(text: string, schema: z.ZodType<T>, provider: AgentProvide
       provider,
     });
   return parsed.data;
+}
+
+function quotaError(provider: AgentProvider) {
+  return new MediaError('subscription_quota_exhausted', 'Subscription usage limit reached', false, {
+    provider,
+  });
+}
+
+async function checkCodex(
+  options: SubscriptionUnderstandingOptions,
+  { cwd, env, signal }: SubscriptionProcessOptions,
+) {
+  signal.throwIfAborted();
+  const server = new CodexAppServer(
+    options.codexPath ?? 'codex',
+    cwd,
+    env,
+    () => {},
+    () => {},
+  );
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    closing ??= server.close();
+  };
+  signal.addEventListener('abort', close, { once: true });
+  try {
+    await server.request('initialize', {
+      clientInfo: { name: 'media_ingest_quota', version: '2.0.0' },
+      capabilities: { experimentalApi: true },
+    });
+    server.notify('initialized', {});
+    const account = z
+      .object({ account: z.object({ type: z.string() }).nullable() })
+      .safeParse(await server.request('account/read', { refreshToken: false }));
+    if (account.success && account.data.account?.type !== 'chatgpt')
+      throw new MediaError('subscription_auth_required', 'Native ChatGPT login is required');
+    const limits = z
+      .object({ ordinaryUsageAllowed: z.boolean() })
+      .safeParse(
+        await server.request('account/rateLimits/read', { excludeResetCreditDetails: true }),
+      );
+    if (limits.success && !limits.data.ordinaryUsageAllowed) throw quotaError('codex');
+  } finally {
+    signal.removeEventListener('abort', close);
+    await (closing ?? server.close());
+  }
 }

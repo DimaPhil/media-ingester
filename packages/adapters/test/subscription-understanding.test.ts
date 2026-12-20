@@ -16,7 +16,9 @@ vi.mock('../src/subscription-runtime.js', async (original) => ({
   withCredentialLock: (_home: string, _signal: AbortSignal, fn: () => Promise<unknown>) => fn(),
   subscriptionEnvironment: () => ({}),
   runSubscriptionProcess: (binary: string, args: string[], options: unknown) =>
-    args[0] === 'auth' ? mocks.auth(binary, args, options) : mocks.process(binary, args, options),
+    Promise.resolve(
+      args[0] === 'auth' ? mocks.auth(binary, args, options) : mocks.process(binary, args, options),
+    ).then((result) => ({ exitCode: 0, ...result })),
 }));
 import {
   synthesizeSubscription,
@@ -223,6 +225,21 @@ describe('subscription understanding', () => {
       details: { provider: 'claude-code', schemaPath: 'text' },
     });
   });
+  it('classifies only Codex error events on failure', async () => {
+    mocks.process.mockResolvedValueOnce({
+      stdout: [
+        'partial',
+        JSON.stringify({ type: 'item.completed', item: { text: 'usage limit reached' } }),
+        JSON.stringify({ type: 'turn.failed', error: { message: '429 PRIVATE' } }),
+      ].join('\n'),
+      stderr: '',
+      exitCode: 1,
+    });
+    await expect(
+      understandSubscription(prepared, request, context, options, codex),
+    ).rejects.toMatchObject({ code: 'subscription_rate_limited', retryable: true });
+    expect(mocks.process.mock.calls[0]![1]).toContain('--json');
+  });
   it('guards Codex structured responses that are missing or not JSON', async () => {
     mocks.process.mockResolvedValueOnce({ stdout: '', stderr: '' });
     await expect(
@@ -329,9 +346,36 @@ describe('subscription understanding', () => {
     [
       { subtype: 'success', result: 'PRIVATE_FIXTURE usage limit reached' },
       1,
-      'subscription_rate_limited',
-      true,
+      'subscription_quota_exhausted',
+      false,
     ],
+    [
+      {
+        subtype: 'success',
+        api_error_status: 429,
+        result: "You've hit your session limit · resets 4pm",
+      },
+      1,
+      'subscription_quota_exhausted',
+      false,
+    ],
+    [
+      {
+        subtype: 'error_during_execution',
+        is_error: false,
+        errors: ['PRIVATE_FIXTURE please run /login'],
+      },
+      0,
+      'subscription_auth_required',
+      false,
+    ],
+    [
+      { subtype: 'success', api_error_status: 403, result: 'Not available on your current plan' },
+      1,
+      'subscription_model_unavailable',
+      false,
+    ],
+    [{ subtype: 'error_max_turns' }, 1, 'subscription_failed', false],
   ])('classifies a failed Claude result %j', async (result, exitCode, code, retryable) => {
     mocks.process.mockResolvedValue({
       stdout: `not json\n${JSON.stringify({ type: 'result', is_error: true, ...result })}\n`,
@@ -353,6 +397,29 @@ describe('subscription understanding', () => {
     expect(
       JSON.stringify({ ...(error as MediaError), message: (error as Error).message }),
     ).not.toContain('PRIVATE');
+  });
+  it('redacts unknown Claude result subtypes and ignores unrelated stream text', async () => {
+    mocks.process.mockResolvedValueOnce({
+      stdout: [
+        JSON.stringify({ type: 'assistant', message: 'usage limit reached' }),
+        JSON.stringify({ type: 'result', is_error: true, subtype: 'private_diagnostic' }),
+      ].join('\n'),
+      stderr: '',
+      exitCode: 1,
+    });
+    await expect(
+      understandSubscription(
+        prepared,
+        { ...request, provider: 'claude-code' },
+        context,
+        options,
+        claude,
+      ),
+    ).rejects.toMatchObject({
+      code: 'subscription_failed',
+      retryable: true,
+      details: { subtype: 'unknown' },
+    });
   });
   it('reports Claude runs without a usable result', async () => {
     const run = () =>

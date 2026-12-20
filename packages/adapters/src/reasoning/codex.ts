@@ -2,6 +2,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MediaError } from '@media-ingest/sdk';
 import {
+  cliExitError,
   runSubscriptionProcess,
   type SubscriptionProcessOptions,
 } from '../subscription-runtime.js';
@@ -28,10 +29,11 @@ export class CodexReasoner implements SubscriptionReasoner {
     const schemaPath = join(processOptions.cwd, 'response-schema.json');
     const outputPath = join(processOptions.cwd, 'response.json');
     await writeFile(schemaPath, jsonSchema, { mode: 0o600 });
-    await runSubscriptionProcess(
+    const result = await runSubscriptionProcess(
       options.codexPath ?? 'codex',
       [
         'exec',
+        '--json',
         '--ignore-user-config',
         '--ignore-rules',
         '--ephemeral',
@@ -68,8 +70,28 @@ export class CodexReasoner implements SubscriptionReasoner {
       {
         ...processOptions,
         input: prompt,
+        returnFailure: true,
       },
     );
+    if (result.exitCode !== 0) {
+      // Only error events carry diagnostics. Other events can quote arbitrary source material.
+      let diagnostic = '';
+      for (const line of result.stdout.split('\n')) {
+        try {
+          const event = JSON.parse(line);
+          const message =
+            event?.type === 'turn.failed'
+              ? event.error?.message
+              : event?.type === 'error'
+                ? event.message
+                : undefined;
+          if (typeof message === 'string' && message) diagnostic = message;
+        } catch {
+          // Ignore partial event lines.
+        }
+      }
+      throw cliExitError(result.exitCode, diagnostic || result.stderr);
+    }
     const size = (await stat(outputPath).catch(() => null))?.size;
     if (size === undefined)
       throw new MediaError(
