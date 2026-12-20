@@ -262,8 +262,8 @@ const articleFigureSchema = z.strictObject({
   alt: z.string().min(1),
 });
 /**
- * Most sections an article may have. A two-and-a-half-hour talk needs about twenty; the rest is
- * room for longer recordings.
+ * Most sections an article may have. At one section per 8-10 minutes, a two-and-a-half-hour talk
+ * needs 15 to 20; the rest is room for longer recordings.
  */
 export const MAX_ARTICLE_SECTIONS = 40;
 /** A downstream service parses these field names and those of articleResultSchema: add fields, never rename or remove them. */
