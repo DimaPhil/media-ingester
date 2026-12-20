@@ -87,6 +87,7 @@ function delay(ms: number): Promise<void> {
 
 /** Where the current attempt is; failures record it with the chunk being processed, if any. */
 interface Progress {
+  speech?: { provider: string; model: string };
   stage: RunningStage;
   /** Chunk context for errors thrown while processing one chunk. */
   chunkErrors: WeakMap<object, Record<string, number>>;
@@ -280,9 +281,9 @@ export class JobWorker {
         const failure = describeFailure(error, {
           stage: progress.stage,
           attempt: job.attempt,
-          ...(progress.stage === 'transcribing' && job.preparation?.route === 'local'
-            ? { provider: 'local' as const, model: job.settings?.localModel ?? undefined }
-            : progress.stage === 'transcribing' || providerStages.has(progress.stage)
+          ...(progress.stage === 'transcribing'
+            ? progress.speech
+            : providerStages.has(progress.stage)
               ? { provider: job.request.provider, model: job.request.model }
               : {}),
           ...(error && typeof error === 'object' ? progress.chunkErrors.get(error) : undefined),
@@ -513,6 +514,10 @@ export class JobWorker {
         claimedAt,
       );
     }
+    // A saved draft only needs rendering. Check the writer before spending on speech.
+    const writer = request.kind !== 'transcription' ? request.provider : undefined;
+    if (!savedDraft && (writer === 'codex' || writer === 'claude-code'))
+      await this.options.checkSubscription?.(writer, abort.signal);
     const current = settingsFor(this.options, request);
     const requireRevisions = (...keys: (keyof PlanSettings)[]) => {
       const changed = keys.find((key) => settings[key] !== current[key]);
@@ -763,7 +768,14 @@ export class JobWorker {
               )
             : await this.plan(artifact!, inspection, speech, context, enter));
         if (!job.preparation!.speechPlan) await save({ ...job.preparation!, speechPlan });
+        progress.speech = { provider: engine, model };
         await enter('transcribing');
+        if (
+          engine === 'codex' &&
+          writer !== 'codex' &&
+          speechPlan.some((chunk) => !job.speechChunks?.[chunk.index])
+        )
+          await this.options.checkSubscription?.('codex', abort.signal);
         const start = this.now();
         try {
           await this.runChunks(

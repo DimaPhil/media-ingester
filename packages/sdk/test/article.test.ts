@@ -116,6 +116,46 @@ function fixture(overrides: Partial<SdkOptions> = {}, adapter: Partial<ArticleAd
 }
 
 describe('article jobs', () => {
+  it('checks the writer before downloading or starting speech', async () => {
+    const checkSubscription = vi
+      .fn()
+      .mockRejectedValue(new MediaError('subscription_quota_exhausted', 'Exhausted'));
+    const { sdk, sources, provider, articles } = fixture({ checkSubscription });
+    const job = await sdk.submit('alice', { ...request, speech: 'codex' });
+    await sdk.runNext();
+    expect(checkSubscription).toHaveBeenCalledExactlyOnceWith(
+      'claude-code',
+      expect.any(AbortSignal),
+    );
+    expect(sources.resolve).not.toHaveBeenCalled();
+    expect(provider.process).not.toHaveBeenCalled();
+    expect(articles.write).not.toHaveBeenCalled();
+    expect((await sdk.get('alice', job.id)).error).toMatchObject({
+      code: 'subscription_quota_exhausted',
+      retryable: false,
+    });
+  });
+
+  it('identifies a refused Astra check separately from the Claude writer', async () => {
+    const checkSubscription = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new MediaError('subscription_quota_exhausted', 'Exhausted'));
+    const { sdk, provider, articles } = fixture({ checkSubscription });
+    const job = await sdk.submit('alice', { ...request, speech: 'codex' });
+    await sdk.runNext();
+    expect(checkSubscription.mock.calls.map(([provider]) => provider)).toEqual([
+      'claude-code',
+      'codex',
+    ]);
+    expect(provider.process).not.toHaveBeenCalled();
+    expect(articles.write).not.toHaveBeenCalled();
+    expect((await sdk.get('alice', job.id)).error).toMatchObject({
+      retryable: false,
+      details: { stage: 'transcribing', provider: 'codex' },
+    });
+  });
+
   it('downloads capped video, transcribes, writes once, renders and completes with the shared result shape', async () => {
     const { sdk, repository, sources, media, provider, articles } = fixture();
     const stages: string[] = [];

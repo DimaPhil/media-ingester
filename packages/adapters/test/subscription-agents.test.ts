@@ -168,3 +168,78 @@ describe('SubscriptionAgents.complete', () => {
     expect(mocks.lock).not.toHaveBeenCalled();
   });
 });
+
+const rpc = vi.hoisted(() => ({ request: vi.fn(), close: vi.fn() }));
+vi.mock('../src/codex-app-server.js', () => ({
+  CodexAppServer: class {
+    request = rpc.request;
+    close = rpc.close;
+    notify() {}
+  },
+}));
+
+describe('subscription preflight', () => {
+  it.each([true, false, null])(
+    'uses only explicit Codex permission (%s)',
+    async (ordinaryUsageAllowed) => {
+      rpc.request
+        .mockReset()
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({ account: { type: 'chatgpt' } })
+        .mockResolvedValueOnce({ ordinaryUsageAllowed });
+      const check = new SubscriptionAgents(options).check('codex', signal);
+      if (ordinaryUsageAllowed === false)
+        await expect(check).rejects.toMatchObject({
+          code: 'subscription_quota_exhausted',
+          retryable: false,
+          details: { provider: 'codex', preflight: true },
+        });
+      else await expect(check).resolves.toBeUndefined();
+      expect(rpc.request.mock.calls.map(([method]) => method)).toEqual([
+        'initialize',
+        'account/read',
+        'account/rateLimits/read',
+      ]);
+      expect(rpc.close).toHaveBeenCalled();
+      expect(mocks.release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('allows work on an unavailable quota read and propagates cancellation', async () => {
+    const agents = new SubscriptionAgents(options);
+    rpc.request
+      .mockReset()
+      .mockRejectedValue(new MediaError('subscription_unavailable', 'Unavailable', true));
+    await expect(agents.check('codex', signal)).resolves.toBeUndefined();
+    await expect(agents.check('codex', AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
+  it('blocks Claude only after a confirmed failure, without extending the block from preflight', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const agents = new SubscriptionAgents(options);
+      const error = {
+        code: 'subscription_quota_exhausted',
+        message: 'Exhausted',
+        retryable: false,
+        details: { provider: 'claude-code' },
+      };
+      agents.observe(error);
+      now.mockReturnValue(300000);
+      await expect(agents.check('claude-code', signal)).rejects.toMatchObject({
+        code: error.code,
+        retryable: false,
+      });
+      agents.observe({ ...error, details: { ...error.details, preflight: true } });
+      expect(mocks.process).not.toHaveBeenCalled();
+      now.mockReturnValue(302000);
+      mocks.process.mockResolvedValue({ stdout: loggedIn, exitCode: 0 });
+      await expect(agents.check('claude-code', signal)).resolves.toBeUndefined();
+      expect(mocks.process).toHaveBeenCalledOnce();
+    } finally {
+      now.mockRestore();
+    }
+  });
+});

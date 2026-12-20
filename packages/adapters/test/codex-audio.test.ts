@@ -222,7 +222,7 @@ describe('Codex audio transcription', () => {
     [
       'a refused thread',
       { 'thread/start': () => new Error('usage limit reached') },
-      { code: 'subscription_rate_limited', retryable: true },
+      { code: 'subscription_quota_exhausted', retryable: false },
       'usage limit',
     ],
   ])('fails before the turn on %s', async (_name, overrides, expected, message) => {
@@ -235,7 +235,7 @@ describe('Codex audio transcription', () => {
 
   it.each([
     ['The audio input is too long.', 'provider_input_too_large', false],
-    ['You have hit your usage limit', 'subscription_rate_limited', true],
+    ['You have hit your usage limit', 'subscription_quota_exhausted', false],
     ['something else', 'subscription_failed', true],
   ])('classifies a failed turn: %s', async (message, code, retryable) => {
     fakeServer(
@@ -248,6 +248,52 @@ describe('Codex audio transcription', () => {
     await expect(transcribeCodexAudio(artifact, context(), options)).rejects.toMatchObject({
       code,
       retryable,
+    });
+  });
+
+  it.each([
+    ['usageLimitExceeded', 'subscription_quota_exhausted', false],
+    ['unauthorized', 'subscription_auth_required', false],
+    ['modelNotFound', 'subscription_model_unavailable', false],
+    ['rateLimitExceeded', 'subscription_rate_limited', true],
+    ['serverOverloaded', 'subscription_failed', true],
+    ['badRequest', 'subscription_failed', false],
+    [{ httpConnectionFailed: { httpStatusCode: 429 } }, 'subscription_rate_limited', true],
+  ])('retains structured turn errors %j', async (codexErrorInfo, code, retryable) => {
+    fakeServer(
+      happyReplies((_params, server) => {
+        server.notify('error', {
+          willRetry: true,
+          error: { codexErrorInfo: 'usageLimitExceeded' },
+        });
+        server.notify('error', { willRetry: false, error: { message: 'generic' } });
+        server.notify('turn/completed', {
+          turn: { status: 'failed', error: { message: 'PRIVATE', codexErrorInfo } },
+        });
+      }),
+    );
+    const error = await transcribeCodexAudio(artifact, context(), options).catch(
+      (reason) => reason,
+    );
+    expect(error).toMatchObject({ code, retryable });
+    expect(JSON.stringify(error) + String(error)).not.toContain('PRIVATE');
+  });
+
+  it('keeps the terminal quota notification when completion has only a generic message', async () => {
+    fakeServer(
+      happyReplies((_params, server) => {
+        server.notify('error', {
+          willRetry: false,
+          error: { codexErrorInfo: 'usageLimitExceeded', message: '429' },
+        });
+        server.notify('turn/completed', {
+          turn: { status: 'failed', error: { message: 'request failed' } },
+        });
+      }),
+    );
+    await expect(transcribeCodexAudio(artifact, context(), options)).rejects.toMatchObject({
+      code: 'subscription_quota_exhausted',
+      retryable: false,
     });
   });
 

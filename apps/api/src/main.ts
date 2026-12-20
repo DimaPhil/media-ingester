@@ -143,7 +143,9 @@ const counters = new Set([
   'wall_ms',
   'retries',
 ]);
+const agents = new SubscriptionAgents(subscription);
 const sdk = new MediaSdk({
+  checkSubscription: (provider, signal) => agents.check(provider, signal),
   blobs,
   counter(name, value) {
     if (counters.has(name) && Number.isFinite(value))
@@ -157,7 +159,10 @@ const sdk = new MediaSdk({
   article: new NodeArticles({ files, frames, subscription }),
   chunkConcurrency: config.MEDIA_CHUNK_CONCURRENCY,
   onCleanupError: (error) => console.error(operationalErrorLog('workspace_cleanup_failed', error)),
-  onProcessingError: (jobId, error, failure) => console.error(jobFailureLog(jobId, error, failure)),
+  onProcessingError: (jobId, error, failure) => {
+    agents.observe(failure);
+    console.error(jobFailureLog(jobId, error, failure));
+  },
   onJobEvent: (event) => {
     if (event.type === 'completed' || event.type === 'lease_lost' || event.type === 'canceled')
       console.log(jobEventLog(event));
@@ -173,7 +178,7 @@ const application = createApplication({
   media,
   files,
   frames,
-  agents: new SubscriptionAgents(subscription),
+  agents,
   authStore,
   publicUrl: config.MEDIA_PUBLIC_URL,
   internalHosts: config.MEDIA_INTERNAL_HOSTS,

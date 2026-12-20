@@ -475,6 +475,8 @@ export interface DefaultsStore {
   save(defaults: ProcessingDefaults): Promise<void>;
 }
 export interface SdkOptions {
+  /** Optional non-generating availability check before new subscription work. */
+  checkSubscription?(provider: 'codex' | 'claude-code', signal: AbortSignal): Promise<void>;
   blobs?: EvidenceBlobs;
   revisions?: Partial<
     Pick<

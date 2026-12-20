@@ -55,15 +55,19 @@ const modelListReply = z.object({
   ),
 });
 const threadReply = z.object({ thread: z.object({ id: z.string() }) });
+const turnFailure = z
+  .object({ message: z.unknown(), codexErrorInfo: z.unknown() })
+  .partial()
+  .nullish();
 const notificationParams = z.object({
   threadId: z.string().optional(),
   item: z.object({ type: z.string().optional(), text: z.unknown() }).optional(),
   willRetry: z.boolean().optional(),
-  error: z.object({ message: z.unknown() }).partial().nullish(),
+  error: turnFailure,
   turn: z
     .object({
       status: z.string().optional(),
-      error: z.object({ message: z.unknown() }).partial().nullish(),
+      error: turnFailure,
     })
     .optional(),
 });
@@ -207,10 +211,19 @@ async function listen(
         if (message.method === 'item/completed' && params.item?.type === 'agentMessage')
           answer = typeof params.item.text === 'string' ? params.item.text : answer;
         else if (message.method === 'error' && !params.willRetry)
-          turnError = requestError(String(params.error?.message ?? ''));
+          turnError = requestError(params.error);
         else if (message.method === 'turn/completed') {
           if (params.turn?.status === 'completed') resolve(answer);
-          else reject(turnError ?? requestError(String(params.turn?.error?.message ?? '')));
+          else {
+            const final = requestError(params.turn?.error);
+            reject(
+              !turnError ||
+                !final.retryable ||
+                (turnError.code === 'subscription_failed' && turnError.retryable)
+                ? final
+                : turnError,
+            );
+          }
         }
       };
       onAbort = () =>

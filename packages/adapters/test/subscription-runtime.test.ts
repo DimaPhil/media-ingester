@@ -33,6 +33,7 @@ vi.mock('node:fs/promises', async (original) => {
   };
 });
 import {
+  cliExitError,
   subscriptionEnvironment,
   runSubscriptionProcess,
   withCredentialLock,
@@ -226,6 +227,23 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
+it.each([
+  ['429 usage_limit_reached', 'subscription_quota_exhausted', false],
+  ["You've hit your limit · resets 12am", 'subscription_quota_exhausted', false],
+  ['insufficient_quota', 'subscription_quota_exhausted', false],
+  ['You have exceeded your current quota', 'subscription_quota_exhausted', false],
+  ['You have hit your rate limit', 'subscription_rate_limited', true],
+  ['HTTP 429', 'subscription_rate_limited', true],
+  ['Throttled', 'subscription_rate_limited', true],
+  ['quota check failed', 'subscription_failed', true],
+  ['refresh_token_reused', 'subscription_auth_required', false],
+  ['Claude Code requires a paid subscription', 'subscription_model_unavailable', false],
+  ['Your account does not have access to Claude Code', 'subscription_model_unavailable', false],
+])('classifies private provider diagnostics %s', (message, code, retryable) => {
+  const error = cliExitError(1, 'PRIVATE_FIXTURE ' + message);
+  expect(error).toMatchObject({ code, retryable });
+  expect(JSON.stringify(error) + String(error)).not.toContain('PRIVATE_FIXTURE');
+});
 it.each([
   ['authentication required PRIVATE_FIXTURE', 'subscription_auth_required'],
   ['rate limit PRIVATE_FIXTURE', 'subscription_rate_limited'],
