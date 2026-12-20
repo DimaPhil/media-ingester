@@ -336,7 +336,9 @@ describe('article writer', () => {
         { label: 'Verify', text: 'Review artifacts.', atMs: 9000 },
       ],
     });
-    expect(() => articleDraft(markup, context, 'codex')).toThrow('fewer than two takeaways');
+    expect(() => articleDraft(markup, context, 'codex')).toThrow(
+      'usable takeaways: 1 of 2 returned; at least 2 are required',
+    );
     const draft = articleDraft(
       written({ categories: ['AI', 'Databases'] }),
       { ...context, prompt: 'Explain the main claims. Categories: Databases' },
@@ -392,21 +394,32 @@ describe('article writer', () => {
     );
     expect(draft.article.sections).toHaveLength(1);
   });
+  it('accepts twenty sections for a long talk', () => {
+    const base = written().sections[1]!;
+    const sections = Array.from({ length: 20 }, (_, index) => ({
+      ...base,
+      heading: `Part ${index + 1}`,
+      atMs: index * 1000,
+      figure: null,
+    }));
+    const draft = articleDraft(written({ sections }), context, 'claude-code');
+    expect(draft.article.sections).toHaveLength(20);
+  });
   it.each([
-    ['fields do not match', { title: 7 }, { schemaPath: 'title' }],
+    ['fields do not match the schema at title', { title: 7 }, { schemaPath: 'title' }],
     [
-      'fewer than two takeaways',
+      'usable takeaways: 1 of 2 returned',
       { takeaways: [written().takeaways[0], { label: '', text: 'x', atMs: 1 }] },
       {},
     ],
-    ['one to sixteen sections', { sections: [] }, { sections: 0 }],
+    ['0 sections returned; 1 to 40 are allowed', { sections: [] }, { sections: 0 }],
     [
-      'one to sixteen sections',
-      { sections: Array(17).fill(written().sections[1]) },
-      { sections: 17 },
+      '41 sections returned; 1 to 40 are allowed',
+      { sections: Array(41).fill(written().sections[1]) },
+      { sections: 41, maxSections: 40 },
     ],
     [
-      'no text',
+      'sections.2.paragraphs has no text',
       {
         sections: [
           ...written().sections.slice(0, 2),
@@ -416,19 +429,19 @@ describe('article writer', () => {
       {},
     ],
     [
-      'outside the video',
+      'sections.2.atMs is 30000 ms, outside the video (0 to 28000 ms)',
       {
         sections: [...written().sections.slice(0, 2), { ...written().sections[2]!, atMs: 30_000 }],
       },
-      { field: 'sections.2.atMs' },
+      { field: 'sections.2.atMs', atMs: 30_000 },
     ],
     [
-      'outside the video',
+      'takeaways.0.atMs is -1 ms, outside the video',
       { takeaways: [{ label: 'a', text: 'b', atMs: -1 }, ...written().takeaways] },
       {},
     ],
-    ['required field is empty', { audience: '  ' }, { field: 'audience' }],
-    ['required field is empty', { title: ' # ' }, { field: 'title' }],
+    ['required field audience is empty', { audience: '  ' }, { field: 'audience' }],
+    ['required field title is empty', { title: ' # ' }, { field: 'title' }],
   ])('fails retryably when the article is unusable: %s', (message, overrides, details) => {
     let error: unknown;
     try {

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import type { ErrorDetails } from '@media-ingest/contracts';
+import { MAX_ARTICLE_SECTIONS, type ErrorDetails } from '@media-ingest/contracts';
 import { MediaError, type ArticleDraft, type ChunkOutput, type CropBox } from '@media-ingest/sdk';
 import type { CandidateFrame } from './candidates.js';
 
@@ -202,21 +202,27 @@ export function articleDraft(
   provider: string,
 ): ArticleDraft {
   const parsed = writerSchema.safeParse(output);
-  if (!parsed.success)
-    throw unusable(provider, 'fields do not match the schema', {
-      // Issue paths name fields and indices only, never content.
-      schemaPath: parsed.error.issues[0]?.path.join('.') ?? '',
+  if (!parsed.success) {
+    // Issue paths name fields and indices only, never content.
+    const schemaPath = parsed.error.issues[0]?.path.join('.') ?? '';
+    throw unusable(provider, `fields do not match the schema at ${schemaPath || 'the top level'}`, {
+      schemaPath,
     });
+  }
   const value = parsed.data;
   const { durationMs } = context;
   const within = (atMs: number, field: string): number => {
     if (!Number.isFinite(atMs) || atMs < 0 || atMs > durationMs + END_TOLERANCE_MS)
-      throw unusable(provider, 'a timestamp lies outside the video', { field, durationMs });
+      throw unusable(
+        provider,
+        `${field} is ${atMs} ms, outside the video (0 to ${durationMs} ms)`,
+        { field, atMs, durationMs },
+      );
     return Math.min(Math.round(atMs), durationMs);
   };
   const required = (raw: string, field: string, allowCode = true): string => {
     const clean = allowCode ? plainText(raw) : plainNoCode(raw);
-    if (!clean) throw unusable(provider, 'a required field is empty', { field });
+    if (!clean) throw unusable(provider, `required field ${field} is empty`, { field });
     return clean;
   };
   // Cleaned before the check: a label of only markup is empty afterwards.
@@ -230,11 +236,17 @@ export function articleDraft(
       atMs: within(item.atMs, `takeaways.${index}.atMs`),
     }));
   if (takeaways.length < 2)
-    throw unusable(provider, 'fewer than two takeaways', { takeaways: takeaways.length });
-  if (value.sections.length < 1 || value.sections.length > 16)
-    throw unusable(provider, 'the article needs one to sixteen sections', {
-      sections: value.sections.length,
-    });
+    throw unusable(
+      provider,
+      `usable takeaways: ${takeaways.length} of ${value.takeaways.length} returned; at least 2 are required`,
+      { takeaways: takeaways.length },
+    );
+  if (value.sections.length < 1 || value.sections.length > MAX_ARTICLE_SECTIONS)
+    throw unusable(
+      provider,
+      `${value.sections.length} sections returned; 1 to ${MAX_ARTICLE_SECTIONS} are allowed`,
+      { sections: value.sections.length, maxSections: MAX_ARTICLE_SECTIONS },
+    );
   const sectionStarts = value.sections.map((section, index) =>
     within(section.atMs, `sections.${index}.atMs`),
   );
@@ -243,7 +255,9 @@ export function articleDraft(
   const sections = value.sections.map((section, index) => {
     const paragraphs = section.paragraphs.map(plainText).filter(Boolean);
     if (!paragraphs.length)
-      throw unusable(provider, 'a section has no text', { field: `sections.${index}.paragraphs` });
+      throw unusable(provider, `sections.${index}.paragraphs has no text`, {
+        field: `sections.${index}.paragraphs`,
+      });
     const start = sectionStarts[index]!;
     const next = sectionStarts[index + 1];
     const frame = section.figure ? candidates.get(section.figure.frameId.trim()) : undefined;

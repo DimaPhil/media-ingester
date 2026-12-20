@@ -202,7 +202,7 @@ describe('subscription understanding', () => {
       details: { durationMs: 11_000, endMs: 12_001 },
     });
     answer([{ startMs: 500, endMs: 100, label: null }]);
-    await expect(run()).rejects.toThrow('outside the clip');
+    await expect(run()).rejects.toThrow('from 500 to 100 ms that does not fit the 11000 ms clip');
   });
   it('reports output that misses the schema as retryable invalid output with its path', async () => {
     mocks.process.mockResolvedValue({

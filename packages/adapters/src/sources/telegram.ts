@@ -97,7 +97,7 @@ function selectMedia(items: TelegramMediaItem[] | undefined, message: number): T
   if (matches.length !== 1)
     throw new MediaError(
       'invalid_source',
-      'Telegram post must contain exactly one supported media item',
+      `Telegram post must contain exactly one supported media item; it has ${matches.length}`,
       false,
       { mediaItems: matches.length },
     );

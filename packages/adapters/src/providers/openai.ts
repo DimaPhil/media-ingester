@@ -156,7 +156,7 @@ export class OpenAiProvider extends ApiProvider {
       )
         throw new MediaError(
           'provider_output_truncated',
-          'OpenAI reached its output token limit before finishing the transcript',
+          `OpenAI reached its output token limit (${outputTokens} of ${cappedOutputTokens} tokens) before finishing the transcript`,
           false,
           { provider: 'openai', model, outputTokens, maxOutputTokens: cappedOutputTokens },
         );

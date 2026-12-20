@@ -290,7 +290,7 @@ export function validateChunk(output: ChunkOutput, request: MediaRequest, chunk:
     if (range.endMs < range.startMs || range.endMs > chunk.endMs - chunk.startMs)
       throw new MediaError(
         'invalid_provider_output',
-        'Provider timestamps must fall within the chunk',
+        `Provider timestamps must fall within the chunk (0 to ${chunk.endMs - chunk.startMs} ms); got ${range.startMs} to ${range.endMs} ms`,
         true,
         { outputStartMs: range.startMs, outputEndMs: range.endMs },
       );
