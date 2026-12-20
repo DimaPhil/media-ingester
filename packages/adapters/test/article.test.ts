@@ -337,7 +337,7 @@ describe('article writer', () => {
       ],
     });
     expect(() => articleDraft(markup, context, 'codex')).toThrow(
-      '1 usable takeaways of 2 returned; at least 2 are required',
+      'usable takeaways: 1 of 2 returned; at least 2 are required',
     );
     const draft = articleDraft(
       written({ categories: ['AI', 'Databases'] }),
@@ -408,7 +408,7 @@ describe('article writer', () => {
   it.each([
     ['fields do not match the schema at title', { title: 7 }, { schemaPath: 'title' }],
     [
-      '1 usable takeaways of 2 returned',
+      'usable takeaways: 1 of 2 returned',
       { takeaways: [written().takeaways[0], { label: '', text: 'x', atMs: 1 }] },
       {},
     ],

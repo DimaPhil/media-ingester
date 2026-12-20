@@ -238,7 +238,7 @@ export function articleDraft(
   if (takeaways.length < 2)
     throw unusable(
       provider,
-      `${takeaways.length} usable takeaways of ${value.takeaways.length} returned; at least 2 are required`,
+      `usable takeaways: ${takeaways.length} of ${value.takeaways.length} returned; at least 2 are required`,
       { takeaways: takeaways.length },
     );
   if (value.sections.length < 1 || value.sections.length > MAX_ARTICLE_SECTIONS)
