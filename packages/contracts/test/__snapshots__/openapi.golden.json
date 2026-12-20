@@ -2378,7 +2378,7 @@
                                     },
                                     "sections": {
                                       "minItems": 1,
-                                      "maxItems": 16,
+                                      "maxItems": 40,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -4984,7 +4984,7 @@
                                           },
                                           "sections": {
                                             "minItems": 1,
-                                            "maxItems": 16,
+                                            "maxItems": 40,
                                             "type": "array",
                                             "items": {
                                               "type": "object",
@@ -7579,7 +7579,7 @@
                                     },
                                     "sections": {
                                       "minItems": 1,
-                                      "maxItems": 16,
+                                      "maxItems": 40,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -10167,7 +10167,7 @@
                                     },
                                     "sections": {
                                       "minItems": 1,
-                                      "maxItems": 16,
+                                      "maxItems": 40,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -12755,7 +12755,7 @@
                                     },
                                     "sections": {
                                       "minItems": 1,
-                                      "maxItems": 16,
+                                      "maxItems": 40,
                                       "type": "array",
                                       "items": {
                                         "type": "object",
@@ -16532,7 +16532,7 @@
                                 },
                                 "sections": {
                                   "minItems": 1,
-                                  "maxItems": 16,
+                                  "maxItems": 40,
                                   "type": "array",
                                   "items": {
                                     "type": "object",

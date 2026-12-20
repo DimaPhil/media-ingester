@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  MAX_ARTICLE_SECTIONS,
   articleSchema,
   processedMediaDetailsSchema,
   provenanceSchema,
@@ -94,7 +95,9 @@ export const finalizationSchema = z.strictObject({
   translation: z.strictObject({ sourceHash: name, pieces: z.array(z.string()) }).optional(),
   article: z
     .strictObject({
-      article: articleSchema.strict().extend({ sections: z.array(section).min(1).max(16) }),
+      article: articleSchema
+        .strict()
+        .extend({ sections: z.array(section).min(1).max(MAX_ARTICLE_SECTIONS) }),
       sourceLanguage: z.string().nullable(),
     })
     .optional(),

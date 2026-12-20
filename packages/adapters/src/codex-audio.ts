@@ -149,7 +149,7 @@ export async function transcribeCodexAudio(
     if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > codexAudioMaxMs)
       throw new MediaError(
         'invalid_media',
-        `Codex audio requires a clip between 1 and ${codexAudioMaxMs} milliseconds`,
+        `Codex audio requires a clip between 1 and ${codexAudioMaxMs} milliseconds; this one is ${durationMs} ms`,
         false,
         { durationMs },
       );
@@ -318,7 +318,7 @@ export function toChunkOutput(answer: string, durationMs: number, model: string)
     if (!Number.isFinite(startMs) || startMs < 0 || startMs > durationMs + lateStartMs)
       throw new MediaError(
         'subscription_invalid_output',
-        'Codex placed speech outside the audio clip',
+        `Codex placed speech at ${startMs} ms, outside the ${durationMs} ms audio clip`,
         true,
         { model, startMs, durationMs },
       );

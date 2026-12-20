@@ -71,7 +71,7 @@ function conformOutput<T>(value: unknown, parse: (value: unknown) => T, provider
     const path = error.issues[0]?.path.join('.') ?? '';
     throw invalidOutput(
       provider,
-      'Model output does not match the expected fields',
+      `Model output does not match the expected fields${path ? ` at ${path}` : ''}`,
       path ? { schemaPath: path } : {},
     );
   }
@@ -85,11 +85,11 @@ function withinClip<T extends { startMs: number; endMs: number }>(
 ): T[] {
   return items.map((item) => {
     if (item.endMs < item.startMs || item.endMs > durationMs + clipToleranceMs)
-      throw invalidOutput(provider, 'Model returned timestamps outside the clip', {
-        durationMs,
-        startMs: item.startMs,
-        endMs: item.endMs,
-      });
+      throw invalidOutput(
+        provider,
+        `Model returned a range from ${item.startMs} to ${item.endMs} ms that does not fit the ${durationMs} ms clip`,
+        { durationMs, startMs: item.startMs, endMs: item.endMs },
+      );
     return {
       ...item,
       startMs: Math.min(item.startMs, durationMs),

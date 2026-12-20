@@ -1138,7 +1138,7 @@ export class JobWorker {
       if (!piece.trim())
         throw new MediaError(
           'invalid_provider_output',
-          'Translation of non-empty text came back empty',
+          `Translation of non-empty piece ${index + 1} of ${pieces.length} came back empty`,
           true,
           { pieceIndex: index, pieces: pieces.length },
         );

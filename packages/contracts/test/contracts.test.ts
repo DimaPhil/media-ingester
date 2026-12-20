@@ -317,7 +317,7 @@ describe('wire contract', () => {
       { ...article, title: 'x'.repeat(121) },
       { ...article, takeaways: article.takeaways.slice(0, 1) },
       { ...article, sections: [] },
-      { ...article, sections: Array(17).fill(section) },
+      { ...article, sections: Array(41).fill(section) },
       {
         ...article,
         sections: [

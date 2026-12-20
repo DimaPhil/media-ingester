@@ -261,6 +261,11 @@ const articleFigureSchema = z.strictObject({
   caption: z.string().min(1),
   alt: z.string().min(1),
 });
+/**
+ * Most sections an article may have. A two-and-a-half-hour talk needs about twenty; the rest is
+ * room for longer recordings.
+ */
+export const MAX_ARTICLE_SECTIONS = 40;
 /** A downstream service parses these field names and those of articleResultSchema: add fields, never rename or remove them. */
 export const articleSchema = z.strictObject({
   title: z.string().min(1).max(120),
@@ -287,7 +292,7 @@ export const articleSchema = z.strictObject({
       }),
     )
     .min(1)
-    .max(16),
+    .max(MAX_ARTICLE_SECTIONS),
   /** "Worth watching if ..." */
   audience: z.string().min(1),
   /** Names picked from those the request prompt lists; empty when it lists none. */
