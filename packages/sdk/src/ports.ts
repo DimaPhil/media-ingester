@@ -1,4 +1,5 @@
 import type {
+  AgentProvider,
   Article,
   ArticleFrame,
   ArticleRequest,
@@ -476,7 +477,7 @@ export interface DefaultsStore {
 }
 export interface SdkOptions {
   /** Optional non-generating availability check before new subscription work. */
-  checkSubscription?(provider: 'codex' | 'claude-code', signal: AbortSignal): Promise<void>;
+  checkSubscription?(provider: AgentProvider, signal: AbortSignal): Promise<void>;
   blobs?: EvidenceBlobs;
   revisions?: Partial<
     Pick<

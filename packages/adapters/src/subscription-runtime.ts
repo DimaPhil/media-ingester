@@ -5,9 +5,8 @@ import { access, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs
 import { hostname, homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { AgentProvider } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
-
-export type SubscriptionProvider = 'codex' | 'claude-code';
 
 export async function validateCredentialHome(home: string): Promise<string> {
   if (
@@ -38,7 +37,7 @@ export async function validateCredentialHome(home: string): Promise<string> {
 
 /** Native CLIs keep auth in their dedicated stores; inherited API/proxy/tool overrides are absent. */
 export function subscriptionEnvironment(
-  provider: SubscriptionProvider,
+  provider: AgentProvider,
   credentialHome: string,
   workspace: string,
 ): NodeJS.ProcessEnv {

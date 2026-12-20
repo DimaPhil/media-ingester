@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentProvider } from '@media-ingest/contracts';
 import { MediaError } from '@media-ingest/sdk';
 import type { SubscriptionReasoner } from '../src/reasoning/reasoner.js';
 
@@ -22,7 +23,7 @@ const loggedIn = JSON.stringify({
   apiProvider: 'firstParty',
 });
 
-function reasoner(provider: 'codex' | 'claude-code', answer: unknown) {
+function reasoner(provider: AgentProvider, answer: unknown) {
   return {
     provider,
     homeSetting: provider === 'codex' ? 'MEDIA_CODEX_HOME' : 'MEDIA_CLAUDE_HOME',

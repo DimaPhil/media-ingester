@@ -1,5 +1,6 @@
+import type { AgentProvider } from '@media-ingest/contracts';
 import type { Transcriber } from '../local-asr.js';
-import type { SubscriptionProcessOptions, SubscriptionProvider } from '../subscription-runtime.js';
+import type { SubscriptionProcessOptions } from '../subscription-runtime.js';
 
 export interface SubscriptionUnderstandingOptions {
   /** Dedicated Codex credential home: Codex reasoning and the explicit Codex transcription route. */
@@ -31,7 +32,7 @@ export interface ReasoningInput {
 }
 
 export interface SubscriptionReasoner {
-  readonly provider: SubscriptionProvider;
+  readonly provider: AgentProvider;
   /** Server setting that names the credential home, reported when it is missing. */
   readonly homeSetting: string;
   credentialHome(options: SubscriptionUnderstandingOptions): string | undefined;
