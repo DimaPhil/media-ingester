@@ -243,6 +243,7 @@ describe('candidate frames', () => {
       expect.arrayContaining([5000, 9000, 13_000, 17_000, 21_000, 25_000]),
     );
   });
+  // Extracting over 100 JPEGs can exceed Vitest's five seconds on FFmpeg 7 CI runners.
   it('reads well over 100 candidate seconds', async () => {
     const directory = join(root, 'busy-candidates');
     const frames = await candidateFrames(busy, 130_000, directory, signal);
@@ -250,7 +251,7 @@ describe('candidate frames', () => {
     expect(written.length).toBeGreaterThan(100);
     expect(frames.length).toBeGreaterThan(1);
     expect(frames.length).toBeLessThanOrEqual(MAX_CANDIDATES);
-  });
+  }, 20_000);
   it('offers one frame of a video that never changes and classifies unreadable video', async () => {
     const frames = await candidateFrames(still, 12_000, join(root, 'still-candidates'), signal);
     expect(frames).toHaveLength(1);
