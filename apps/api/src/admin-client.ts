@@ -44,6 +44,7 @@ let token = '';
 let session = 0;
 let resultRequest = 0;
 let refreshPending = false;
+let refreshAgain = false;
 let historyPending = false;
 let historyExpanded = false;
 let renderedHistory = '';
@@ -64,7 +65,6 @@ let jobPending = false;
 let jobActive = false;
 let renderedJob = '';
 let jobTicker: ReturnType<typeof setInterval> | undefined;
-let cancelArmed: ReturnType<typeof setTimeout> | undefined;
 
 /** A malformed escape such as `%ZZ` cannot name a job: the page then says it is not found. */
 function decodeJobId(segment: string): string {
@@ -118,6 +118,7 @@ function signOut(message = '') {
   requests = new AbortController();
   token = '';
   refreshPending = false;
+  refreshAgain = false;
   historyPending = false;
   historyExpanded = false;
   renderedHistory = '';
@@ -134,6 +135,7 @@ function signOut(message = '') {
   byId('history-rows').replaceChildren();
   byId('active-jobs').replaceChildren();
   byId('failed-jobs').replaceChildren();
+  disarmClear();
   methodFields.replaceChildren();
   settingsStatus.textContent = '';
   saveSettings.disabled = true;
@@ -396,6 +398,21 @@ function renderActive(running: JobView[], queued: JobView[]) {
   }
 }
 
+/** Clears one failed job, or all of them, including those past the ten listed. */
+function clearFailed(button: HTMLButtonElement, id?: string) {
+  button.disabled = true;
+  const path = '/admin/failed-jobs' + (id ? '/' + id : '');
+  void request<{ cleared: number }>({ method: 'DELETE', path }, {})
+    .then(async ({ cleared }) => {
+      notice(`Cleared ${cleared} failed ${cleared === 1 ? 'job' : 'jobs'}.`);
+      await refresh();
+    })
+    .catch(report)
+    .finally(() => {
+      button.disabled = false;
+    });
+}
+
 function renderFailed(jobs: JobView[]) {
   const signature = JSON.stringify(jobs);
   if (signature === renderedFailures) return;
@@ -430,7 +447,13 @@ function renderFailed(jobs: JobView[]) {
           retry.disabled = false;
         });
     });
-    row.append(identity, retry);
+    const clear = node('button', 'Clear');
+    clear.type = 'button';
+    clear.setAttribute('aria-label', 'Clear failed job ' + shortSource(job));
+    clear.addEventListener('click', () => clearFailed(clear, job.id));
+    const actions = node('div', undefined, 'failure-actions');
+    actions.append(retry, clear);
+    row.append(identity, actions);
     container.append(row);
   }
 }
@@ -511,8 +534,14 @@ async function loadOlderHistory() {
 }
 
 async function refresh(resetHistory = false) {
-  if (!token || refreshPending) return;
+  if (!token) return;
+  if (refreshPending) {
+    // The pending one may have read the lists before the change that asked for this one.
+    refreshAgain = true;
+    return;
+  }
   refreshPending = true;
+  refreshAgain = false;
   const currentSession = session;
   byId('active-jobs').setAttribute('aria-busy', 'true');
   byId<HTMLButtonElement>('refresh').disabled = true;
@@ -547,6 +576,7 @@ async function refresh(resetHistory = false) {
       refreshPending = false;
       byId('active-jobs').setAttribute('aria-busy', 'false');
       byId<HTMLButtonElement>('refresh').disabled = false;
+      if (refreshAgain) void refresh();
     }
   }
 }
@@ -753,9 +783,7 @@ function resetJobPage() {
   jobActive = false;
   renderedJob = '';
   clearInterval(jobTicker);
-  clearTimeout(cancelArmed);
-  cancelArmed = undefined;
-  byId('job-cancel').textContent = 'Cancel job';
+  disarmCancel();
   byId('job-page').hidden = true;
   byId('job-body').hidden = true;
   byId('job-missing').hidden = true;
@@ -975,6 +1003,37 @@ function jobAction(button: HTMLButtonElement, run: () => Promise<unknown>, done:
     });
 }
 
+/**
+ * Runs `action` on a second click within five seconds, for actions without an undo. Returns a
+ * function that takes back a first click.
+ */
+function onSecondClick(id: string, prompt: string, action: (button: HTMLButtonElement) => void) {
+  const button = byId<HTMLButtonElement>(id);
+  const label = button.textContent;
+  let armed: ReturnType<typeof setTimeout> | undefined;
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = undefined;
+    button.textContent = label;
+  };
+  button.addEventListener('click', () => {
+    if (armed) {
+      disarm();
+      action(button);
+      return;
+    }
+    button.textContent = prompt;
+    armed = setTimeout(disarm, 5000);
+  });
+  return disarm;
+}
+const disarmCancel = onSecondClick('job-cancel', 'Click again to cancel', (button) => {
+  if (jobPageId) jobAction(button, () => call('cancel', { id: jobPageId }), 'Job canceled.');
+});
+const disarmClear = onSecondClick('clear-failed', 'Click again to clear all', (button) =>
+  clearFailed(button),
+);
+
 function connect(value: string) {
   signOut();
   token = value;
@@ -1003,8 +1062,8 @@ function connect(value: string) {
       await refresh(true);
       if (currentSession === session && token) {
         polling = setInterval(() => {
-          if (!document.hidden && (activeJobs || Date.now() - lastRefresh >= IDLE_POLL_MS))
-            void refresh();
+          if (document.hidden || refreshPending) return;
+          if (activeJobs || Date.now() - lastRefresh >= IDLE_POLL_MS) void refresh();
         }, ACTIVE_POLL_MS);
       }
     })
@@ -1055,23 +1114,6 @@ byId('job-missing-result').addEventListener('click', () => {
 byId('job-retry').addEventListener('click', () => {
   const button = byId<HTMLButtonElement>('job-retry');
   if (jobPageId) jobAction(button, () => call('retry', { id: jobPageId }), 'Job queued again.');
-});
-/** Cancel takes a second click within five seconds; there is no undo besides Retry. */
-byId('job-cancel').addEventListener('click', () => {
-  const button = byId<HTMLButtonElement>('job-cancel');
-  if (!jobPageId) return;
-  if (!cancelArmed) {
-    button.textContent = 'Click again to cancel';
-    cancelArmed = setTimeout(() => {
-      cancelArmed = undefined;
-      button.textContent = 'Cancel job';
-    }, 5000);
-    return;
-  }
-  clearTimeout(cancelArmed);
-  cancelArmed = undefined;
-  button.textContent = 'Cancel job';
-  jobAction(button, () => call('cancel', { id: jobPageId }), 'Job canceled.');
 });
 const saved = rememberedToken();
 if (saved) {

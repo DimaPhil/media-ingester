@@ -172,6 +172,7 @@ const authStore = new PostgresAuthStore(sql);
 const UPLOAD_BATCH = 32;
 const JOB_EXPIRY_BATCH = 100;
 const FRAME_SWEEP_BATCH = 100;
+const jobRetention = new PostgresJobRetention(sql, retention);
 const application = createApplication({
   sdk,
   sources,
@@ -180,12 +181,12 @@ const application = createApplication({
   frames,
   agents,
   authStore,
+  jobRetention,
   publicUrl: config.MEDIA_PUBLIC_URL,
   internalHosts: config.MEDIA_INTERNAL_HOSTS,
   ownerToken: config.MEDIA_OWNER_TOKEN,
   logger: (error, context) => console.error(operationalErrorLog('request_failed', error, context)),
 });
-const jobRetention = new PostgresJobRetention(sql, retention);
 const maintenance = startMaintenance({
   cleanUploads: drainAll(() => retention.drain(UPLOAD_BATCH), UPLOAD_BATCH),
   expireJobs: drainAll(() => jobRetention.drain(), JOB_EXPIRY_BATCH),

@@ -12,6 +12,8 @@ Store each successful output in owner-scoped `processed_media`, keyed by its ori
 
 Set an indexed `expires_at` on completed and failed jobs to 30 days after their terminal transition. A bounded PostgreSQL janitor runs at API startup and every minute. It removes up to 100 terminal records per pass and requires a durable result before deleting a completed job. Queued/running jobs are excluded. Retry clears expiry until the next terminal transition. Preserve an expired failed job's upload as a standalone input under the existing upload lock.
 
+The owner can clear failed jobs before they expire, one or all, from the admin page. Clearing deletes the record exactly as expiry does. It is an owner-only admin route like the processing defaults, not a catalog operation, so agents with write access cannot discard failures.
+
 Expose retained history and results through the shared REST/CLI/MCP operation catalog. The admin page uses those operations and the existing bearer authentication. Its public shell contains no private data. Owner tokens stay in tab memory. Uploaded bytes retain their existing cleanup policy; the dashboard presents source links, metadata and outputs.
 
 ## Consequences

@@ -15,6 +15,7 @@ import {
   PostgresJobRepository,
 } from '../../packages/adapters/src/postgres.js';
 import { createUploadStorage } from '../../apps/api/src/upload-storage.js';
+import { PostgresJobRetention } from '../../packages/adapters/src/job-retention.js';
 import { PostgresFrameStore } from '../../packages/adapters/src/frame-store.js';
 import { NodeEvidenceBlobs } from '../../packages/adapters/src/evidence-blobs.js';
 import { jobSchema, operationIds, type JobView } from '../../packages/contracts/src/index.js';
@@ -267,6 +268,7 @@ beforeAll(async () => {
           publicUrl: baseUrl,
           ownerToken: token,
           authStore: new PostgresAuthStore(database),
+          jobRetention: new PostgresJobRetention(database, storage.retention),
           files: storage.files,
           frames,
         });

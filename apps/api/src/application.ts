@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import type { PostgresJobRetention } from '@media-ingest/adapters';
 import { publicError } from './errors.js';
 import { createAuth, type AuthStore, type Identity } from './auth/index.js';
 import { contractHash, createDispatcher, type OperationDependencies } from './operations.js';
@@ -12,6 +14,7 @@ import { adminContentSecurityPolicy, adminPage } from './admin-page.js';
 export { contractHash };
 export interface ApplicationOptions extends OperationDependencies {
   authStore: AuthStore;
+  jobRetention: Pick<PostgresJobRetention, 'clearFailed'>;
   publicUrl: string;
   /** Extra `Host` values accepted besides the public one: names other containers reach this API by. */
   internalHosts?: readonly string[];
@@ -95,9 +98,13 @@ export function createApplication(options: ApplicationOptions) {
         c.json({ error: { code: 'payload_too_large', message: 'Request is too large' } }, 413),
     }),
   );
-  app.put('/admin/settings', async (c) => {
+  app.on(['PUT', 'DELETE'], '/admin/*', async (c, next) => {
     if (!c.get('identity').isOwner)
       return c.json({ error: { code: 'forbidden', message: 'Owner token required' } }, 403);
+    await next();
+    return;
+  });
+  app.put('/admin/settings', async (c) => {
     if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
       return c.json(
         { error: { code: 'invalid_input', message: 'Expected application/json' } },
@@ -105,6 +112,12 @@ export function createApplication(options: ApplicationOptions) {
       );
     const input: unknown = await c.req.json().catch(() => null);
     return c.json(await options.sdk.updateDefaults(input));
+  });
+  app.delete('/admin/failed-jobs/:id?', async (c) => {
+    const id = z.uuid().optional().parse(c.req.param('id'));
+    return c.json({
+      cleared: await options.jobRetention.clearFailed(c.get('identity').ownerId, id),
+    });
   });
   app.all('/mcp', async (c) => {
     const identity = c.get('identity');

@@ -137,6 +137,15 @@ beforeEach(async () => {
         nextBefore: url.searchParams.get('before') ? null : nextBefore,
       });
     }
+    if (url.pathname.startsWith('/admin/failed-jobs')) {
+      const target = url.pathname.split('/')[3];
+      const kept = jobs.filter(
+        (job) => job.status !== 'failed' || (target !== undefined && job.id !== target),
+      );
+      const cleared = jobs.length - kept.length;
+      jobs = kept;
+      return Response.json({ cleared });
+    }
     if (url.pathname.endsWith('/retry')) return Response.json({}, { status: retryStatus });
     return Response.json(record);
   });
@@ -410,6 +419,70 @@ describe('admin workspace', () => {
     expect((retry[1].headers as Record<string, string>)['x-media-contract']).toMatch(
       /^[a-f0-9]{64}$/,
     );
+  });
+
+  function failJobs(...ids: string[]) {
+    jobs = ids.map((jobId) => ({
+      ...jobs[0]!,
+      id: jobId,
+      status: 'failed',
+      error: { code: 'fixture', message: 'Source unavailable', retryable: true },
+    }));
+  }
+  const clearCalls = () =>
+    fetcher.mock.calls.filter(([, init]) => init.method === 'DELETE').map(([path]) => path);
+
+  it('clears one failed job and keeps the others', async () => {
+    failJobs(id, olderId);
+    await signIn();
+    expect(element('failed-jobs').children).toHaveLength(2);
+    button('Clear').click();
+    await vi.waitFor(() => expect(element('failed-jobs').children).toHaveLength(1));
+    expect(clearCalls()).toEqual([`/admin/failed-jobs/${id}`]);
+    expect(element('notice').textContent).toBe('Cleared 1 failed job.');
+    expect(element('failed-jobs').querySelector('a')!.getAttribute('href')).toContain(olderId);
+  });
+
+  it('clears all failed jobs on a second click within five seconds', async () => {
+    failJobs(id, olderId);
+    await signIn();
+    const clear = element('clear-failed');
+    clear.click();
+    expect(clear.textContent).toBe('Click again to clear all');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(clear.textContent).toBe('Clear all');
+    clear.click();
+    element('sign-out').click();
+    expect(clear.textContent).toBe('Clear all');
+    await signIn();
+    clear.click();
+    expect(clearCalls()).toEqual([]);
+    clear.click();
+    await vi.waitFor(() => expect(element('failures').hidden).toBe(true));
+    expect(clearCalls()).toEqual(['/admin/failed-jobs']);
+    expect(element('notice').textContent).toBe('Cleared 2 failed jobs.');
+    expect(element('failed-count').textContent).toBe('0');
+  });
+
+  it('refreshes again when a job is cleared while an older refresh is still loading', async () => {
+    failJobs(id);
+    await signIn();
+    const respond = fetcher.getMockImplementation()!;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetcher.mockImplementation(async (path: string, init: RequestInit) => {
+      const response = await respond(path, init);
+      if (path.includes('status=failed')) await held;
+      return response;
+    });
+    element('refresh').click();
+    await vi.advanceTimersByTimeAsync(0);
+    button('Clear').click();
+    await vi.waitFor(() => expect(element('notice').textContent).toContain('Cleared'));
+    release();
+    await vi.waitFor(() => expect(element('failures').hidden).toBe(true));
   });
 
   it.each([403, 404, 409, 503])('shows a bounded error for HTTP %s', async (status) => {

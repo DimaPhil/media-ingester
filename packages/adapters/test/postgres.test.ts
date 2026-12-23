@@ -237,6 +237,55 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     await database.deleteFrom('media_v3.jobs').where('id', 'in', [running.id, queued.id]).execute();
   });
 
+  it('clears failed jobs of one owner, singly or all, and keeps their uploads and other jobs', async () => {
+    const files = new NodeFiles({ workRoot });
+    const uploads = new PostgresUploadRetention(database, files);
+    const coordinatedFiles = new NodeFiles({ workRoot, uploadLifecycle: uploads });
+    const jobs = new PostgresJobRepository(database, undefined, uploads);
+    const retention = new PostgresJobRetention(database, uploads);
+    const { ownerId } = job();
+    const upload = await coordinatedFiles.upload(
+      ownerId,
+      'recording.wav',
+      Buffer.from('keep cleared input').toString('base64'),
+    );
+    const fail = async (record: ReturnType<typeof job>) => {
+      await jobs.enqueue(record);
+      const lease = (await jobs.claim(0, 60_000))!;
+      expect(lease.job.id).toBe(record.id);
+      await jobs.savePlan(record.id, lease.token, [{ index: 0, startMs: 0, endMs: 1 }], 'c', 0);
+      const error = { code: 'fixture', message: 'Failed', retryable: true };
+      await jobs.fail(record.id, lease.token, error, 0);
+      return record;
+    };
+    const single = await fail({ ...job(), ownerId });
+    const uploaded = { ...job(), ownerId };
+    uploaded.request.source = upload.source;
+    await fail(uploaded);
+    const foreign = await fail(job());
+    const retried = await fail({ ...job(), ownerId });
+    await jobs.retry(ownerId, retried.id, 0);
+
+    expect(await retention.clearFailed(ownerId, foreign.id)).toBe(0);
+    expect(await retention.clearFailed(ownerId, retried.id)).toBe(0);
+    expect(await retention.clearFailed(ownerId, single.id)).toBe(1);
+    expect(await jobs.get(ownerId, single.id)).toBeNull();
+    expect(await jobs.events(ownerId, single.id)).toBeNull();
+    expect(await jobs.get(ownerId, uploaded.id)).not.toBeNull();
+
+    expect(await retention.clearFailed(ownerId)).toBe(1);
+    expect((await jobs.list(ownerId, { limit: 20 })).map(({ id, status }) => [id, status])).toEqual(
+      [[retried.id, 'queued']],
+    );
+    expect((await jobs.get(foreign.ownerId, foreign.id))?.status).toBe('failed');
+    expect(await uploads.drain()).toBe(0);
+    expect(await coordinatedFiles.uploadMetadata(ownerId, upload.source.uri)).toBeDefined();
+    await database
+      .deleteFrom('media_v3.jobs')
+      .where('id', 'in', [retried.id, foreign.id])
+      .execute();
+  });
+
   it('paginates durable history by owner and media ID without returning full outputs', async () => {
     const first = job();
     const inputs = [first, { ...job(), ownerId: first.ownerId }, job()];

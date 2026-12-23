@@ -60,6 +60,7 @@ const provider: ProviderAdapter = {
 };
 const upload = vi.fn(async () => ({ source: { kind: 'upload', uri: randomUUID() }, size: 3 }));
 const report = vi.fn();
+const clearFailed = vi.fn(async () => 1);
 const frameId = 'ab'.repeat(32);
 const frameBytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 fixture', 'latin1');
 const readFrame = vi.fn(async (ownerId: string, id: string) =>
@@ -155,6 +156,7 @@ beforeEach(async () => {
     internalHosts: ['media-ingester-api-1:4000'],
     ownerToken,
     authStore,
+    jobRetention: { clearFailed },
     logger: report,
   });
 });
@@ -272,6 +274,30 @@ describe('application security boundary', () => {
       ).status,
     ).toBe(403);
     expect((await request('/v1/info', {}, false)).status).toBe(401);
+  });
+  it('clears one or all failed jobs for the owner token only', async () => {
+    const clear = (path = '', headers: Record<string, string> = {}) =>
+      request(`/admin/failed-jobs${path}`, { method: 'DELETE', headers });
+    const id = randomUUID();
+    const one = await clear(`/${id}`);
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ cleared: 1 });
+    expect(clearFailed).toHaveBeenLastCalledWith('owner', id);
+    expect((await clear()).status).toBe(200);
+    expect(clearFailed).toHaveBeenLastCalledWith('owner', undefined);
+    clearFailed.mockClear();
+
+    expect((await clear('/not-a-job-id')).status).toBe(400);
+    const token = 'oauth-client-test-token';
+    const expiresAt = Date.now() + 60_000;
+    await authStore.put(
+      `token:${createHash('sha256').update(token).digest('hex')}`,
+      { resource: publicUrl, scopes: ['media:read', 'media:write'], expiresAt },
+      expiresAt,
+    );
+    expect((await clear('', { authorization: `Bearer ${token}` })).status).toBe(403);
+    expect((await request('/admin/failed-jobs', { method: 'DELETE' }, false)).status).toBe(401);
+    expect(clearFailed).not.toHaveBeenCalled();
   });
   it('rejects unauthenticated streaming bodies before reading them', async () => {
     const pull = vi.fn();
@@ -575,6 +601,7 @@ describe('subscription agents', () => {
       publicUrl,
       ownerToken,
       authStore,
+      jobRetention: { clearFailed },
     });
     const models = await request('/v1/agents/claude-code/models');
     expect(models.status).toBe(200);
@@ -639,6 +666,7 @@ describe('article frames', () => {
       publicUrl,
       ownerToken,
       authStore,
+      jobRetention: { clearFailed },
     });
     expect((await request(`/v1/frames/${frameId}`)).status).toBe(404);
   });
