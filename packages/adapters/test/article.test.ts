@@ -395,16 +395,16 @@ describe('article writer', () => {
     );
     expect(draft.article.sections).toHaveLength(1);
   });
-  it('accepts twenty sections for a long talk', () => {
+  it.each([20, 41, 42, 200])('accepts %i sections for a long talk', (length) => {
     const base = written().sections[1]!;
-    const sections = Array.from({ length: 20 }, (_, index) => ({
+    const sections = Array.from({ length }, (_, index) => ({
       ...base,
       heading: `Part ${index + 1}`,
-      atMs: index * 1000,
+      atMs: index * 100,
       figure: null,
     }));
     const draft = articleDraft(written({ sections }), context, 'claude-code');
-    expect(draft.article.sections).toHaveLength(20);
+    expect(draft.article.sections).toHaveLength(length);
   });
   it.each([
     ['fields do not match the schema at title', { title: 7 }, { schemaPath: 'title' }],
@@ -413,11 +413,11 @@ describe('article writer', () => {
       { takeaways: [written().takeaways[0], { label: '', text: 'x', atMs: 1 }] },
       {},
     ],
-    ['0 sections returned; 1 to 40 are allowed', { sections: [] }, { sections: 0 }],
+    ['0 sections returned; 1 to 200 are allowed', { sections: [] }, { sections: 0 }],
     [
-      '41 sections returned; 1 to 40 are allowed',
-      { sections: Array(41).fill(written().sections[1]) },
-      { sections: 41, maxSections: 40 },
+      '201 sections returned; 1 to 200 are allowed',
+      { sections: Array(201).fill(written().sections[1]) },
+      { sections: 201, maxSections: 200 },
     ],
     [
       'sections.2.paragraphs has no text',
