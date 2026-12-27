@@ -10,7 +10,7 @@ RUN pnpm --filter @media-ingest/api deploy --legacy --prod /runtime
 # The local speech model (641 MB unpacked), pinned by SHA-256 in the script. A stage of its own
 # keeps the download cached across application changes.
 FROM node:22-bookworm-slim AS asr-model
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates bzip2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY scripts/fetch-asr-model.sh /usr/local/bin/fetch-asr-model
 RUN fetch-asr-model /opt/asr/parakeet-tdt-0.6b-v3
 

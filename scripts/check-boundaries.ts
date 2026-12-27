@@ -121,10 +121,10 @@ function detectCycles(graph: Map<string, string[]>): string[][] {
 
 const failures: string[] = [];
 const modelScript = await readFile(resolve(root, 'scripts/fetch-asr-model.sh'), 'utf8');
-const modelChecksum = /^SHA256=([a-f0-9]{64})$/m.exec(modelScript)?.[1];
+const modelId = /^MODEL_ID=([a-f0-9]{64})$/m.exec(modelScript)?.[1];
 const providers = await readFile(resolve(root, 'packages/adapters/src/providers.ts'), 'utf8');
-if (!modelChecksum || !providers.includes(`'${modelChecksum}'`))
-  failures.push('Speech cache checksum must match the pinned ASR model');
+if (!modelId || !providers.includes(`'${modelId}'`))
+  failures.push('Speech cache model ID must match the pinned ASR model');
 const rootPackage = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 if (rootPackage.version !== RELEASE_VERSION)
   failures.push('Root and contract release versions differ');
