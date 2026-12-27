@@ -20,6 +20,10 @@ export async function applyMigrations(database: Database): Promise<void> {
     await sql`CREATE TABLE IF NOT EXISTS media_v3.migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`.execute(
       transaction,
     );
+    // Bookkeeping like the ledger, so it is not a schema version an older image would refuse.
+    await sql`CREATE TABLE IF NOT EXISTS media_v3.document_checks (singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), format text NOT NULL, checked_at timestamptz NOT NULL)`.execute(
+      transaction,
+    );
     const rows = await transaction.selectFrom('media_v3.migrations').select('version').execute();
     const applied = new Set(rows.map((row) => row.version));
     for (const [version, file] of MIGRATIONS) {

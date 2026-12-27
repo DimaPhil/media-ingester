@@ -27,5 +27,6 @@
 | [0023 · Detect scene changes between keyframes and read candidate frames by seeking](0023-keyframe-scene-detection.md) | Article and overview frame selection speed, `sampler` revision 2 |
 | [0024 · Extract public web media and choose renditions within download budgets](0024-web-media-extraction-and-download-budgets.md) | HTTP pages, manifests, egress restrictions, rendition selection and size limits |
 | [0025 · Let a Codex model listen to audio chunks, on request](0025-codex-audio-input.md) | `codex` transcription, `speech: codex`, `MEDIA_CODEX_AUDIO_MODEL`, realtime engine retired |
+| [0026 · Read large stored documents only when they can have changed](0026-bounded-database-transfer.md) | Database transfer, job polling, document check in `migrate` |
 
 These records explain accepted choices. For a change that alters a boundary or recovery guarantee, add a numbered record with status, context, decision, consequences, and links to the implementing code and tests. If a new decision replaces one here, mark the earlier record superseded and link both ways. Keep operational procedures in the [README](../../README.md) and the [Ubuntu runbook](../ubuntu-deployment.md).

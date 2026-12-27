@@ -1,5 +1,6 @@
 export * from './database.js';
 export * from './postgres.js';
+export { checkStoredDocuments } from './document-check.js';
 export * from './defaults.js';
 export * from './files.js';
 export { NodeEvidenceBlobs } from './evidence-blobs.js';

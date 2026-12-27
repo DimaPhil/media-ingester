@@ -1,7 +1,7 @@
 import {
   applyMigrations,
+  checkStoredDocuments,
   createDatabase,
-  findUnreadableDocuments,
   PostgresAuthStore,
 } from '@media-ingest/adapters';
 import { unreadableAuthEntries } from './auth/records.js';
@@ -13,8 +13,14 @@ try {
   await applyMigrations(sql);
   console.log('Media schema is current');
   // Documents are validated on read, so a schema change without a backfill would fail later reads.
+  const documents = await checkStoredDocuments(sql);
+  console.log(
+    documents.since
+      ? `Document format unchanged: checked documents from ${documents.since.toISOString()} on`
+      : 'Ran a full document check',
+  );
   const failures = [
-    ...(await findUnreadableDocuments(sql)),
+    ...documents.failures,
     ...unreadableAuthEntries(await new PostgresAuthStore(sql).entries()),
   ];
   if (failures.length) {

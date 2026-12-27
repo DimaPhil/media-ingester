@@ -49,6 +49,12 @@ export interface MediaV3AuthEntries {
   value: Json;
 }
 
+export interface MediaV3DocumentChecks {
+  checked_at: Timestamp;
+  format: string;
+  singleton: Generated<boolean>;
+}
+
 export interface MediaV3Evidence {
   expires_at: Timestamp;
   id: string;
@@ -168,6 +174,7 @@ export interface MediaV3UploadRetention {
 export interface DB {
   "media_v3.article_frames": MediaV3ArticleFrames;
   "media_v3.auth_entries": MediaV3AuthEntries;
+  "media_v3.document_checks": MediaV3DocumentChecks;
   "media_v3.evidence": MediaV3Evidence;
   "media_v3.evidence_blobs": MediaV3EvidenceBlobs;
   "media_v3.job_chunks": MediaV3JobChunks;
