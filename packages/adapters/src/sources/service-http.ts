@@ -1,3 +1,5 @@
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { MediaError } from '@media-ingest/sdk';
 import { retryAfterMs } from '../retry-after.js';
@@ -33,19 +35,61 @@ async function problemType(response: Response): Promise<string | undefined> {
   }
 }
 
+type ServiceRequest = Omit<RequestInit, 'headers'> & {
+  signal: AbortSignal;
+  headers?: Record<string, string>;
+};
+
+const STALLED_BODY_MS = 5 * 60_000;
+const bodiless = new Set([204, 205, 304]);
+
+/**
+ * A GET for a service that queues requests before answering. Built-in `fetch` gives up after five
+ * minutes without headers, and asking again joins the back of the queue; here only `signal` limits
+ * that wait. A body that stalls still fails after five minutes. Redirects are returned, never
+ * followed, so credentials stay with the service.
+ */
+export function queuedFetch(
+  url: string,
+  { signal, headers = {} }: ServiceRequest,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const request = target.protocol === 'https:' ? httpsRequest : httpRequest;
+    request(target, { signal, headers }, (response) => {
+      response.setTimeout(STALLED_BODY_MS, () =>
+        response.destroy(Object.assign(new Error('Response stalled'), { code: 'ETIMEDOUT' })),
+      );
+      const status = response.statusCode ?? 502;
+      const retryAfter = response.headers['retry-after'];
+      if (bodiless.has(status)) response.resume();
+      resolve(
+        new Response(
+          bodiless.has(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>),
+          { status, headers: retryAfter ? { 'retry-after': retryAfter } : {} },
+        ),
+      );
+    })
+      .on('error', reject)
+      .end();
+  });
+}
+
 /**
  * Fetches from a fixed service endpoint; `service` names it in service-written messages. With
  * `classify`, an error answer's problem type can select a more specific failure.
+ * `transport` replaces `fetch`, e.g. with `queuedFetch`.
  */
 export async function checkedFetch(
   url: string,
-  init: RequestInit & { signal: AbortSignal },
+  init: ServiceRequest,
   service = 'Source service',
   classify?: ProblemClassifier,
+  transport: (url: string, init: ServiceRequest) => Promise<Response> = fetch,
 ): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: 'error' });
+    response = await transport(url, { ...init, redirect: 'error' });
   } catch (error) {
     throw sourceNetworkError(error, init.signal, service);
   }

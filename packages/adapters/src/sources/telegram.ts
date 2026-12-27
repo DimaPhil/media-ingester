@@ -4,6 +4,7 @@ import { safeName } from '../files.js';
 import {
   sourceUrl,
   checkedFetch,
+  queuedFetch,
   saveResponse,
   serviceJson,
   type ProblemClassifier,
@@ -183,11 +184,13 @@ export class TelegramSource extends DownloadSource {
       !matchesMediaId(itemId, message)
     )
       throw new MediaError('invalid_source', 'Invalid resolved Telegram media reference');
+    // The proxy runs few downloads at once and sends headers only when this one starts.
     const response = await checkedFetch(
       this.telegramUrl(`/chats/${chatId}/messages/${message}/media/${encodeURIComponent(itemId)}`),
       { signal, headers: this.telegramHeaders() },
       service,
       proxyProblem,
+      queuedFetch,
     );
     return saveResponse(response, target, signal, service);
   }

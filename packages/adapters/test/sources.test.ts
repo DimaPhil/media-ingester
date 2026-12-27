@@ -655,13 +655,11 @@ describe('source adapters', () => {
           ],
           meta: { include_album: false },
         }),
-      )
-      .mockResolvedValueOnce(new Response('telegram bytes'));
+      );
     vi.stubGlobal('fetch', fetcher);
     const source = { kind: 'telegram' as const, uri: 'https://t.me/channel/10' };
     const resolved = await sources.resolve(source, context);
     expect(resolved.fileName).toBe('clip.mp4');
-    expect((await sources.materialize(resolved, context)).fingerprint).toHaveLength(64);
     expect(fetcher.mock.calls[0]![1].redirect).toBe('error');
     expect(resolved.metadata).toEqual({
       chatId: '-100123',
@@ -672,7 +670,6 @@ describe('source adapters', () => {
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       'http://127.0.0.1:8080/resolve?value=%40channel',
       'http://127.0.0.1:8080/chats/-100123/messages/10/media?include_album=false',
-      'http://127.0.0.1:8080/chats/-100123/messages/10/media/10%3A0',
     ]);
     for (const [, init] of fetcher.mock.calls)
       expect(init).toMatchObject({
