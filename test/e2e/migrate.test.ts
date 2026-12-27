@@ -56,7 +56,7 @@ it('refuses a missing or incomplete schema at startup, migrates repeatably and c
       });
       await sql`DROP SCHEMA media_v3 CASCADE`.execute(database);
 
-      await invoke('migrate');
+      expect((await invoke('migrate')).stdout).toContain('Checked every stored document');
       const ledger = await database.selectFrom('media_v3.migrations').selectAll().execute();
       expect(ledger).toEqual(
         Array.from({ length: LATEST_MIGRATION_VERSION }, (_, index) => ({
@@ -65,7 +65,7 @@ it('refuses a missing or incomplete schema at startup, migrates repeatably and c
         })),
       );
       // Repeating the migration changes nothing.
-      await invoke('migrate');
+      expect((await invoke('migrate')).stdout).toContain('Document format unchanged');
       expect(await database.selectFrom('media_v3.migrations').selectAll().execute()).toEqual(
         ledger,
       );

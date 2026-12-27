@@ -14,6 +14,7 @@ import {
   PostgresAuthStore,
   PostgresJobRepository,
 } from '../src/postgres.js';
+import { checkStoredDocuments } from '../src/document-check.js';
 import { NodeFiles } from '../src/files.js';
 import { PostgresDefaults } from '../src/defaults.js';
 import { PostgresUploadRetention } from '../src/upload-retention.js';
@@ -1317,11 +1318,97 @@ describe.skipIf(!url)('PostgreSQL persistence integration', () => {
     );
     expect((await mine()).map((failure) => failure.slice(0, failure.indexOf(':')))).toEqual([
       `job ${input.id}`,
-      `job ${input.id} answer chunk 0`,
       `result ${input.id}`,
     ]);
+    // A chunk is read again only while its job can still run.
+    await sql`UPDATE media_v3.jobs SET status = 'queued', stage = 'queued' WHERE id = ${input.id}`.execute(
+      database,
+    );
+    expect((await mine()).map((failure) => failure.slice(0, failure.indexOf(':')))).toContain(
+      `job ${input.id} answer chunk 0`,
+    );
+    // A result that outlived its job is still checked.
     await database.deleteFrom('media_v3.jobs').where('id', '=', input.id).execute();
+    expect((await mine()).map((failure) => failure.slice(0, failure.indexOf(':')))).toEqual([
+      `result ${input.id}`,
+    ]);
     await database.deleteFrom('media_v3.results').where('id', '=', input.id).execute();
+  });
+  it('checks every document once per document format, then only rows written since', async () => {
+    const old = job();
+    const recent = job();
+    // Only a clean check is recorded, and other tests leave rows that are unreadable on purpose.
+    await sql`TRUNCATE media_v3.jobs, media_v3.results, media_v3.evidence CASCADE`.execute(
+      database,
+    );
+    for (const input of [old, recent]) await repository.enqueue(input);
+    await sql`UPDATE media_v3.jobs SET updated_at = now() - interval '1 day' WHERE id = ${old.id}`.execute(
+      database,
+    );
+    await sql`UPDATE media_v3.jobs SET updated_at = now() WHERE id = ${recent.id}`.execute(
+      database,
+    );
+    const breakRequests = () =>
+      database
+        .updateTable('media_v3.jobs')
+        .set({ request: sql`jsonb_set(request, '{kind}', '"bogus"')` })
+        .where('id', 'in', [old.id, recent.id])
+        .execute();
+    const found = async () => {
+      const { failures, since } = await checkStoredDocuments(database);
+      return {
+        full: since === null,
+        old: failures.some((failure) => failure.includes(old.id)),
+        recent: failures.some((failure) => failure.includes(recent.id)),
+      };
+    };
+    await database.deleteFrom('media_v3.document_checks').execute();
+    try {
+      expect(await found()).toEqual({ full: true, old: false, recent: false });
+      await breakRequests();
+      expect(await found()).toEqual({ full: false, old: false, recent: true });
+      // Another version checked last, so every row is read; a failed check is not recorded.
+      await database.updateTable('media_v3.document_checks').set({ format: 'other' }).execute();
+      expect(await found()).toEqual({ full: true, old: true, recent: true });
+      expect(await found()).toEqual({ full: true, old: true, recent: true });
+    } finally {
+      await database.deleteFrom('media_v3.document_checks').execute();
+      await database.deleteFrom('media_v3.jobs').where('id', 'in', [old.id, recent.id]).execute();
+    }
+  });
+  it('transfers a job request once however often the job is read', async () => {
+    const input = job();
+    const prompt = 'p'.repeat(5000);
+    input.request = {
+      kind: 'understanding',
+      source: { kind: 'http', uri: 'https://example.com/video.mp4' },
+      provider: 'google-gemini',
+      prompt,
+    };
+    await repository.enqueue(input);
+    const rows: unknown[] = [];
+    const reader = new PostgresJobRepository(
+      database.withPlugin({
+        transformQuery: ({ node }) => node,
+        transformResult: async ({ result }) => {
+          rows.push(...result.rows);
+          return result;
+        },
+      }),
+    );
+    const views = [
+      await reader.get(input.ownerId, input.id),
+      await reader.get(input.ownerId, input.id),
+      ...(await reader.list(input.ownerId, { limit: 10 })),
+    ];
+    expect(views.map((view) => view?.request)).toEqual([
+      input.request,
+      input.request,
+      input.request,
+    ]);
+    expect(rows.map((row) => JSON.stringify(row).includes(prompt))).toEqual([true, false, false]);
+    // Knowing the request grants nothing to another owner.
+    expect(await reader.get(`${input.ownerId}-other`, input.id)).toBeNull();
   });
   it('lists only unexpired auth entries', async () => {
     let now = 100;

@@ -89,7 +89,9 @@ type JobColumns = Pick<
   | 'created_at'
   | 'updated_at'
 >;
-type SnapshotRow = JobColumns & {
+type SnapshotRow = Omit<JobColumns, 'request'> & {
+  /** Null when the caller already holds the request of this job. */
+  request: JobRow['request'] | null;
   output: ResultRow['output'] | null;
   reused_from: string | null;
   totalChunks: number;
@@ -117,8 +119,38 @@ async function countChunks(tx: DatabaseTransaction, id: string): Promise<ChunkCo
   return row;
 }
 
-/** Job views need documents only for request, settings and error, never plans or drafts. */
-function jobReads(db: Database, ownerId: string) {
+type KnownRequests = ReadonlyMap<string, JobRow['request']>;
+
+const MAX_KNOWN_REQUESTS = 256;
+
+/**
+ * Requests this process has read, most recently used last. No statement updates a stored request,
+ * so an entry never goes stale. Clients poll a job every few seconds while it runs, and its prompt
+ * is most of the row: without this each poll would transfer it from the database again.
+ */
+class RequestMemory {
+  private readonly requests = new Map<string, JobRow['request']>();
+
+  /** The remembered requests of these jobs, or of every remembered job. */
+  known(id?: string): KnownRequests {
+    if (id === undefined) return new Map(this.requests);
+    const request = this.requests.get(id);
+    return new Map(request ? [[id, request]] : []);
+  }
+
+  remember(id: string, request: JobRow['request']): void {
+    this.requests.delete(id);
+    this.requests.set(id, request);
+    if (this.requests.size > MAX_KNOWN_REQUESTS)
+      this.requests.delete(this.requests.keys().next().value!);
+  }
+}
+
+/**
+ * Job views need documents only for request, settings and error, never plans or drafts. A request
+ * the caller already knows is left in the database.
+ */
+function jobReads(db: Database, ownerId: string, known: KnownRequests = new Map()) {
   const saved = (stage: 'answer' | 'speech') =>
     sql<number>`(SELECT count(*)::integer FROM media_v3.job_chunks AS chunk WHERE chunk.job_id = jobs.id AND chunk.stage = ${stage})`;
   return db
@@ -131,7 +163,11 @@ function jobReads(db: Database, ownerId: string) {
       'jobs.owner_id',
       'jobs.idempotency_key',
       'jobs.submitted_hash',
-      'jobs.request',
+      sql<
+        JobRow['request'] | null
+      >`CASE WHEN jobs.id = ANY(${[...known.keys()]}::uuid[]) THEN NULL ELSE jobs.request END`.as(
+        'request',
+      ),
       'jobs.status',
       'jobs.stage',
       'jobs.attempt',
@@ -212,9 +248,11 @@ async function loadHeader(tx: DatabaseTransaction, row: JobRow): Promise<Header>
   return readHeader(row, await countChunks(tx, row.id));
 }
 
-function readSnapshot(row: SnapshotRow): JobSnapshot {
+function readSnapshot(row: SnapshotRow, known: KnownRequests = new Map()): JobSnapshot {
+  const request = row.request ?? known.get(row.id);
+  if (!request) throw new MediaError('invalid_state', `Job ${row.id} has no request`);
   const snapshot: JobSnapshot = {
-    ...jobFields(row, row),
+    ...jobFields({ ...row, request }, row),
     ...(row.settings ? { settings: row.settings } : {}),
   };
   assertJobHeaderInvariants({ ...snapshot, plan: null, totalChunks: 0, completedChunks: 0 });
@@ -358,11 +396,12 @@ async function eachPage<Row extends { id: string }>(
 }
 
 /**
- * Reads every stored job, chunk, evidence and result document with the schemas and invariants
- * the service reads them with, and describes each row this version cannot read. Run after
- * migrations so a document change without a backfill fails the deploy, not a later read.
+ * Reads the stored job, chunk, evidence and result documents with the schemas and invariants the
+ * service reads them with, and describes each row this version cannot read. `since` leaves out
+ * rows last written before it. Each result is read once, with its job while that exists. Saved
+ * chunks of a completed job are left out: nothing reads them again.
  */
-export async function findUnreadableDocuments(db: Database): Promise<string[]> {
+export async function findUnreadableDocuments(db: Database, since?: Date): Promise<string[]> {
   const failures: string[] = [];
   const check = (row: string, read: () => unknown) => {
     try {
@@ -378,27 +417,49 @@ export async function findUnreadableDocuments(db: Database): Promise<string[]> {
       await eachPage(
         (after) => {
           let query = fullRows(tx)
-            .select(
+            .select([
               sql<number>`(SELECT count(*)::integer FROM media_v3.job_chunks AS chunk WHERE chunk.job_id = jobs.id AND chunk.stage = 'answer')`.as(
                 'answer_chunks',
               ),
-            )
+              'results.external_id as result_external_id',
+              'results.request as result_request',
+              'results.details as result_details',
+              'results.fingerprint as result_fingerprint',
+              'results.created_at as result_created_at',
+              'results.completed_at as result_completed_at',
+            ])
             .orderBy('jobs.id')
             .limit(VERIFY_PAGE);
+          if (since) query = query.where('jobs.updated_at', '>', since);
           if (after) query = query.where('jobs.id', '>', after);
           return query.execute();
         },
         async (rows) => {
-          for (const row of rows)
+          for (const row of rows) {
             check(`job ${row.id}`, () => readHeader(row, { answer: row.answer_chunks, speech: 0 }));
+            if (row.output !== null)
+              check(`result ${row.id}`, () =>
+                processedMediaSchema.parse({
+                  ...resultFields({
+                    id: row.id,
+                    external_id: row.result_external_id!,
+                    request: row.result_request!,
+                    details: row.result_details,
+                    fingerprint: row.result_fingerprint,
+                    created_at: row.result_created_at!,
+                    completed_at: row.result_completed_at!,
+                    reused_from: row.reused_from,
+                  }),
+                  result: row.output,
+                }),
+              );
+          }
+          const unfinished = rows.filter((row) => row.status !== 'completed').map((row) => row.id);
+          if (!unfinished.length) return;
           const chunks = await tx
             .selectFrom('media_v3.job_chunks')
             .select(['job_id', 'stage', 'chunk_index', 'output'])
-            .where(
-              'job_id',
-              'in',
-              rows.map((row) => row.id),
-            )
+            .where('job_id', 'in', unfinished)
             .execute();
           for (const chunk of chunks)
             check(`job ${chunk.job_id} ${chunk.stage} chunk ${chunk.chunk_index}`, () =>
@@ -414,6 +475,8 @@ export async function findUnreadableDocuments(db: Database): Promise<string[]> {
             .select(evidenceBlobs)
             .orderBy('evidence.id')
             .limit(VERIFY_PAGE);
+          // Evidence has no write time, but it always expires after it was written.
+          if (since) query = query.where('evidence.expires_at', '>', since);
           if (after) query = query.where('evidence.id', '>', after);
           return query.execute();
         },
@@ -421,14 +484,26 @@ export async function findUnreadableDocuments(db: Database): Promise<string[]> {
           for (const row of rows) check(`evidence ${row.id}`, () => readEvidence(row));
         },
       );
+      // Results that outlived their job.
       await eachPage(
         (after) => {
           let query = tx
-            .selectFrom('media_v3.results')
-            .selectAll()
-            .orderBy('id')
+            .selectFrom('media_v3.results as results')
+            .selectAll('results')
+            .where(({ not, exists, selectFrom }) =>
+              not(
+                exists(
+                  selectFrom('media_v3.jobs as job')
+                    .select('job.id')
+                    .whereRef('job.id', '=', 'results.id')
+                    .whereRef('job.owner_id', '=', 'results.owner_id'),
+                ),
+              ),
+            )
+            .orderBy('results.id')
             .limit(VERIFY_PAGE);
-          if (after) query = query.where('id', '>', after);
+          if (since) query = query.where('results.completed_at', '>', since);
+          if (after) query = query.where('results.id', '>', after);
           return query.execute();
         },
         (rows) => {
@@ -556,6 +631,8 @@ async function writeJob(
 
 /** Row locks serialize checkpoints, while lease tokens fence out superseded workers. */
 export class PostgresJobRepository implements JobRepository {
+  private readonly requests = new RequestMemory();
+
   constructor(
     private readonly db: Database,
     private readonly clock?: () => number,
@@ -641,8 +718,11 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async get(ownerId: string, id: string): Promise<JobSnapshot | null> {
-    const row = await jobReads(this.db, ownerId).where('jobs.id', '=', id).executeTakeFirst();
-    return row ? readSnapshot(row) : null;
+    const known = this.requests.known(id);
+    const row = await jobReads(this.db, ownerId, known)
+      .where('jobs.id', '=', id)
+      .executeTakeFirst();
+    return row ? this.readRow(row, known) : null;
   }
   async findSubmission(
     ownerId: string,
@@ -662,14 +742,20 @@ export class PostgresJobRepository implements JobRepository {
     });
   }
   async list(ownerId: string, input: ListJobs): Promise<JobSnapshot[]> {
-    let query = jobReads(this.db, ownerId);
+    const known = this.requests.known();
+    let query = jobReads(this.db, ownerId, known);
     if (input.status) query = query.where('jobs.status', '=', input.status);
     const rows = await query
       .orderBy('jobs.created_at', 'desc')
       .orderBy('jobs.id', 'desc')
       .limit(Math.max(1, Math.min(100, Math.floor(input.limit))))
       .execute();
-    return rows.map(readSnapshot);
+    return rows.map((row) => this.readRow(row, known));
+  }
+  private readRow(row: SnapshotRow, known: KnownRequests): JobSnapshot {
+    const snapshot = readSnapshot(row, known);
+    this.requests.remember(row.id, row.request ?? known.get(row.id)!);
+    return snapshot;
   }
 
   async claim(_now: number, leaseMs: number): Promise<Lease | null> {
