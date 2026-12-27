@@ -153,7 +153,7 @@ Schema changes ship as explicit migrations: the API starts only on the exact `me
 2. Pause producers and let accepted jobs finish. Stop the API, snapshot the database and volume together and tag the running image for rollback.
 3. Run `node dist/migrate.js` and continue only if it succeeds. Start the service and verify `/healthz`, authenticated `info`, `media methods` and one job of each kind you use, including history and figure retrieval.
 
-**Rollback:** stop the new service, restore the paired snapshot if the migration changed the schema, and start the tagged image.
+**Rollback:** stop the new service, restore the paired snapshot if a numbered migration ran, and start the tagged image.
 
 ## Verification
 
