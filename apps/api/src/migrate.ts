@@ -16,8 +16,8 @@ try {
   const documents = await checkStoredDocuments(sql);
   console.log(
     documents.since
-      ? `Document format unchanged: checked rows written since ${documents.since.toISOString()}`
-      : 'Checked every stored document',
+      ? `Document format unchanged: checked documents from ${documents.since.toISOString()} on`
+      : 'Ran a full document check',
   );
   const failures = [
     ...documents.failures,
