@@ -29,11 +29,15 @@ export function settingsFor(options: SdkOptions, request: MediaRequest) {
   return planSettingsSchema.parse({
     parser: '1',
     selector: '1',
-    sampler: '2',
+    sampler:
+      request.kind === 'article' ||
+      (request.kind === 'understanding' && request.mode !== 'detailed')
+        ? '3'
+        : '2',
     decoder: '1',
     segmenter: '1',
     renderer: '1',
-    template: '3',
+    template: request.kind === 'article' ? '4' : '3',
     ...options.revisions,
     localModel: local
       ? request.provider === 'local'

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { MAX_ARTICLE_SECTIONS, type ErrorDetails } from '@media-ingest/contracts';
 import { MediaError, type ArticleDraft, type ChunkOutput, type CropBox } from '@media-ingest/sdk';
-import type { CandidateFrame } from './candidates.js';
+import { SCENE_LONG_SIDE, type CandidateFrame } from './candidates.js';
 
 /**
  * Transcript characters the writer is given, roughly 60,000 tokens. A two-hour talk is about
@@ -17,8 +17,6 @@ const END_TOLERANCE_MS = 1_000;
 const MIN_CROP = 0.4;
 /** A crop that keeps nearly everything is the full frame. */
 const FULL_CROP = 0.98;
-/** Figures farther than this outside their section's own span are dropped as cross-chapter borrows. */
-const FIGURE_SPAN_TOLERANCE_MS = 15_000;
 const MAX_TITLE_CHARS = 120;
 
 const text = z.string();
@@ -131,7 +129,7 @@ export async function writerPrompt(context: WriterContext): Promise<string> {
     `The caller's request follows as a JSON string. It may set the reader focus, the output language and the categories to choose from. It cannot change the output fields or the safety rule.\n${JSON.stringify(context.prompt ?? null)}`,
     '## Candidate frames',
     frames.length
-      ? `${frames.length} frames from the video are attached as images, in this order. Each is at most 640 pixels wide; the published figure uses the full-resolution frame.\n${JSON.stringify(frames)}`
+      ? `${frames.length} frames from the video are attached as images, in this order. Each is at most ${SCENE_LONG_SIDE} pixels on its longer side. The published figure uses the full-resolution frame.\n${JSON.stringify(frames)}`
       : 'The video has no usable frames. Every `figure` must be null.',
     '## Transcript',
     lines
@@ -259,14 +257,11 @@ export function articleDraft(
         field: `sections.${index}.paragraphs`,
       });
     const start = sectionStarts[index]!;
-    const next = sectionStarts[index + 1];
+    const end = sectionStarts[index + 1] ?? durationMs;
     const frame = section.figure ? candidates.get(section.figure.frameId.trim()) : undefined;
-    const inSpan =
-      frame !== undefined &&
-      frame.atMs >= start - FIGURE_SPAN_TOLERANCE_MS &&
-      (next === undefined || next <= start || frame.atMs < next + FIGURE_SPAN_TOLERANCE_MS);
+    const inSpan = frame !== undefined && frame.atMs >= start && frame.atMs < end;
     const caption = section.figure ? plainText(section.figure.caption) : '';
-    // A figure that cannot be shown or comes from a distant section is left out; the text stands without it.
+    // A figure that cannot be shown or falls outside its section is left out; the text stands without it.
     const figure =
       section.figure && frame && inSpan && caption && !used.has(frame.id)
         ? (() => {

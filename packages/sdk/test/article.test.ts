@@ -212,6 +212,20 @@ describe('article jobs', () => {
     ]);
   });
 
+  it('refreshes old scene previews and article drafts while reusing speech', async () => {
+    const revisions: SdkOptions['revisions'] = { sampler: '2', template: '3' };
+    const { sdk, provider, articles } = fixture({ revisions });
+    for (const key of ['sampler', 'template', null] as const) {
+      const job = await sdk.submit('alice', request);
+      await sdk.runNext();
+      expect((await sdk.get('alice', job.id)).status).toBe('completed');
+      if (key) delete revisions[key];
+    }
+    expect(provider.process).toHaveBeenCalledOnce();
+    expect(provider.visuals).toHaveBeenCalledTimes(2);
+    expect(articles.write).toHaveBeenCalledTimes(3);
+  });
+
   it('reuses the saved transcript and draft when a failed job is retried', async () => {
     const render = vi
       .fn<ArticleAdapter['render']>()

@@ -8,7 +8,7 @@ import {
   type Chunk,
   type PreparedFrame,
 } from '@media-ingest/sdk';
-import { candidateFrames } from './article/candidates.js';
+import { candidateFrames, sceneScale } from './article/candidates.js';
 import { runCommand } from './run-command.js';
 import { mediaInputPolicy, photoFrameMs, photoInput, unreadable } from './media-input.js';
 import { withSubscriptionDeadline } from './subscription-runtime.js';
@@ -83,7 +83,9 @@ export async function prepareVisuals(
             '-frames:v',
             '1',
             '-vf',
-            'scale=640:640:force_original_aspect_ratio=decrease',
+            strategy === 'scenes'
+              ? sceneScale
+              : 'scale=640:640:force_original_aspect_ratio=decrease',
             // Without a frame, ffmpeg 7+ cannot pick the JPEG pixel format and exits non-zero.
             '-pix_fmt',
             'yuvj420p',

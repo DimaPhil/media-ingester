@@ -13,6 +13,7 @@ import {
   candidateFrames,
   candidateSeconds,
   differenceHash,
+  fitSceneBudget,
   hammingDistance,
   MAX_CANDIDATES,
   selectDistinct,
@@ -160,13 +161,13 @@ function written(overrides: Record<string, unknown> = {}) {
         heading: 'Checks beat prose',
         atMs: 9000,
         paragraphs: ['- A [link](https://x.test) here.'],
-        figure: null,
+        figure: figure('f02'),
       },
       {
         heading: 'What is the payoff?',
         atMs: 12_000,
         paragraphs: ['Reverts fell.'],
-        figure: figure('f02'),
+        figure: null,
       },
     ],
     audience: 'Worth watching if you lead a team.',
@@ -211,6 +212,33 @@ describe('candidate frames', () => {
     expect(spread([1, 2, 3, 4, 5, 6, 7, 8, 9], 3)).toEqual([1, 5, 9]);
     expect(spread([1, 2, 3], 1)).toEqual([1]);
     expect(spread([1, 2], 5)).toEqual([1, 2]);
+  });
+  it('spreads large JPEGs across the video within the base64 budget', () => {
+    const frames = Array.from({ length: 40 }, (_, index) => ({ index, size: 256 * 1024 }));
+    const selected = fitSceneBudget(frames);
+    expect(selected).toHaveLength(23);
+    expect(selected[0]).toBe(frames[0]);
+    expect(selected.at(-1)).toBe(frames.at(-1));
+    expect(fitSceneBudget([])).toEqual([]);
+  });
+  it.each([
+    ['320x180', '320x180'],
+    ['1920x1080', '1280x720'],
+    ['1080x1920', '720x1280'],
+  ])('bounds %s candidates without upscaling', async (size, expected) => {
+    const video = join(root, size + '.mp4');
+    await ffmpeg(['-f', 'lavfi', '-i', `color=s=${size}:r=1:d=1`], video);
+    const [frame] = await candidateFrames(video, 1000, join(root, size), signal);
+    const { stdout } = await run('ffprobe', [
+      '-v',
+      'error',
+      '-show_entries',
+      'stream=width,height',
+      '-of',
+      'csv=p=0:s=x',
+      frame!.path,
+    ]);
+    expect(stdout.trim()).toBe(expected);
   });
   it('finds each slide of a real video once, a second after it appears', async () => {
     const frames = await candidateFrames(slides, 28_000, join(root, 'candidates'), signal);
@@ -277,6 +305,8 @@ describe('article writer', () => {
     expect(prompt).toContain(JSON.stringify(context.prompt));
     expect(prompt).toContain('[{"id":"f01","atMs":5000},{"id":"f02","atMs":9000}]');
     expect(prompt).toContain('[1000] First point.\n[9000] Second point.');
+    expect(prompt).toContain('1280 pixels on its longer side');
+    expect(prompt).toContain('section.atMs <= figure.atMs < nextSection.atMs');
     expect(prompt).toContain('between 0 and 28000');
     const silent = await writerPrompt({ ...context, candidates: [], prompt: undefined });
     expect(silent).toContain('Every `figure` must be null');
@@ -316,12 +346,16 @@ describe('article writer', () => {
           paragraphs: ['Uses `useEffect` bans.'],
           figure: { atMs: 5000, caption: 'What to notice', alt: 'A chart with bars' },
         },
-        { heading: 'Checks beat prose', atMs: 9000, paragraphs: ['A link here.'] },
+        {
+          heading: 'Checks beat prose',
+          atMs: 9000,
+          paragraphs: ['A link here.'],
+          figure: { atMs: 9000, caption: 'What to notice', alt: 'A chart with bars' },
+        },
         {
           heading: 'What is the payoff?',
           atMs: 12_000,
           paragraphs: ['Reverts fell.'],
-          figure: { atMs: 9000, caption: 'What to notice', alt: 'A chart with bars' },
         },
       ],
       audience: 'Worth watching if you lead a team.',
@@ -347,16 +381,44 @@ describe('article writer', () => {
     );
     expect(draft.article.categories).toEqual(['Databases']);
   });
+  it.each([
+    [999, false],
+    [1000, true],
+    [8999, true],
+    [9000, false],
+    [9001, false],
+  ] as const)('checks the section boundary at %i ms', (atMs, accepted) => {
+    const draft = draftOf(written(), [{ ...candidates[0]!, atMs }]);
+    expect(Boolean(draft.article.sections[0]!.figure)).toBe(accepted);
+  });
+  it('allows the next section to use its opening frame and excludes the video end', () => {
+    const sections = written().sections;
+    const draft = draftOf(
+      written({
+        sections: [
+          { ...sections[0]!, figure: figure('f02') },
+          sections[1]!,
+          { ...sections[2]!, figure: figure('f01') },
+        ],
+      }),
+      [{ ...candidates[0]!, atMs: context.durationMs }, candidates[1]!],
+    );
+    expect(draft.article.sections.map((s) => s.figure?.atMs)).toEqual([undefined, 9000, undefined]);
+  });
   it('drops a figure that names an unknown or repeated frame or has no caption, and a bad crop', () => {
     const sections = written().sections;
     const draft = articleDraft(
       written({
         sections: [
           { ...sections[0]!, figure: figure('f01', { x: 0.2, y: 0.1, w: 0.7, h: 0.8 }) },
-          { ...sections[1]!, figure: figure('f01') },
-          { ...sections[2]!, figure: figure('f99') },
-          { ...sections[2]!, figure: { ...figure('f02'), caption: ' ' } },
-          { ...sections[2]!, figure: { ...figure('f02', { x: 0, y: 0, w: 0.2, h: 1 }), alt: '' } },
+          { ...sections[1]!, atMs: 6000, figure: figure('f01') },
+          { ...sections[2]!, atMs: 7000, figure: figure('f99') },
+          { ...sections[2]!, atMs: 8000, figure: { ...figure('f02'), caption: ' ' } },
+          {
+            ...sections[2]!,
+            atMs: 9000,
+            figure: { ...figure('f02', { x: 0, y: 0, w: 0.2, h: 1 }), alt: '' },
+          },
         ],
         takeaways: [...written().takeaways, ...written().takeaways, ...written().takeaways],
         categories: ['AI agents'],
@@ -567,7 +629,7 @@ describe('figure rendering', () => {
   it('stores full-resolution WebP frames, applies a crop and drops a frame past the end', async () => {
     const { store, stored } = memoryStore();
     const sections = written().sections;
-    const draft = draftOf(
+    const draft = articleDraft(
       written({
         sections: [
           sections[0]!,
@@ -575,8 +637,11 @@ describe('figure rendering', () => {
           { ...sections[2]!, figure: figure('f03') },
         ],
       }),
-      [...candidates, { id: 'f03', atMs: 90_000, path: '/c/frame-90.jpg' }],
+      // The video stream ends before the declared duration.
+      { ...context, durationMs: 100_000, candidates: [...candidates, { id: 'f03', atMs: 90_000 }] },
+      'claude-code',
     );
+    expect(draft.article.sections[2]!.figure?.atMs).toBe(90_000);
     const { article, frames } = await renderFigures(
       { videoPath: slides, draft, directory: join(root, 'figures'), owner: 'owner', jobId: 'job' },
       store,
@@ -663,7 +728,10 @@ describe('article adapter', () => {
     expect(frames.every((frame) => frame.bytes[0] === 255 && frame.bytes[1] === 216)).toBe(true);
   });
   it('uses prepared frames in one writer call and renders selected frames', async () => {
-    const { articles, run, transcribe, stored, job, files } = await setup();
+    const sections = written().sections;
+    const { articles, run, transcribe, stored, job, files } = await setup(
+      written({ sections: [sections[0], { ...sections[1], figure: figure('f03') }, sections[2]] }),
+    );
     const input = { artifact: { ...video, uri: slides }, inspection, request };
     const provider = new NodeProviders();
     const frames = await provider.visuals(
@@ -688,7 +756,7 @@ describe('article adapter', () => {
     expect(JSON.parse(sent.jsonSchema)).not.toHaveProperty('$schema');
     expect(JSON.parse(sent.jsonSchema).required).toContain('sourceLanguage');
     const rendered = await articles.render({ ...input, draft }, job);
-    expect(rendered.frames.map((frame) => frame.atMs)).toEqual([1000, 5000]);
+    expect(rendered.frames.map((frame) => frame.atMs)).toEqual([1000, 9000]);
     expect(stored.size).toBe(2);
     expect((await stat(join(files.workspace(job), 'article-figures', 'figure-0.webp'))).size).toBe(
       rendered.frames[0]!.bytes,

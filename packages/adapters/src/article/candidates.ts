@@ -19,6 +19,19 @@ export interface CandidateOptions {
 
 /** Most frames the writer is shown. */
 export const MAX_CANDIDATES = 40;
+export const SCENE_LONG_SIDE = 1280;
+export const sceneScale = `scale='min(iw,${SCENE_LONG_SIDE})':'min(ih,${SCENE_LONG_SIDE})':force_original_aspect_ratio=decrease`;
+
+/** Claude encodes each JPEG separately. Reserve 2 MiB of the 10 MiB CLI input for text and JSON. */
+export function fitSceneBudget<T extends { size: number }>(frames: T[]): T[] {
+  for (let count = frames.length; count > 0; count--) {
+    const selected = spread(frames, count);
+    const encoded = selected.reduce((sum, frame) => sum + 4 * Math.ceil(frame.size / 3), 0);
+    if (encoded <= 8 * 1024 * 1024) return selected;
+  }
+  return [];
+}
+
 /** Scene score between two sampled frames above which the picture counts as changed. */
 const SCENE_THRESHOLD = 0.05;
 /**
@@ -110,7 +123,7 @@ const SAMPLING = 'fps=1:round=up,';
  * Finds up to 40 distinct frames worth showing the writer. Scene changes are detected between
  * keyframes, which are copied out and decoded alone (a two-hour video takes seconds instead of
  * minutes), or between per-second samples of the whole video when keyframes are sparse. Each
- * chosen second is then read by seeking, like the article's figures, as a JPEG of at most 640
+ * chosen second is then read by seeking, like the article's figures, as a JPEG of at most 1280
  * pixels with a tiny grayscale thumbnail for duplicate detection.
  */
 export async function candidateFrames(
@@ -185,7 +198,7 @@ export async function candidateFrames(
   const jpegPath = (second: number) => join(directory, `frame-${second}.jpg`);
   const grayPath = (second: number) => join(directory, `frame-${second}.gray`);
   const queue = [...seconds];
-  const frames: { second: number; hash: bigint }[] = [];
+  const frames: { second: number; hash: bigint; size: number }[] = [];
   await Promise.all(
     Array.from({ length: Math.min(FRAME_CONCURRENCY, queue.length) }, async () => {
       for (let second = queue.shift(); second !== undefined; second = queue.shift()) {
@@ -199,7 +212,7 @@ export async function candidateFrames(
             '-an',
             '-filter_complex',
             `[0:V:0]split[full][small];` +
-              `[full]scale=640:640:force_original_aspect_ratio=decrease[jpeg];` +
+              `[full]${sceneScale}[jpeg];` +
               `[small]scale=${HASH_WIDTH}:${HASH_HEIGHT}:flags=area,format=gray[gray]`,
             '-map',
             '[jpeg]',
@@ -227,13 +240,19 @@ export async function candidateFrames(
         const gray = await readFile(grayPath(second)).catch(() => Buffer.alloc(0));
         const written = (await stat(jpegPath(second)).catch(() => null))?.size;
         if (written && gray.length >= HASH_BYTES)
-          frames.push({ second, hash: differenceHash(gray.subarray(0, HASH_BYTES)) });
+          frames.push({
+            second,
+            size: written,
+            hash: differenceHash(gray.subarray(0, HASH_BYTES)),
+          });
       }
     }),
   );
-  return selectDistinct(frames.sort((a, b) => a.second - b.second)).map(({ second }, index) => ({
-    id: `f${String(index + 1).padStart(2, '0')}`,
-    atMs: second * 1000,
-    path: jpegPath(second),
-  }));
+  return fitSceneBudget(selectDistinct(frames.sort((a, b) => a.second - b.second))).map(
+    ({ second }, index) => ({
+      id: `f${String(index + 1).padStart(2, '0')}`,
+      atMs: second * 1000,
+      path: jpegPath(second),
+    }),
+  );
 }
